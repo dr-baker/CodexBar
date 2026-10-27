@@ -397,6 +397,9 @@ public struct CostUsageFetcher: Sendable {
             options.codexSessionsRoot = URL(fileURLWithPath: codexHomePath, isDirectory: true)
                 .appendingPathComponent("sessions", isDirectory: true)
         }
+        if provider == .codex {
+            options = CodexCostHomeScope.configuredOptions(options)
+        }
         return options
     }
 
@@ -1601,6 +1604,7 @@ public struct CostUsageFetcher: Sendable {
             options.codexSessionsRoot = URL(fileURLWithPath: codexHomePath, isDirectory: true)
                 .appendingPathComponent("sessions", isDirectory: true)
         }
+        options = CodexCostHomeScope.configuredOptions(options)
         return CodexLocalDataScope.resolve(options: options).applying(to: options)
     }
 
