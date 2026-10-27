@@ -11,6 +11,7 @@ enum CodexCostHomeScope {
         guard options.codexSessionsRoot == nil, options.cacheRoot == nil else { return options }
         guard !CodexCredentialFileAccess.isTestContext else { return options }
         let config = try? CodexBarConfigStore().load()
+        // Provider-specific by design: Codex homes own local sessions independently of the selected quota account.
         return self.applying(
             config?.providerConfig(for: .codex)?.codexCostHomePaths ?? [],
             to: options,
