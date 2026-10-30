@@ -481,13 +481,16 @@ extension UsageStore {
         guard provider == .codex else {
             return (nil, provider.rawValue)
         }
+        let additionalHomes = self.settings.providerConfig(for: .codex)?.codexCostHomePaths ?? []
+        let ambientSignature = additionalHomes.isEmpty ? "codex:ambient" :
+            "codex:ambient:" + additionalHomes.sorted().joined(separator: "|")
         if self.settings.codexLocalSessionCostLedgerEnabled {
-            return (nil, "codex:ambient")
+            return (nil, ambientSignature)
         }
         let activeSource = self.settings.codexActiveSource
         switch activeSource {
         case .liveSystem:
-            return (nil, "codex:ambient")
+            return (nil, ambientSignature)
         case let .managedAccount(id):
             let homePath = self.settings.managedCodexRemoteHomePath(forActiveSource: activeSource)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)

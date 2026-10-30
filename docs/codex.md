@@ -240,6 +240,18 @@ and stable account numbers distinguish rows while usable workspace labels remain
 
 ## Cost usage (local log scan)
 
+To include another local Codex home in the default menu and CLI cost total, set
+`providers[].codexCostHomePaths`, for example `["~/.codex-t3"]` on the Codex provider
+in `~/.codexbar/config.json`. These are additional cost sources, not login accounts.
+The default home remains included. Each home contributes `sessions` and
+`archived_sessions`; symlink aliases and mirrored requests are counted once.
+The combined scan uses a separate SQLite cache, so per-account Usage & Spend
+sources remain separate and are not counted again in that dashboard.
+Explicit account selections keep their own history. Enable Local session cost
+estimates to keep the combined local total when changing quota accounts.
+No credentials are read from cost-only homes. Native logs remain untouched.
+
+
 Usage & Spend includes this Mac's Codex session home even when the CLI keeps credentials in the OS keyring and
 there is no `auth.json`. Local cost estimates do not require account identity or a successful quota refresh.
 Managed and profile homes retain their separate history scopes; a home already represented by a visible account

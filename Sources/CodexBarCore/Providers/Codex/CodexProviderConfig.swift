@@ -6,6 +6,11 @@ extension ProviderConfig {
         set { self.setExtensionValue(newValue, forKey: "codexActiveSource") }
     }
 
+    public var codexCostHomePaths: [String]? {
+        get { self.extensionValue(forKey: "codexCostHomePaths") }
+        set { self.setExtensionValue(newValue, forKey: "codexCostHomePaths") }
+    }
+
     public var codexProfileHomePaths: [String]? {
         get { self.extensionValue(forKey: "codexProfileHomePaths") }
         set { self.setExtensionValue(newValue, forKey: "codexProfileHomePaths") }

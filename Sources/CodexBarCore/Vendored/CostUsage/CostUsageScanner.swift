@@ -177,6 +177,7 @@ enum CostUsageScanner {
 
     struct Options {
         var codexSessionsRoot: URL?
+        var codexAdditionalSessionsRoots: [URL] = []
         var claudeProjectsRoots: [URL]?
         var cacheRoot: URL?
         var codexTraceDatabaseURL: URL?
@@ -2264,11 +2265,11 @@ enum CostUsageScanner {
     }
 
     static func codexSessionsRoots(options: Options) -> [URL] {
-        let root = self.defaultCodexSessionsRoot(options: options)
-        if let archived = self.codexArchivedSessionsRoot(sessionsRoot: root) {
-            return [root, archived]
-        }
-        return [root]
+        let sessionRoots = [self.defaultCodexSessionsRoot(options: options)] + options.codexAdditionalSessionsRoots
+        var seen: Set<String> = []
+        return sessionRoots.flatMap { root in
+            [root] + (self.codexArchivedSessionsRoot(sessionsRoot: root).map { [$0] } ?? [])
+        }.filter { seen.insert($0.resolvingSymlinksInPath().standardizedFileURL.path).inserted }
     }
 
     private static func codexArchivedSessionsRoot(sessionsRoot: URL) -> URL? {
@@ -2373,7 +2374,7 @@ enum CostUsageScanner {
 
     private static func codexPriorityMetadataChanged(old: String?, new: String) -> Bool {
         guard let old, old != new else { return false }
-        return new.hasPrefix("sqlite:")
+        return new.components(separatedBy: "|").contains { $0.hasPrefix("sqlite:") }
     }
 
     private static func codexPriorityTurnKeys(
@@ -5608,8 +5609,14 @@ enum CostUsageScanner {
         let modelsDevCatalog = modelsDevLoad.artifact?.catalog
         let codexPricingKey = Self.codexPricingKey(modelsDevArtifact: modelsDevLoad.artifact)
         let pricingKeyChanged = cache.codexPricingKey != codexPricingKey
-        let codexPriorityMetadataKey = Self.codexPriorityMetadataKey(databaseURL: options.codexTraceDatabaseURL)
-        let hasPriorityMetadata = codexPriorityMetadataKey.hasPrefix("sqlite:")
+        let priorityDatabaseURLs = [Self.resolvedCodexPriorityDatabaseURL(options.codexTraceDatabaseURL)] +
+            options.codexAdditionalSessionsRoots.map {
+                $0.deletingLastPathComponent().appendingPathComponent("logs_2.sqlite", isDirectory: false)
+            }
+        let codexPriorityMetadataKey = priorityDatabaseURLs.map {
+            Self.codexPriorityMetadataKey(databaseURL: $0)
+        }.sorted().joined(separator: "|")
+        let hasPriorityMetadata = codexPriorityMetadataKey.contains("sqlite:")
         let detectedPriorityMetadataChanged = Self.codexPriorityMetadataChanged(
             old: cache.codexPriorityMetadataKey,
             new: codexPriorityMetadataKey)
@@ -5633,22 +5640,11 @@ enum CostUsageScanner {
             || cache.lastScanUnixMs == 0
             || nowMs - cache.lastScanUnixMs > refreshMs
         let resolvedPriorityDatabaseURL = Self.resolvedCodexPriorityDatabaseURL(options.codexTraceDatabaseURL)
-        if shouldInspectPriorityTurns {
-            if options.forceRescan {
-                Self.dropCodexPriorityTurnsMemo(databaseURL: resolvedPriorityDatabaseURL)
-            } else {
-                Self.seedCodexPriorityTurnsMemoIfEmpty(
-                    cache.codexPriorityTurnsCursor,
-                    databaseURL: resolvedPriorityDatabaseURL)
-            }
-        }
-        let previouslyObservedDatabase = cache.codexPriorityMetadataKey
-            == "sqlite:\(resolvedPriorityDatabaseURL.standardizedFileURL.path)"
-        let priorityResolution = shouldInspectPriorityTurns ? Self.resolveCodexPriorityTurns(
-            databaseURL: resolvedPriorityDatabaseURL,
-            sinceDayKey: range.scanSinceKey,
-            untilDayKey: range.scanUntilKey,
-            expectExistingDatabase: previouslyObservedDatabase) : nil
+        let priorityResolution = shouldInspectPriorityTurns ? Self.resolveCombinedCodexPriorityTurns(
+            databases: priorityDatabaseURLs,
+            cache: cache,
+            range: range,
+            forceRescan: options.forceRescan) : nil
         let priorityTurns = priorityResolution?.turns
             ?? Self.validatedPriorityTurns(cache: cache, calendar: range.calendar)
         let priorityValidationPending = priorityResolution?.validationPending ?? false
