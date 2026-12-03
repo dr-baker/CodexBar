@@ -59,6 +59,7 @@ extension CostUsageStore {
         }
         return decoded
     }
+
     @discardableResult
     func saveCodexCache(
         _ cache: CostUsageCache,

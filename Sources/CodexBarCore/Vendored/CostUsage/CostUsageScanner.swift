@@ -4441,37 +4441,6 @@ enum CostUsageScanner {
             ledgerLegacyPricingKeys[ledgerIndex] = legacyKey
         }
 
-        /// An older parser saved this mirrored token_count observation as its own row. Keep its key on the
-        /// ledger row that owns the request so a parser upgrade can recover that row's saved pricing.
-        func rememberMirroredLegacyPricingKey(
-            responseID: String,
-            legacyRow: CodexUsageRow,
-            mirror: (snapshot: String, counterAlias: String?, exact: String),
-            ledgerEvidence: CodexLedgerMirrorEvidence?)
-        {
-            // A bounded slice can end between the ledger row and this mirror; the ledger row is then retained.
-            guard let ledger = rows.last(where: { $0.responseID == responseID })
-                ?? retainedRows.values.first(where: { $0.responseID == responseID }),
-                let ledgerIndex = ledger.eventIndex, ledger.model == legacyRow.model,
-                let legacyKey = CodexSourcePricingKey(legacyRow)
-            else { return }
-            // A replay also links its mirror to this row for deduplication; only the original record's own
-            // mirror (same turn, usage, and cumulative total) describes the request this row owns.
-            let ownKeys = ledger.requestMirrorKeys ?? []
-            let ownsNearMirror = ledgerEvidence.map {
-                $0.responseID == responseID && $0.near.timestampMs == ledger.timestampUnixMs
-                    && !Set(ownKeys).isDisjoint(with: $0.keys)
-                    && ledger.input == legacyRow.input && ledger.cached == legacyRow.cached
-                    && ledger.output == legacyRow.output
-            } == true
-            // A mirror stamped with another ledger record for this response belongs to that replay.
-            if !ownKeys.contains(mirror.exact), requestLedger.mirroredResponses?[mirror.exact] == responseID { return }
-            guard ownsNearMirror || ownKeys.contains(mirror.snapshot)
-                || mirror.counterAlias.map({ alias in ownKeys.contains { $0.hasPrefix(alias) } }) == true
-            else { return }
-            ledgerLegacyPricingKeys[ledgerIndex] = legacyKey
-        }
-
         func add(dayKey: String, model: String, input: Int, cached: Int, output: Int) {
             guard CostUsageDayRange.isInRange(dayKey: dayKey, since: range.scanSinceKey, until: range.scanUntilKey)
             else { return }
@@ -5131,16 +5100,6 @@ enum CostUsageScanner {
             }
         }
 
-        func isUsageObservation(_ line: CodexFastLine) -> Bool {
-            switch line {
-            case .tokenCount, .tokenUsageRecord: true
-            default: false
-            }
-        }
-        // Bare usage is counted when read, but buffered subagent observations are processed later in their own
-        // order. Unresolved-fork lines are processed when read; their later reprocessing only replays counted records.
-        var hasBufferedObservation = (pendingSubagentLines ?? []).contains { isUsageObservation($0.line) }
-
         func routeFastLine(
             _ fastLine: CodexFastLine,
             lineIndex: Int,
@@ -5161,7 +5120,6 @@ enum CostUsageScanner {
             }
             if pendingSubagentLines != nil {
                 pendingSubagentLines?.append(bufferedLine)
-                hasBufferedObservation = hasBufferedObservation || isUsageObservation(fastLine)
             } else {
                 bufferedLine.ledgerMirror = try processFastLine(fastLine, sourceEndOffset: endOffset)
                 if hasUnresolvedForkBaseline {
