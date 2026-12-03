@@ -162,6 +162,7 @@ extension UsageStore {
                             completedPasses = 0
                         }
                         try await self.sleepBetweenCodexCostCatchUpPasses(seconds: delay)
+                        if delay > 0, self.codexCostCatchUpIsPausedAfterWake(dashboard: false) { continue }
                     }
 
                     try Task.checkCancellation()
@@ -416,6 +417,23 @@ extension UsageStore {
             await Task.yield()
             return
         }
-        try await Task.sleep(for: .seconds(seconds))
+        let mode = dashboard ? self.spendDashboardCodexCostCatchUpMode : self.codexCostCatchUpMode
+        if mode == .automatic {
+            let scope: BackgroundWorkWake.CatchUpScope = dashboard ? .spendDashboard : .summary
+            try await BackgroundWorkWake.waitForCatchUp(scope: scope, minimumDelay: seconds)
+        } else {
+            try await Task.sleep(for: .seconds(seconds))
+        }
+    }
+
+    func codexCostCatchUpIsPausedAfterWake(dashboard: Bool) -> Bool {
+        let mode = dashboard ? self.spendDashboardCodexCostCatchUpMode : self.codexCostCatchUpMode
+        let resourceState = dashboard
+            ? self._test_spendDashboardCodexCostCatchUpResourceStateOverride?()
+            : self._test_codexCostCatchUpResourceStateOverride?()
+        let decision = self.codexCostCatchUpDecision(
+            mode: mode, previousActiveDuration: nil, resourceState: resourceState)
+        if case .pause = decision.action { return true }
+        return false
     }
 }

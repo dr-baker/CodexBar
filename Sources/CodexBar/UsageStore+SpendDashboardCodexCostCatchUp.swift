@@ -233,6 +233,7 @@ extension UsageStore {
                         completedPasses = 0
                     }
                     try await self.sleepBetweenCodexCostCatchUpPasses(seconds: delay, dashboard: true)
+                    if delay > 0, self.codexCostCatchUpIsPausedAfterWake(dashboard: true) { continue }
                 }
 
                 try Task.checkCancellation()

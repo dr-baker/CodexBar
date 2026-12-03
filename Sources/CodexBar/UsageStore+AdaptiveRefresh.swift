@@ -92,7 +92,7 @@ extension UsageStore {
         sleepOverride: Duration? = nil,
         now: @escaping @Sendable () async -> ContinuousClock.Instant = { ContinuousClock.now },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { duration in
-            try await Task.sleep(for: duration)
+            try await BackgroundWorkWake.sleep(for: duration)
         },
         refresh: @escaping @Sendable () async -> Void) async
     {

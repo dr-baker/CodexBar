@@ -965,7 +965,7 @@ final class UsageStore {
             self.timerTask = Task.detached(priority: .utility) { [weak self] in
                 while !Task.isCancelled {
                     guard let sleepDuration = await Self.nextAdaptiveTimerSleepDuration(for: self) else { return }
-                    try? await Task.sleep(for: sleepDuration)
+                    try? await BackgroundWorkWake.sleep(for: sleepDuration)
                     guard !Task.isCancelled else { return }
                     await self?.refresh(enrichmentMode: .automatic)
                 }

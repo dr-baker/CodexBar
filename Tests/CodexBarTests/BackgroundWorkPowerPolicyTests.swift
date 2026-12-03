@@ -19,6 +19,39 @@ struct BackgroundWorkPowerPolicyTests {
     }
 
     @Test
+    func `background refresh tolerance scales with the delay and has a thirty second cap`() {
+        #expect(BackgroundWorkWake.tolerance(for: .zero) == .zero)
+        #expect(BackgroundWorkWake.tolerance(for: .seconds(60)) == .seconds(6))
+        #expect(BackgroundWorkWake.tolerance(for: .seconds(300)) == .seconds(30))
+        #expect(BackgroundWorkWake.tolerance(for: .seconds(1800)) == .seconds(30))
+    }
+
+    @Test
+    func `early system wake waits for the minimum delay`() async throws {
+        let (wake, signal) = AsyncStream<Void>.makeStream()
+        signal.finish()
+        let earliest = ContinuousClock.now + .milliseconds(20)
+
+        try await BackgroundWorkWake.waitForWake(
+            wake, earliest: earliest, fallback: earliest + .seconds(1), tolerance: .zero)
+
+        #expect(ContinuousClock.now >= earliest)
+    }
+
+    @Test
+    func `an absent system wake falls back to the deadline`() async throws {
+        let (wake, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let earliest = ContinuousClock.now
+        let fallback = earliest + .milliseconds(20)
+
+        try await BackgroundWorkWake.waitForWake(
+            wake, earliest: earliest, fallback: fallback, tolerance: .zero)
+
+        #expect(ContinuousClock.now >= fallback)
+    }
+
+    @Test
     func `usage refresh wiring applies the shared policy`() {
         #expect(UsageStore.effectiveAutomaticRefreshInterval(
             60,
