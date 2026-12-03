@@ -63,13 +63,22 @@ public enum OpenAIDashboardWebsiteDataStore {
     static func existingIdentifiers(
         in directory: URL = Self.namedStoreDirectory,
         initialize: () -> Void = { _ = WKWebsiteDataStore.default() },
-        enumerate: () async -> [UUID] = { await WKWebsiteDataStore.allDataStoreIdentifiers }) async -> [UUID]
+        enumerate: () async -> [UUID] = { await Self.fetchAllIdentifiers() }) async -> [UUID]
     {
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
               entries.contains(where: { UUID(uuidString: $0) != nil }) else { return [] }
         // Enumeration omits InitializeWebKit2; its IO callback needs the main RunLoop initialized first.
         initialize()
         return await enumerate()
+    }
+
+    private static func fetchAllIdentifiers() async -> [UUID] {
+        // WebKit's imported async getter can crash while bridging the identifier array on macOS 26.
+        await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.fetchAllDataStoreIdentifiers { identifiers in
+                continuation.resume(returning: identifiers)
+            }
+        }
     }
 
     public static func removeStore(
