@@ -108,7 +108,7 @@ struct MuseLocalUsageCache: Codable {
         }
     }
 
-    struct FileEntry: Codable {
+    struct FileEntry: Codable, Equatable {
         var stamp: FileStamp?
         var events: [Event]
         var isComplete: Bool

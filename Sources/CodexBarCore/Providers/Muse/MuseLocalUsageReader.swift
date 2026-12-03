@@ -195,6 +195,7 @@ enum MuseLocalUsageReader {
             calendar: calendar,
             sinceDayKey: sinceDayKey,
             untilDayKey: untilDayKey)
+        var cacheChanged = forceRescan
         if forceRescan { cache.files = [:] }
         var isComplete = true
         var scannedPaths = Set<String>()
@@ -210,7 +211,10 @@ enum MuseLocalUsageReader {
                     calendar: calendar,
                     budget: budget,
                     range: range)
-                cache.files[url.path] = entry
+                if cache.files[url.path] != entry {
+                    cache.files[url.path] = entry
+                    cacheChanged = true
+                }
                 if !entry.isComplete { isComplete = false }
                 if !self.accumulate(
                     entry: entry,
@@ -237,15 +241,18 @@ enum MuseLocalUsageReader {
         if isComplete {
             for path in cache.files.keys where !scannedPaths.contains(path) {
                 cache.files.removeValue(forKey: path)
+                cacheChanged = true
             }
         }
-        MuseLocalUsageCacheIO.save(
-            cache: cache,
-            sessionsRoot: context.sessionsRoot,
-            cacheRoot: cacheRoot,
-            calendar: calendar,
-            sinceDayKey: sinceDayKey,
-            untilDayKey: untilDayKey)
+        if cacheChanged {
+            MuseLocalUsageCacheIO.save(
+                cache: cache,
+                sessionsRoot: context.sessionsRoot,
+                cacheRoot: cacheRoot,
+                calendar: calendar,
+                sinceDayKey: sinceDayKey,
+                untilDayKey: untilDayKey)
+        }
         return self.result(days: days, isComplete: isComplete)
     }
 
