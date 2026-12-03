@@ -41,12 +41,21 @@ extension CostUsageStoreReadWorkTests {
         var recordingHooks = CostUsageStoreTestHooks.current
         recordingHooks.readWorkRecorder = recorder
         try CostUsageStoreTestHooks.$current.withValue(recordingHooks) {
-            let first = CostUsageStoreAccess.load(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+            let first = CostUsageStoreAccess.load(
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: fixture.calendar)
             first.release()
             _ = CostUsageStoreAccess.readView(
-                cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar, purpose: .report)
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: fixture.calendar,
+                purpose: .report)
             recorder.reset()
-            let second = CostUsageStoreAccess.load(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+            let second = CostUsageStoreAccess.load(
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: fixture.calendar)
             defer { second.release() }
             #expect(first.store === second.store)
             #expect(second.cache == first.cache)
@@ -94,7 +103,8 @@ extension CostUsageStoreReadWorkTests {
             defer { loaded.release() }
             #expect(recorder.snapshot().usageRowDecodeAttempts == fixture.rowCount)
             #expect(recorder.snapshot().scannerSnapshotReads == 1)
-            let fresh = CostUsageStore(cacheRoot: fixture.env.cacheRoot).syncLoadCodexScan(calendar: fixture.calendar)
+            let fresh = CostUsageStore(cacheRoot: fixture.env.cacheRoot, home: fixture.env.codexStoreHome)
+                .syncLoadCodexScan(calendar: fixture.calendar)
             defer { fresh.release() }
             #expect(loaded.cache == fresh.cache)
             #expect(loaded.unloadedTokenSnapshotPaths == fresh.unloadedTokenSnapshotPaths)
@@ -172,7 +182,10 @@ extension CostUsageStoreReadWorkTests {
             #expect(coldWork.usageRowDecodeAttempts == fixture.rowCount)
             #expect(coldWork.integrityChecks == 1)
 
-            let scan = CostUsageStoreAccess.load(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+            let scan = CostUsageStoreAccess.load(
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: fixture.calendar)
             defer { scan.release() }
             recorder.reset()
             let warm = try #require(await fixture.cachedSnapshot(details: true))
@@ -200,7 +213,10 @@ extension CostUsageStoreReadWorkTests {
         hooks.scanStoreOverride = fixture.store
 
         CostUsageStoreTestHooks.$current.withValue(hooks) {
-            let cold = CostUsageStoreAccess.reportView(cacheRoot: fixture.env.cacheRoot, calendar: otherCalendar)
+            let cold = CostUsageStoreAccess.reportView(
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: otherCalendar)
             #expect(cold.days.isEmpty)
             #expect(recorder.snapshot().usageRows == 0)
             #expect(recorder.snapshot().integrityChecks == 1)
@@ -208,7 +224,10 @@ extension CostUsageStoreReadWorkTests {
             let scan = fixture.store.syncLoadCodexScan(calendar: fixture.calendar)
             defer { scan.release() }
             recorder.reset()
-            let warm = CostUsageStoreAccess.reportView(cacheRoot: fixture.env.cacheRoot, calendar: otherCalendar)
+            let warm = CostUsageStoreAccess.reportView(
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: otherCalendar)
             #expect(warm.days.isEmpty)
             #expect(recorder.snapshot().usageRows == 0)
             #expect(recorder.snapshot().fileRows == 0)
@@ -233,10 +252,13 @@ extension CostUsageStoreReadWorkTests {
         })
 
         let view = CostUsageStoreTestHooks.$current.withValue(hooks) {
-            CostUsageStoreAccess.reportView(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+            CostUsageStoreAccess.reportView(
+                cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
+                calendar: fixture.calendar)
         }
         #expect(recorder.snapshot().usageRowDecodeAttempts == fixture.rowCount - 1)
-        let cold = CostUsageStore(cacheRoot: fixture.env.cacheRoot)
+        let cold = CostUsageStore(cacheRoot: fixture.env.cacheRoot, home: fixture.env.codexStoreHome)
             .syncLoadCodexReadView(calendar: fixture.calendar, purpose: .report)
         #expect(view.dailyReport(range: fixture.range, cacheRoot: fixture.env.cacheRoot).data
             == cold.dailyReport(range: fixture.range, cacheRoot: fixture.env.cacheRoot).data)

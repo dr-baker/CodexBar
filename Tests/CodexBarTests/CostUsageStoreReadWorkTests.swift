@@ -35,7 +35,8 @@ struct CostUsageStoreReadWorkTests {
             let cachedWork = recorder.snapshot()
             #expect(cached.snapshot == Self.expectedRetainedReadSnapshot(
                 fixture, retainedReport: retainedReport, coverage: !pending || retainedReport))
-            #expect(cached.snapshot.daily.first?.pricedRequestCount == fixture.rowCount)
+            #expect(cached.snapshot.daily.first?.pricedRequestCount == nil)
+            #expect(cached.snapshot.daily.first?.coverageCounts.unpriced == 0)
             #expect(cached.lastRefreshAt == (retainedReport ? nil : fixture.now))
             #expect(cached.staleSnapshotUpdatedAt == (retainedReport ? fixture.now.addingTimeInterval(-60) : nil))
             #expect(cachedWork.usageRowDecodeAttempts == (retainedReport ? 0 : fixture.rowCount))
@@ -64,7 +65,8 @@ struct CostUsageStoreReadWorkTests {
             let work = recorder.snapshot()
             #expect(snapshot == Self.expectedRetainedReadSnapshot(
                 fixture, retainedReport: retainedReport, coverage: !pending))
-            #expect(snapshot.daily.first?.pricedRequestCount == fixture.rowCount)
+            #expect(snapshot.daily.first?.pricedRequestCount == nil)
+            #expect(snapshot.daily.first?.coverageCounts.unpriced == 0)
             #expect(snapshot.projects.isEmpty == retainedReport)
             #expect(snapshot.sessions.isEmpty == retainedReport)
             #expect(snapshot.updatedAt == fixture.now.addingTimeInterval(retainedReport ? -60 : 0))
@@ -95,6 +97,7 @@ struct CostUsageStoreReadWorkTests {
             daily: full.daily,
             projects: retainedReport ? [] : full.projects,
             sessions: retainedReport ? [] : full.sessions,
+            detailsAreComplete: full.detailsAreComplete && !retainedReport,
             updatedAt: fixture.now.addingTimeInterval(retainedReport ? -60 : 0))
     }
 
@@ -122,7 +125,10 @@ struct CostUsageStoreReadWorkTests {
             }
             #expect(sameStore == fixture.canonical)
             let (freshStore, _) = await Self.measure("fresh-access-read", fixture: fixture, recorder: recorder) {
-                CostUsageStoreAccess.read(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+                CostUsageStoreAccess.read(
+                    cacheRoot: fixture.env.cacheRoot,
+                    home: fixture.env.codexStoreHome,
+                    calendar: fixture.calendar)
             }
             #expect(freshStore == fixture.canonical)
             let (status, _) = await Self.measure("status-only", fixture: fixture, recorder: recorder) {
@@ -196,6 +202,7 @@ struct CostUsageStoreReadWorkTests {
         try CostUsageStoreTestHooks.$current.withValue(recordingHooks) {
             let loaded = CostUsageStoreAccess.load(
                 cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
                 calendar: fixture.calendar)
             let loadWork = recorder.snapshot()
             #expect(loadWork.scannerSnapshotReads == 1)
@@ -242,6 +249,7 @@ struct CostUsageStoreReadWorkTests {
 
             let reloaded = CostUsageStoreAccess.load(
                 cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
                 calendar: fixture.calendar)
             var partiallyHydrated = reloaded.cache
             var selectedUsage = try #require(partiallyHydrated.files[selectedPath])
@@ -380,6 +388,7 @@ struct CostUsageStoreReadWorkTests {
                 #expect(scanWork.usageRowsRepriced == 0)
                 let reloaded = CostUsageStoreAccess.load(
                     cacheRoot: fixture.env.cacheRoot,
+                    home: fixture.env.codexStoreHome,
                     calendar: fixture.calendar)
                 #expect(reloaded.cache.files.values.allSatisfy { $0.codexTurnIDs?.count == rowsPerFile })
             }
@@ -543,9 +552,11 @@ struct CostUsageStoreReadWorkTests {
             until: day,
             now: day.addingTimeInterval(120),
             options: baselineOptions)
-        let baselineCache = CostUsageStoreAccess.read(cacheRoot: baselineOptions.cacheRoot)
+        let baselineCache = CostUsageStoreAccess.read(
+            cacheRoot: baselineOptions.cacheRoot,
+            home: CodexHomeCostStoreScope.key(options: baselineOptions))
 
-        let store = CostUsageStore(cacheRoot: env.cacheRoot)
+        let store = CostUsageStore(cacheRoot: env.cacheRoot, home: env.codexStoreHome)
         let recorder = CostUsageStoreReadWorkRecorder(databaseURL: store.databaseURL)
         var recordingHooks = CostUsageStoreTestHooks.current
         recordingHooks.readWorkRecorder = recorder
@@ -560,7 +571,7 @@ struct CostUsageStoreReadWorkTests {
             var unrecordedHooks = CostUsageStoreTestHooks.current
             unrecordedHooks.readWorkRecorder = nil
             try CostUsageStoreTestHooks.$current.withValue(unrecordedHooks) {
-                let incrementalCache = CostUsageStoreAccess.read(cacheRoot: env.cacheRoot)
+                let incrementalCache = CostUsageStoreAccess.read(cacheRoot: env.cacheRoot, home: env.codexStoreHome)
                 let baselineChild = try #require(baselineCache.files.values.first { $0.sessionId == "new-child" })
                 let incrementalChild = try #require(incrementalCache.files.values.first { $0.sessionId == "new-child" })
 
@@ -591,6 +602,7 @@ struct CostUsageStoreReadWorkTests {
         try await CostUsageStoreTestHooks.$current.withValue(recordingHooks) {
             let loaded = CostUsageStoreAccess.load(
                 cacheRoot: fixture.env.cacheRoot,
+                home: fixture.env.codexStoreHome,
                 calendar: fixture.calendar)
             var changed = loaded.cache
             changed.codexProjectMetadataVersion = (changed.codexProjectMetadataVersion ?? 0) + 1
@@ -635,7 +647,10 @@ struct CostUsageStoreReadWorkTests {
         var recordingHooks = CostUsageStoreTestHooks.current
         recordingHooks.readWorkRecorder = recorder
         try await CostUsageStoreTestHooks.$current.withValue(recordingHooks) {
-            #expect(CostUsageStoreAccess.read(cacheRoot: other.env.cacheRoot, calendar: other.calendar) == other
+            #expect(CostUsageStoreAccess.read(
+                cacheRoot: other.env.cacheRoot,
+                home: other.env.codexStoreHome,
+                calendar: other.calendar) == other
                 .canonical)
             #expect(!other.save(other.canonical).catchUpRequired)
             #expect(recorder.snapshot() == CostUsageStoreReadWorkMetrics())
@@ -665,12 +680,20 @@ struct CostUsageStoreReadWorkTests {
         defer { fixture.remove() }
         let status = await CostUsageFetcher(scannerOptions: fixture.options).codexScanCatchUpStatus()
         fixture.expectStatus(status)
+        let confirmed = await CostUsageFetcher(scannerOptions: fixture.options)
+            .codexScanCatchUpStatus(historyDays: 1, now: fixture.now)
+        #expect(confirmed.completionIsConfirmed == !incomplete)
+        let tooWide = await CostUsageFetcher(scannerOptions: fixture.options)
+            .codexScanCatchUpStatus(historyDays: 365, now: fixture.now)
+        #expect(!tooWide.completionIsConfirmed)
         try await fixture.expectSnapshot(fixture.cachedSnapshot())
 
         var otherScope = fixture.options
         otherScope.codexSessionsRoot = fixture.env.root.appendingPathComponent("other-home/sessions")
         let rejected = await CostUsageFetcher(scannerOptions: otherScope).codexScanCatchUpStatus()
         #expect(rejected == .init(pending: false, progressKey: "scope-mismatch"))
+        #expect(!rejected.completionIsConfirmed)
+        #expect(!rejected.historyCoverageIsEstablished)
         #expect(await fixture.cachedSnapshot(options: otherScope) == nil)
         #expect(await fixture.cachedSnapshot(historyDays: 365) == nil)
 
@@ -807,7 +830,7 @@ struct ReadWorkFixture {
             cache.codexScanProcessedBytes = cache.files.values.reduce(0) { $0 + ($1.parsedBytes ?? 0) }
             cache.codexScanTotalBytes = cache.files.values.reduce(0) { $0 + $1.size }
             cache.codexScanInventoryPaths = cache.files.keys.sorted()
-            let store = CostUsageStore(cacheRoot: env.cacheRoot)
+            let store = CostUsageStore(cacheRoot: env.cacheRoot, home: env.codexStoreHome)
             let saved = store.syncSaveCodexCache(
                 cache,
                 calendar: calendar,
@@ -872,13 +895,17 @@ struct ReadWorkFixture {
     func expectSnapshot(_ result: CostUsageFetcher.CachedCodexTokenSnapshotResult?, details: Bool = false) throws {
         let result = try #require(result)
         #expect(result.snapshot.historyCoverageIsEstablished == !self.incomplete)
+        #expect(result.snapshot.detailsAreComplete == (details && !self.incomplete))
         #expect(result.snapshot.last30DaysTokens == self.rowCount * 13)
         #expect(result.snapshot.sessionTokens == self.rowCount * 13)
         #expect(result.snapshot.daily.count == 1)
-        #expect(result.snapshot.daily.first?.pricedRequestCount == self.rowCount)
-        #expect(result.snapshot.daily.first?.unpricedRequestCount == 0)
-        #expect(result.snapshot.daily.first?.unmeteredRequestCount == 0)
-        #expect(result.snapshot.daily.first?.estimatedRequestCount == 0)
+        #expect(result.snapshot.daily.first?.pricedRequestCount == nil)
+        #expect(result.snapshot.daily.first?.unpricedRequestCount == nil)
+        #expect(result.snapshot.daily.first?.unmeteredRequestCount == nil)
+        #expect(result.snapshot.daily.first?.estimatedRequestCount == nil)
+        #expect(result.snapshot.daily.first?.coverageCounts.unpriced == 0)
+        #expect(result.snapshot.daily.first?.coverageCounts.unmetered == 0)
+        #expect(result.snapshot.daily.first?.coverageCounts.estimated == 0)
         let cost = try #require(result.snapshot.last30DaysCostUSD)
         #expect(abs(cost - Double(self.rowCount) * 0.001) < 0.000000001)
         if details {

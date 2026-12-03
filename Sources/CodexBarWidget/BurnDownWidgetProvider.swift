@@ -28,6 +28,7 @@ enum BurnProviderChoice: String, AppEnum {
     case kimi
     case kilo
     case kiro
+    case langdock
     case vertexai
     case augment
     case jetbrains
@@ -62,6 +63,7 @@ enum BurnProviderChoice: String, AppEnum {
     case bifrost
     case aixy
     case deepgram
+    case soniox
     case poe
     case chutes
     case neuralwatt
@@ -74,6 +76,7 @@ enum BurnProviderChoice: String, AppEnum {
     case aiand
     case zoommate
     case xai
+    case xapi
     case notion
     case ibmbob
     case nous
@@ -92,9 +95,31 @@ enum BurnProviderChoice: String, AppEnum {
     case vercel
     case llmman
     case xkiro
+    case futureagi
     case museai
     case lithosai
     case workbuddy
+    case tavily
+    case linkup
+    case tinyapi
+    case exa
+    case cosmic
+    case aerostack
+    case sailresearch
+    case sofya
+    case fal
+    case flora
+    case parallel
+    case claudeplatform
+    case munito
+    case traecn
+    case chatbox
+    case abliteration
+    case opendesign
+    case siliconflow
+    case tripo
+    case googledeveloper
+    case trustedrouter
 
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Provider")
 
@@ -123,6 +148,7 @@ enum BurnProviderChoice: String, AppEnum {
         .kimi: DisplayRepresentation(title: "Kimi Code"),
         .kilo: DisplayRepresentation(title: "Kilo"),
         .kiro: DisplayRepresentation(title: "Kiro"),
+        .langdock: DisplayRepresentation(title: "Langdock"),
         .vertexai: DisplayRepresentation(title: "Vertex AI"),
         .augment: DisplayRepresentation(title: "Augment"),
         .jetbrains: DisplayRepresentation(title: "JetBrains AI"),
@@ -139,8 +165,8 @@ enum BurnProviderChoice: String, AppEnum {
         .perplexity: DisplayRepresentation(title: "Perplexity"),
         .mimo: DisplayRepresentation(title: "Xiaomi MiMo"),
         .doubao: DisplayRepresentation(title: "Doubao"),
-        .sakana: DisplayRepresentation(title: "Sakana AI"),
         // Provider-specific by design: AppIntents requires literal catalog titles; snapshot data gates eligibility.
+        .sakana: DisplayRepresentation(title: "Sakana AI"),
         .abacus: DisplayRepresentation(title: "Abacus AI"),
         .mistral: DisplayRepresentation(title: "Mistral"),
         .deepseek: DisplayRepresentation(title: "DeepSeek"),
@@ -158,6 +184,7 @@ enum BurnProviderChoice: String, AppEnum {
         .bifrost: DisplayRepresentation(title: "Bifrost"),
         .aixy: DisplayRepresentation(title: "Aixy"),
         .deepgram: DisplayRepresentation(title: "Deepgram"),
+        .soniox: DisplayRepresentation(title: "Soniox"),
         .poe: DisplayRepresentation(title: "Poe"),
         .chutes: DisplayRepresentation(title: "Chutes"),
         .neuralwatt: DisplayRepresentation(title: "Neuralwatt"),
@@ -170,6 +197,7 @@ enum BurnProviderChoice: String, AppEnum {
         .aiand: DisplayRepresentation(title: "ai&"),
         .zoommate: DisplayRepresentation(title: "ZoomMate"),
         .xai: DisplayRepresentation(title: "xAI"),
+        .xapi: DisplayRepresentation(title: "X API"),
         .notion: DisplayRepresentation(title: "Notion AI"),
         .ibmbob: DisplayRepresentation(title: "IBM Bob"),
         .nous: DisplayRepresentation(title: "Nous Portal"),
@@ -178,10 +206,10 @@ enum BurnProviderChoice: String, AppEnum {
         .replicate: DisplayRepresentation(title: "Replicate"),
         .huggingface: DisplayRepresentation(title: "Hugging Face"),
         .raycast: DisplayRepresentation(title: "Raycast"),
+        // Provider-specific by design: AppIntents requires literal catalog titles; snapshot data gates eligibility.
         .pi: DisplayRepresentation(title: "Pi"),
         .v0: DisplayRepresentation(title: "v0"),
         .typesafe: DisplayRepresentation(title: "TypeSafe"),
-        // Provider-specific by design: AppIntents requires literal catalog titles; snapshot data gates eligibility.
         .hyper: DisplayRepresentation(title: "Charm Hyper"),
         .gitkraken: DisplayRepresentation(title: "GitKraken AI"),
         .devpass: DisplayRepresentation(title: "DevPass"),
@@ -189,9 +217,31 @@ enum BurnProviderChoice: String, AppEnum {
         .vercel: DisplayRepresentation(title: "Vercel AI Gateway"),
         .llmman: DisplayRepresentation(title: "llmman"),
         .xkiro: DisplayRepresentation(title: "xKiro"),
+        .futureagi: DisplayRepresentation(title: "Future AGI"),
         .museai: DisplayRepresentation(title: "Muse (muse.ai)"),
         .lithosai: DisplayRepresentation(title: "LithosAI"),
         .workbuddy: DisplayRepresentation(title: "WorkBuddy"),
+        .tavily: DisplayRepresentation(title: "Tavily"),
+        .linkup: DisplayRepresentation(title: "Linkup"),
+        .tinyapi: DisplayRepresentation(title: "TinyApi"),
+        .exa: DisplayRepresentation(title: "Exa"),
+        .cosmic: DisplayRepresentation(title: "Cosmic AI"),
+        .aerostack: DisplayRepresentation(title: "Aerostack"),
+        .sailresearch: DisplayRepresentation(title: "Sail Research"),
+        .sofya: DisplayRepresentation(title: "Sofya"),
+        .fal: DisplayRepresentation(title: "fal"),
+        .flora: DisplayRepresentation(title: "FLORA"),
+        .parallel: DisplayRepresentation(title: "Parallel"),
+        .claudeplatform: DisplayRepresentation(title: "Claude Platform"),
+        .munito: DisplayRepresentation(title: "Munito"),
+        .traecn: DisplayRepresentation(title: "Trae CN"),
+        .chatbox: DisplayRepresentation(title: "Chatbox AI"),
+        .abliteration: DisplayRepresentation(title: "abliteration.ai"),
+        .opendesign: DisplayRepresentation(title: "OpenDesign"),
+        .siliconflow: DisplayRepresentation(title: "SiliconFlow"),
+        .tripo: DisplayRepresentation(title: "Tripo"),
+        .googledeveloper: DisplayRepresentation(title: "Google Developer Program"),
+        .trustedrouter: DisplayRepresentation(title: "TrustedRouter"),
     ]
 
     var provider: UsageProvider {
@@ -270,7 +320,8 @@ struct BurnProviderOptions: DynamicOptionsProvider {
     static func choices(in snapshot: WidgetSnapshot?, combined: Bool = false) -> [BurnProviderChoice] {
         guard let snapshot else { return [] }
         return BurnProviderChoice.allCases.filter { choice in
-            guard snapshot.enabledProviders.contains(choice.provider.instanceID),
+            guard ProviderDescriptorRegistry.descriptor(for: choice.provider).metadata.burnDownWidgetSelectable,
+                  snapshot.enabledProviders.contains(choice.provider.instanceID),
                   let state = BurnDownState(snapshot: snapshot, provider: choice.provider, selection: .primary)
             else { return false }
             let selections = combined ? state.combinedSelections : state.availableSelections
@@ -305,7 +356,8 @@ struct BurnDownState {
         selection: BurnWindowChoice,
         now: Date = Date())
     {
-        guard let entry = snapshot.entries.first(where: { $0.provider == provider.instanceID }) else { return nil }
+        guard ProviderDescriptorRegistry.descriptor(for: provider).metadata.burnDownWidgetSelectable,
+              let entry = snapshot.entries.first(where: { $0.provider == provider.instanceID }) else { return nil }
         self.entry = entry
         self.selection = selection
         self.now = now
@@ -339,13 +391,14 @@ struct BurnDownState {
     func title(for selection: BurnWindowChoice) -> String {
         let metadata = self.entry.provider.firstPartyProvider.flatMap { ProviderDefaults.metadata[$0] }
         switch selection {
-        case .session: return "Session"
-        case .weekly: return "Weekly"
+        case .session: return W("Session")
+        case .weekly: return W("Weekly")
         case .primary, .secondary, .tertiary:
-            return self.entry.usageRows?.first { $0.id == selection.rawValue }?.title
+            let title = self.entry.usageRows?.first { $0.id == selection.rawValue }?.title
                 ?? (selection == .primary ? metadata?.sessionLabel
                     : selection == .secondary ? metadata?.weeklyLabel : metadata?.opusLabel)
                 ?? "Usage"
+            return W(title)
         }
     }
 
@@ -459,7 +512,8 @@ struct BurnDownTimelineProvider: AppIntentTimelineProvider {
             date: Date(),
             provider: configuration.provider.provider,
             window: configuration.window,
-            snapshot: WidgetSnapshotStore.load() ?? WidgetPreviewData.snapshot())
+            snapshot: WidgetSnapshotStore.load(provider: configuration.provider.provider) ?? WidgetPreviewData
+                .snapshot())
     }
 
     func timeline(
@@ -470,7 +524,8 @@ struct BurnDownTimelineProvider: AppIntentTimelineProvider {
             date: Date(),
             provider: configuration.provider.provider,
             window: configuration.window,
-            snapshot: WidgetSnapshotStore.load() ?? WidgetPreviewData.emptySnapshot())
+            snapshot: WidgetSnapshotStore.load(provider: configuration.provider.provider) ?? WidgetPreviewData
+                .emptySnapshot())
         let refresh = BurnDownRefreshSchedule.nextRefresh(snapshot: entry.snapshot, provider: entry.provider)
         return Timeline(entries: [entry], policy: .after(refresh))
     }
@@ -491,7 +546,8 @@ struct CombinedBurnDownTimelineProvider: AppIntentTimelineProvider {
         CombinedBurnDownEntry(
             date: Date(),
             provider: configuration.provider.provider,
-            snapshot: WidgetSnapshotStore.load() ?? WidgetPreviewData.snapshot())
+            snapshot: WidgetSnapshotStore.load(provider: configuration.provider.provider) ?? WidgetPreviewData
+                .snapshot())
     }
 
     func timeline(
@@ -501,7 +557,8 @@ struct CombinedBurnDownTimelineProvider: AppIntentTimelineProvider {
         let entry = CombinedBurnDownEntry(
             date: Date(),
             provider: configuration.provider.provider,
-            snapshot: WidgetSnapshotStore.load() ?? WidgetPreviewData.emptySnapshot())
+            snapshot: WidgetSnapshotStore.load(provider: configuration.provider.provider) ?? WidgetPreviewData
+                .emptySnapshot())
         let refresh = BurnDownRefreshSchedule.nextRefresh(snapshot: entry.snapshot, provider: entry.provider)
         return Timeline(entries: [entry], policy: .after(refresh))
     }

@@ -8,6 +8,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QVariant>
+#include <QWindow>
 
 class DesktopController : public QObject {
     Q_OBJECT
@@ -49,6 +50,7 @@ public:
     Q_INVOKABLE void showWindow(const QString &page);
     Q_INVOKABLE bool saveSettings(const QVariantMap &changes);
     Q_INVOKABLE void copySummary();
+    Q_INVOKABLE void fitQuickView(QWindow *window, bool compact);
     QJsonObject snapshot() const;
 
 signals:
@@ -73,7 +75,7 @@ private:
     QVariantList m_entries, m_spending;
     QJsonArray m_barEntries;
     QString m_configPath, m_error, m_costError, m_configError, m_summary;
-    qint64 m_updated = 0, m_costUpdated = 0;
+    qint64 m_updated = 0, m_costUpdated = 0, m_costRequested = 0;
     int m_generation = 0;
     bool m_configBlocked = false;
     void loadSettings(const QString &cliOverride);

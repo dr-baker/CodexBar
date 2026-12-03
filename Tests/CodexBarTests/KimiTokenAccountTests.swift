@@ -56,7 +56,7 @@ struct KimiTokenAccountTests {
             #expect(KimiCookieHeader.resolveCookieOverride(context: context)?.token ==
                 (index == 0 ? "eyJ.first.fixture" : "second"))
             #expect(mode == .web)
-            #expect(!CodexBarCLI.sourceModeRequiresWebSupport(
+            #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(
                 mode, provider: .kimi, environment: environment, settings: snapshot))
             let strategies = await KimiProviderDescriptor.descriptor.fetchPlan.pipeline.resolveStrategies(context)
             #expect(strategies.map(\.id) == ["kimi.web"])
@@ -66,9 +66,9 @@ struct KimiTokenAccountTests {
 
     @Test(arguments: [ProviderSourceMode.auto, .web], [ProviderCookieSource.auto, .off])
     func `automatic Kimi cookies still require browser support`(
-        source: ProviderSourceMode, cookies: ProviderCookieSource)
+        source: ProviderSourceMode, cookies: ProviderCookieSource) async
     {
-        #expect(CodexBarCLI.sourceModeRequiresWebSupport(
+        #expect(await CodexBarCLI.sourceModeRequiresWebSupport(
             source,
             provider: .kimi,
             environment: [:],
@@ -84,13 +84,17 @@ struct KimiTokenAccountTests {
         let strategy = KimiWebFetchStrategy(
             fetchUsage: { token, selectedRegion in
                 #expect(selectedRegion == region)
-                #expect(["first", "second"].contains(token))
+                #expect(["first", "second"].contains(token.token))
                 return KimiUsageSnapshot(
-                    weekly: .init(limit: "100", used: token == "first" ? "25" : "75", remaining: nil, resetTime: nil),
+                    weekly: .init(
+                        limit: "100",
+                        used: token.token == "first" ? "25" : "75",
+                        remaining: nil,
+                        resetTime: nil),
                     rateLimit: nil,
                     updatedAt: Date(timeIntervalSince1970: 100))
             },
-            desktopToken: { _ in Issue.record("Unexpected desktop import"); return nil },
+            desktopCredential: { _ in Issue.record("Unexpected desktop import"); return nil },
             browserTokens: { _ in Issue.record("Unexpected browser import"); return [] })
         for (index, account) in accounts.enumerated() {
             let snapshot = try #require(cli.settingsSnapshot(for: .kimi, account: account))
@@ -118,7 +122,10 @@ struct KimiTokenAccountTests {
         #expect(settings.effectiveSelectedTokenAccount(for: .kimi)?.id == first.id)
         for account in [first, second] {
             let override = TokenAccountOverride(provider: .kimi, account: account)
-            let snapshot = ProviderRegistry.makeSettingsSnapshot(settings: settings, tokenOverride: override)
+            let snapshot = ProviderRegistry.makeSettingsSnapshot(
+                provider: .kimi,
+                settings: settings,
+                tokenOverride: override)
             #expect(snapshot.kimi?.region == .international)
             #expect(snapshot.kimi?.cookieSource == .manual)
             #expect(snapshot.kimi?.manualCookieHeader == (account.id == first.id
@@ -135,7 +142,7 @@ struct KimiTokenAccountTests {
         settings.removeTokenAccount(provider: .kimi, accountID: second.id)
         #expect(settings.tokenAccounts(for: .kimi).isEmpty)
         #expect(ProviderRegistry.resolvedSourceMode(provider: .kimi, settings: settings, account: nil) == source)
-        let snapshot = ProviderRegistry.makeSettingsSnapshot(settings: settings, tokenOverride: nil)
+        let snapshot = ProviderRegistry.makeSettingsSnapshot(provider: .kimi, settings: settings, tokenOverride: nil)
         #expect(snapshot.kimi?.cookieSource == cookies)
         #expect(snapshot.kimi?.manualCookieHeader == "kimi-auth=original")
         let saved = try #require(try settings.configStore.load()?.providerConfig(for: .kimi))
@@ -151,10 +158,10 @@ struct KimiTokenAccountTests {
         let environment = cli.environment(base: self.ambient, provider: .kimi, account: account)
         let strategy = KimiWebFetchStrategy(
             fetchUsage: { authToken, _ in
-                #expect(authToken == "expired")
+                #expect(authToken.token == "expired")
                 throw KimiAPIError.invalidToken
             },
-            desktopToken: { _ in Issue.record("Unexpected desktop import"); return nil },
+            desktopCredential: { _ in Issue.record("Unexpected desktop import"); return nil },
             browserTokens: { _ in Issue.record("Unexpected browser import"); return [] })
         do {
             _ = try await strategy.fetch(self.context(environment: environment, settings: settings))

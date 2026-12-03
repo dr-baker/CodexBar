@@ -6,6 +6,113 @@ import Testing
 
 @MainActor
 struct SpendDashboardSourceConcurrencyTests {
+    @Test(arguments: [false, true])
+    func `recovered plugin capture clears a forced failure`(hasCostUsage: Bool) async throws {
+        let gate = SpendDashboardPendingLoads<Void>()
+        defer { gate.close() }
+        let sourceID = "plugin/refresh-fixture"
+        let failed = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [sourceID],
+            codexAccountIdentities: [],
+            sourceOwnershipFingerprints: ["\(sourceID):owner"],
+            sourceRevisions: ["\(sourceID):unavailable"])
+        let recovered = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [sourceID],
+            codexAccountIdentities: [],
+            sourceOwnershipFingerprints: ["\(sourceID):owner"],
+            sourceRevisions: ["\(sourceID):\(hasCostUsage ? "success" : "empty")"])
+        let input = try SpendDashboardModel.ProviderInput(
+            id: sourceID,
+            providerID: #require(ProviderInstanceID(rawValue: "refresh-fixture")),
+            displayName: "Refresh Fixture",
+            snapshot: Self.input(cost: 2).snapshot)
+        let controller = SpendDashboardController(
+            userDefaults: InMemoryUserDefaults(),
+            requestBuilder: { mode in
+                SpendDashboardLoadRequest(
+                    configuration: mode == .forceRefresh ? failed : recovered,
+                    capturedInputs: mode != .forceRefresh && hasCostUsage ? [input] : [],
+                    unavailableSourceIDs: mode == .forceRefresh ? [sourceID] : [],
+                    confirmedEmptySourceIDs: mode != .forceRefresh && !hasCostUsage ? [sourceID] : [],
+                    codexRequests: [],
+                    now: Date(timeIntervalSince1970: 1_784_179_200),
+                    force: mode.forcesLoader)
+            },
+            loader: { request in
+                await gate.suspend()
+                return SpendDashboardLoadResult(
+                    inputs: request.capturedInputs, failedSourceIDs: request.unavailableSourceIDs)
+            })
+        defer { controller.stop() }
+        controller.update(configuration: failed, force: true)
+        try await gate.waitForPendingCount(1)
+        controller.update(configuration: recovered)
+        gate.resume()
+        try await Self.waitUntil { !controller.isRefreshing }
+        #expect(controller.failedSourceCount == 0)
+        let model = controller.publication.model(
+            requestedDays: 7,
+            now: Date(timeIntervalSince1970: 1_784_179_200),
+            calendar: Calendar(identifier: .gregorian),
+            preferredCurrencyCode: "USD")
+        #expect(model.groups.isEmpty == !hasCostUsage)
+        #expect((ShareStatsBuilder.make(model: model) == nil) == !hasCostUsage)
+    }
+
+    @Test
+    func `failed plugin capture cannot restore a successful forced input`() async throws {
+        let gate = SpendDashboardPendingLoads<Void>()
+        defer { gate.close() }
+        let sourceID = "plugin/refresh-fixture"
+        let initial = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [sourceID],
+            codexAccountIdentities: [],
+            sourceOwnershipFingerprints: ["\(sourceID):owner"],
+            sourceRevisions: ["\(sourceID):success"])
+        let failed = SpendDashboardConfiguration(
+            costUsageEnabled: true,
+            providerIDs: [sourceID],
+            codexAccountIdentities: [],
+            sourceOwnershipFingerprints: ["\(sourceID):owner"],
+            sourceRevisions: ["\(sourceID):unavailable"])
+        let input = try SpendDashboardModel.ProviderInput(
+            id: sourceID,
+            providerID: #require(ProviderInstanceID(rawValue: "refresh-fixture")),
+            displayName: "Refresh Fixture",
+            snapshot: Self.input(cost: 2).snapshot)
+        var modes: [SpendDashboardRequestBuildMode] = []
+        let controller = SpendDashboardController(
+            userDefaults: InMemoryUserDefaults(),
+            requestBuilder: { mode in
+                modes.append(mode)
+                return SpendDashboardLoadRequest(
+                    configuration: mode == .forceRefresh ? initial : failed,
+                    capturedInputs: mode == .forceRefresh ? [input] : [],
+                    unavailableSourceIDs: mode == .forceRefresh ? [] : [sourceID],
+                    codexRequests: [],
+                    now: Date(timeIntervalSince1970: 1_784_179_200),
+                    force: mode.forcesLoader)
+            },
+            loader: { request in
+                await gate.suspend()
+                return SpendDashboardLoadResult(inputs: request.capturedInputs, failedSourceIDs: [])
+            })
+        defer { controller.stop() }
+        controller.update(configuration: initial, force: true)
+        try await gate.waitForPendingCount(1)
+        controller.update(configuration: failed)
+        gate.resume()
+        try await Self.waitUntil { !controller.isRefreshing }
+        #expect(modes == [.forceRefresh, .captureOnly])
+        #expect(controller.publication.inputs.isEmpty)
+        #expect(controller.model.groups.isEmpty)
+        #expect(controller.failedSourceCount == 1)
+        #expect(ShareStatsBuilder.make(model: controller.model) == nil)
+    }
+
     @Test
     func `gate readiness tolerates a delayed producer`() async throws {
         let gate = SpendDashboardPendingLoads<CostUsageTokenSnapshot>()
@@ -684,8 +791,8 @@ struct SpendDashboardSourceConcurrencyTests {
         gate.resume()
 
         let request = await requestTask.value
-        let firstInput = try #require(request.capturedInputs.first { $0.provider == firstProvider })
-        let laterInput = try #require(request.capturedInputs.first { $0.provider == laterProvider })
+        let firstInput = try #require(request.capturedInputs.first { $0.provider == firstProvider.instanceID })
+        let laterInput = try #require(request.capturedInputs.first { $0.provider == laterProvider.instanceID })
         #expect(firstInput.snapshot.last30DaysCostUSD == 11)
         #expect(laterInput.snapshot.last30DaysCostUSD == 20)
         #expect(request.unavailableSourceIDs.isEmpty)
@@ -949,7 +1056,7 @@ private final class SpendDashboardTestSignal<Value: Sendable> {
         continuation?.resume(with: result)
     }
 
-    func wait(timeout: Duration = .seconds(5), ignoringCancellation: Bool = false) async throws -> Value {
+    func wait(timeout: Duration? = .seconds(5), ignoringCancellation: Bool = false) async throws -> Value {
         try await withTaskCancellationHandler {
             if !ignoringCancellation {
                 try Task.checkCancellation()
@@ -957,10 +1064,11 @@ private final class SpendDashboardTestSignal<Value: Sendable> {
             if let result = self.result {
                 return try result.get()
             }
-            let deadline = ContinuousClock.now + timeout
+            let deadline = timeout.map { ContinuousClock.now + $0 }
             return try await withCheckedThrowingContinuation { continuation in
                 precondition(self.continuation == nil)
                 self.continuation = continuation
+                guard let deadline else { return }
                 self.watchdog = Task { @MainActor [weak self] in
                     do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                     self?.resolve(.failure(SpendDashboardWaitError.timedOut))
@@ -1009,6 +1117,13 @@ final class SpendDashboardPendingLoads<Value: Sendable> {
     private var pending: [SpendDashboardTestSignal<Value>] = []
     private(set) var isClosed = false
     private(set) var readinessWaiterCount = 0
+    /// An expired release fails the parked producer, which production treats as a real error.
+    /// Pass nil when the test does unbounded real work before releasing; close() then owns the release.
+    private let releaseTimeout: Duration?
+
+    init(releaseTimeout: Duration? = .seconds(5)) {
+        self.releaseTimeout = releaseTimeout
+    }
 
     var pendingCount: Int {
         self.pending.count
@@ -1025,7 +1140,7 @@ final class SpendDashboardPendingLoads<Value: Sendable> {
         defer { self.pending.removeAll { $0 === signal } }
         do {
             // Stale-owner tests deliberately complete cancelled producers. Only the test owns their release.
-            return try await signal.wait(ignoringCancellation: true)
+            return try await signal.wait(timeout: self.releaseTimeout, ignoringCancellation: true)
         } catch {
             if case SpendDashboardWaitError.timedOut = error {
                 Issue.record("Timed out waiting for the test to release a dashboard load")

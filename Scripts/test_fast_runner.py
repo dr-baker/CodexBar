@@ -108,6 +108,29 @@ class NativeTestRunnerTests(unittest.TestCase):
                 result = self.run_command(["bash", "-c", probe])
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_native_runners_use_a_private_home_removed_afterward(self):
+        binary = self.directory / "swift"
+        binary.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os\n"
+            "from pathlib import Path\n"
+            "home = os.environ['HOME']\n"
+            "Path(os.environ['NATIVE_TEST_CAPTURE']).write_text(json.dumps("
+            "{'home': home, 'fixed': os.environ.get('CFFIXED_USER_HOME'), 'existed': os.path.isdir(home)}))\n",
+            encoding="utf-8",
+        )
+        for command in [["bash", "Scripts/test_fast.sh", "--filter", "Example"],
+                        ["make", "-s", "test-fast"], ["make", "-s", "test-skip-build"]]:
+            with self.subTest(command=command):
+                self.capture.unlink(missing_ok=True)
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                captured = json.loads(self.capture.read_text())
+                self.assertEqual(captured["fixed"], captured["home"])
+                self.assertNotEqual(captured["home"], self.environment["HOME"])
+                self.assertTrue(captured["existed"])
+                self.assertFalse(Path(captured["home"]).exists())
+
     def test_invalid_deadline_fails_before_launch(self):
         for value in ["0", "-1", "invalid"]:
             with self.subTest(value=value):
@@ -172,7 +195,11 @@ class NativeTestRunnerTests(unittest.TestCase):
         for command in commands:
             with self.subTest(command=command):
                 result = self.run_command(command)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                # The synthetic compiler cannot supply a direct runtime; CI must fail closed.
+                expected_code = 2 if "--direct-workers" in command else 0
+                self.assertEqual(result.returncode, expected_code, result.stderr)
+                if expected_code:
+                    self.assertIn("Direct mode refused on CI:", result.stderr)
                 self.assertEqual(json.loads(self.capture.read_text()), {
                     "secrets_absent": True, "ci_preserved": True, "flag_preserved": True,
                     "local_dependency_preserved": True,
@@ -196,14 +223,15 @@ class TestGroupTests(unittest.TestCase):
                                for group in shard_groups(groups, shard, count) for item in group]
                     self.assertCountEqual(sharded, selections)
 
-    def test_three_shards_balance_groups_and_preserve_each_selection_once(self):
-        for group_count in [0, 1, 2, 3, 4, 140, 201, 202]:
-            with self.subTest(group_count=group_count):
-                groups = [[TestSelection(f"Fixture{i}", f"^Fixture{i}/")] for i in range(group_count)]
-                shards = [shard_groups(groups, index, 3) for index in range(3)]
-                counts = [len(shard) for shard in shards]
-                self.assertLessEqual(max(counts) - min(counts), 1)
-                self.assertCountEqual([group for shard in shards for group in shard], groups)
+    def test_shards_balance_groups_and_preserve_each_selection_once(self):
+        for shard_count in [2, 3]:
+            for group_count in [0, 1, 2, 3, 4, 140, 201, 202]:
+                with self.subTest(shard_count=shard_count, group_count=group_count):
+                    groups = [[TestSelection(f"Fixture{i}", f"^Fixture{i}/")] for i in range(group_count)]
+                    shards = [shard_groups(groups, index, shard_count) for index in range(shard_count)]
+                    counts = [len(shard) for shard in shards]
+                    self.assertLessEqual(max(counts) - min(counts), 1)
+                    self.assertCountEqual([group for shard in shards for group in shard], groups)
 
 
 if __name__ == "__main__":
