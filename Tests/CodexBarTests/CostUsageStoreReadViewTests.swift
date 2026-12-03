@@ -252,8 +252,8 @@ extension CostUsageStoreReadWorkTests {
         #expect(cached.snapshot.last30DaysTokens == (shouldPreservePrevious ? 13 : 52))
         #expect((cached.staleSnapshotUpdatedAt != nil) == shouldPreservePrevious)
 
-        let completed = await CostUsageFetcher(scannerOptions: fixture.options).loadCompletedCodexTokenSnapshotResult(
-            now: fixture.now, historyDays: 1, includePiSessions: false)
+        let completed = await CostUsageFetcher(scannerOptions: fixture.options).loadCachedCodexTokenSnapshotResult(
+            now: fixture.now, historyDays: 1, includePiSessions: false, requireCompleteHistory: true)
         #expect((completed == nil) == shouldPreservePrevious)
         if !shouldPreservePrevious {
             #expect(completed?.snapshot.last30DaysTokens == 52)
