@@ -8,19 +8,27 @@ import CSQLite3
 #endif
 
 struct CostUsageStoreHomeMigrationTests {
-    @Test
-    func `opening another home preserves legacy singleton ownership and rows in place`() async throws {
+    @Test(arguments: [false, true])
+    func `opening another home preserves legacy singleton ownership and rows in place`(
+        combinedCache: Bool) async throws
+    {
         let env = try CostUsageTestEnvironment()
         defer { env.cleanup() }
         let databaseURL = CostUsageStore.databaseURL(cacheRoot: env.cacheRoot)
-        let path = env.codexSessionsRoot.appendingPathComponent("legacy.jsonl").path
+        let primaryRoot = combinedCache
+            ? CostUsageScanner.codexSessionsRoots(options: .init())[0]
+            : env.codexSessionsRoot
+        let otherRoot = URL(fileURLWithPath: "/00-codex-migration-fixture/sessions", isDirectory: true)
+        let path = primaryRoot.appendingPathComponent("legacy.jsonl").path
         var metadata = CostUsageStoreMetadata.empty
         metadata.lastScanUnixMs = 42
-        metadata.rootMtimes = [env.codexSessionsRoot.path: 1, env.codexArchivedSessionsRoot.path: 2]
+        metadata.rootMtimes = combinedCache
+            ? [primaryRoot.path: 1, otherRoot.path: 2]
+            : [primaryRoot.path: 1, env.codexArchivedSessionsRoot.path: 2]
         metadata.scanSinceDay = "2026-04-01"
         metadata.scanUntilDay = "2026-04-30"
         let discovery = CostUsageStoreDiscoveryState(
-            roots: [env.codexSessionsRoot.path],
+            roots: [primaryRoot.path],
             directoryPaths: [],
             nextDirectoryIndex: 0,
             filePaths: [path],
@@ -32,16 +40,16 @@ struct CostUsageStoreHomeMigrationTests {
             isComplete: true)
         let lookback = CostUsageStoreLookbackState(
             scanSinceDay: "2026-04-01",
-            rootPaths: [env.codexSessionsRoot.path],
+            rootPaths: [primaryRoot.path],
             nextDayByRoot: [:],
-            completedRootPaths: [env.codexSessionsRoot.path],
+            completedRootPaths: [primaryRoot.path],
             pendingFilePaths: [],
             legacyRecursivePendingRootPaths: [])
         try Self.seedLegacy(databaseURL, path: path, metadata: metadata, discovery: discovery, lookback: lookback)
         let inode = try FileManager.default.attributesOfItem(atPath: databaseURL.path)[.systemFileNumber] as? NSNumber
 
-        let homeA = CodexHomeCostStoreScope.key(sessionsRoot: env.codexSessionsRoot)
-        let homeB = CodexHomeCostStoreScope.key(sessionsRoot: env.root.appendingPathComponent("home-b/sessions"))
+        let homeA = CodexHomeCostStoreScope.key(sessionsRoot: primaryRoot)
+        let homeB = CodexHomeCostStoreScope.key(sessionsRoot: otherRoot)
         let other = CostUsageStore(cacheRoot: env.cacheRoot, home: homeB)
         #expect(await other.readSnapshot().files.isEmpty)
         #expect(await other.fetchMetadata() == .empty)

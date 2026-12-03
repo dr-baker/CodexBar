@@ -23,10 +23,11 @@ extension CostUsageStore {
             CostUsageStoreMetadata.self, database: database, table: "scan_metadata", home: nil)
         let roots = (metadata?.rootMtimes?.keys.map { URL(fileURLWithPath: $0) } ?? [])
             .sorted { $0.path < $1.path }
-        let primary = roots.first(where: { $0.lastPathComponent == "sessions" }) ?? roots.first
-        let home = primary.map { CodexHomeCostStoreScope.key(sessionsRoot: $0) }
-            ?? CodexHomeCostStoreScope.key()
         let sharedHome = CodexHomeCostStoreScope.key()
+        let primary = roots.first { CodexHomeCostStoreScope.key(sessionsRoot: $0) == sharedHome }
+            ?? roots.first(where: { $0.lastPathComponent == "sessions" })
+            ?? roots.first
+        let home = primary.map { CodexHomeCostStoreScope.key(sessionsRoot: $0) } ?? sharedHome
 
         for table in ["scan_metadata", "discovery_state", "lookback_state"] {
             try Self.execute(database, "ALTER TABLE \(table) RENAME TO legacy_\(table)")
