@@ -210,3 +210,102 @@ enum CostUsageStoreReadPurpose: Sendable {
         self == requested || self == .report || (self == .activity && requested == .status)
     }
 }
+
+extension CostUsageStore {
+    func loadCodexReadView(calendar: Calendar, purpose: CostUsageStoreReadPurpose) -> CostUsageStoreReadView {
+        self.retainedCodexBaseline = nil
+        _ = self.removeLegacyCodexArtifactIfPresent()
+        return self.withDatabase(default: nil) { database in
+            try self.readCodexView(database, calendar: calendar, purpose: purpose)
+        } ?? CostUsageStoreReadView(cache: CostUsageCache(), purpose: purpose)
+    }
+
+    func readCodexView(
+        _ database: OpaquePointer,
+        calendar: Calendar,
+        purpose: CostUsageStoreReadPurpose,
+        warmScan: CodexDecodedBaseline? = nil) throws -> CostUsageStoreReadView?
+    {
+        let recorder = self.scopedReadWorkRecorderForTesting
+        guard let before = try self.databaseStamp(database) else {
+            if warmScan == nil {
+                self.retainedCodexRead = nil
+                self.requiresReadReopen = true
+            }
+            return nil
+        }
+        if let warmScan, warmScan.stamp != before { return nil }
+
+        if let retained = self.retainedCodexRead,
+           retained.stamp == before,
+           retained.purpose.includes(purpose)
+        {
+            guard retained.decoded.timeZoneIdentifier == nil
+                || retained.decoded.timeZoneIdentifier == calendar.timeZone.identifier
+            else { return nil }
+            recorder?.recordReadViewConversion(database: database)
+            return CostUsageStoreReadView(
+                cache: Self.reconciledCodexCache(retained.decoded, persistence: retained.persistence),
+                purpose: retained.purpose)
+        }
+
+        let read: (CostUsageStoreSnapshot, [String: CostUsageCodexRetryBufferPresence])? =
+            try Self.inReadTransaction(database) {
+                let metadata = try Self.readSingleton(
+                    CostUsageStoreMetadata.self, database: database, table: "scan_metadata") ?? .empty
+                guard metadata.timeZoneIdentifier == nil
+                    || metadata.timeZoneIdentifier == calendar.timeZone.identifier
+                else { return nil }
+                let snapshot = try CostUsageStoreSnapshot(
+                    metadata: metadata,
+                    files: Self.readFiles(database, recorder: recorder),
+                    tokenSnapshots: [],
+                    usageRows: purpose == .report && warmScan == nil ? Self
+                        .readUsageRows(database, path: nil, recorder: recorder) : [],
+                    fileDayAggregates: purpose != .status ? Self.readFileDayAggregates(database, path: nil) : [],
+                    dayAggregates: purpose != .status
+                        ? Self.readDayAggregates(database, sinceDay: nil, untilDay: nil) : [],
+                    forkLineage: Self.readForkLineage(database, path: nil),
+                    bufferedLines: [],
+                    discoveryState: Self.readSingleton(
+                        CostUsageStoreDiscoveryState.self, database: database, table: "discovery_state"),
+                    lookbackState: Self.readSingleton(
+                        CostUsageStoreLookbackState.self, database: database, table: "lookback_state"),
+                    accumulators: [])
+                let retryPresence = try Self.readRetryBufferPresence(database, recorder: recorder)
+                #if DEBUG
+                try self.runCodexReadCheckpointForTesting()
+                #endif
+                return (snapshot, retryPresence)
+            }
+        // data_version can describe the pinned snapshot until COMMIT.
+        let after = try self.databaseStamp(database)
+        guard let after, before == after else {
+            if warmScan == nil {
+                self.retainedCodexRead = nil
+                self.requiresReadReopen = after == nil
+            }
+            return nil
+        }
+        guard let (snapshot, retryPresence) = read
+        else { return CostUsageStoreReadView(cache: CostUsageCache(), purpose: purpose) }
+
+        let decoded = Self.decodeCodexCache(
+            from: snapshot,
+            recorder: recorder,
+            retryPresence: retryPresence,
+            usageRowSource: warmScan.map { .scanner($0.decoded.files) } ?? .persisted)
+        let persistence = CodexPersistenceState(snapshot: snapshot)
+        if purpose != .report {
+            self.retainedCodexRead = RetainedCodexRead(
+                decoded: decoded,
+                persistence: persistence,
+                stamp: after,
+                purpose: purpose)
+        }
+        recorder?.recordReadViewConversion(database: database)
+        return CostUsageStoreReadView(
+            cache: Self.reconciledCodexCache(decoded, persistence: persistence),
+            purpose: purpose)
+    }
+}

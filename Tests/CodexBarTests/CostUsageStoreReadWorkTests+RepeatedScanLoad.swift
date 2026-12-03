@@ -154,3 +154,93 @@ extension CostUsageStoreReadWorkTests {
         #expect(await fixture.store.rebuildCount == 0)
     }
 }
+
+extension CostUsageStoreReadWorkTests {
+    @Test(arguments: [false, true])
+    func `cached reports reuse scanner usage rows without consuming its receipt`(incomplete: Bool) async throws {
+        let fixture = try ReadWorkFixture(fileCount: 16, rowsPerFile: 64, incomplete: incomplete)
+        defer { fixture.remove() }
+        let recorder = CostUsageStoreReadWorkRecorder(databaseURL: fixture.store.databaseURL)
+        var hooks = CostUsageStoreTestHooks.current
+        hooks.readWorkRecorder = recorder
+        hooks.scanStoreOverride = fixture.store
+
+        try await CostUsageStoreTestHooks.$current.withValue(hooks) {
+            let cold = try #require(await fixture.cachedSnapshot(details: true))
+            let coldWork = recorder.snapshot()
+            #expect(coldWork.usageRows == fixture.rowCount)
+            #expect(coldWork.usageRowDecodeAttempts == fixture.rowCount)
+            #expect(coldWork.integrityChecks == 1)
+
+            let scan = CostUsageStoreAccess.load(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+            defer { scan.release() }
+            recorder.reset()
+            let warm = try #require(await fixture.cachedSnapshot(details: true))
+            let warmWork = recorder.snapshot()
+            #expect(warm.snapshot == cold.snapshot)
+            #expect(warm.lastRefreshAt == cold.lastRefreshAt)
+            #expect(warm.staleSnapshotUpdatedAt == cold.staleSnapshotUpdatedAt)
+            #expect(warmWork.usageRows == 0)
+            #expect(warmWork.usagePayloadBytes == 0)
+            #expect(warmWork.usageRowDecodeAttempts == 0)
+            #expect(warmWork.integrityChecks == 0)
+            #expect(await fixture.store.retainedCodexBaselineCountForTesting == 1)
+        }
+    }
+
+    @Test
+    func `reports for a different time zone skip reading usage rows`() throws {
+        let fixture = try ReadWorkFixture(fileCount: 2, rowsPerFile: 4)
+        defer { fixture.remove() }
+        var otherCalendar = fixture.calendar
+        otherCalendar.timeZone = try #require(TimeZone(identifier: "Europe/Rome"))
+        let recorder = CostUsageStoreReadWorkRecorder(databaseURL: fixture.store.databaseURL)
+        var hooks = CostUsageStoreTestHooks.current
+        hooks.readWorkRecorder = recorder
+        hooks.scanStoreOverride = fixture.store
+
+        CostUsageStoreTestHooks.$current.withValue(hooks) {
+            let cold = CostUsageStoreAccess.reportView(cacheRoot: fixture.env.cacheRoot, calendar: otherCalendar)
+            #expect(cold.days.isEmpty)
+            #expect(recorder.snapshot().usageRows == 0)
+            #expect(recorder.snapshot().integrityChecks == 1)
+
+            let scan = fixture.store.syncLoadCodexScan(calendar: fixture.calendar)
+            defer { scan.release() }
+            recorder.reset()
+            let warm = CostUsageStoreAccess.reportView(cacheRoot: fixture.env.cacheRoot, calendar: otherCalendar)
+            #expect(warm.days.isEmpty)
+            #expect(recorder.snapshot().usageRows == 0)
+            #expect(recorder.snapshot().fileRows == 0)
+        }
+    }
+
+    @Test
+    func `cached report discards warm scanner rows when a writer commits during the read`() async throws {
+        let fixture = try ReadWorkFixture(fileCount: 2, rowsPerFile: 4)
+        defer { fixture.remove() }
+        let scan = fixture.store.syncLoadCodexScan(calendar: fixture.calendar)
+        defer { scan.release() }
+        let writer = try BaselineSQLiteConnection(url: fixture.store.databaseURL)
+        let recorder = CostUsageStoreReadWorkRecorder(databaseURL: fixture.store.databaseURL)
+        var hooks = CostUsageStoreTestHooks.current
+        hooks.readWorkRecorder = recorder
+        hooks.scanStoreOverride = fixture.store
+        hooks.codexBaselineReadCheckpoint = (fixture.store.databaseURL, {
+            if recorder.snapshot().usageRows == 0 {
+                try writer.execute("DELETE FROM usage_rows WHERE rowid = (SELECT MIN(rowid) FROM usage_rows)")
+            }
+        })
+
+        let view = CostUsageStoreTestHooks.$current.withValue(hooks) {
+            CostUsageStoreAccess.reportView(cacheRoot: fixture.env.cacheRoot, calendar: fixture.calendar)
+        }
+        #expect(recorder.snapshot().usageRowDecodeAttempts == fixture.rowCount - 1)
+        let cold = CostUsageStore(cacheRoot: fixture.env.cacheRoot)
+            .syncLoadCodexReadView(calendar: fixture.calendar, purpose: .report)
+        #expect(view.dailyReport(range: fixture.range, cacheRoot: fixture.env.cacheRoot).data
+            == cold.dailyReport(range: fixture.range, cacheRoot: fixture.env.cacheRoot).data)
+        #expect(await fixture.store.retainedCodexBaselineCountForTesting == 1)
+        #expect(fixture.save(scan.cache, load: scan).catchUpRequired)
+    }
+}

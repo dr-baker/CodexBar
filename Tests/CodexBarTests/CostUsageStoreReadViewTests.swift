@@ -48,8 +48,8 @@ extension CostUsageStoreReadWorkTests {
             #expect(result.snapshot.daily == expected.daily)
             #expect(result.snapshot.projects == expected.projects)
             #expect(result.snapshot.sessions == expected.sessions)
-            // The metadata precheck and detail fallback both inspect presence without loading replay bodies.
-            #expect(reportWork.retryPresenceRows == 3)
+            // Reuse the status read above. Activity and report reads still inspect presence without the body.
+            #expect(reportWork.retryPresenceRows == 2)
             #expect(reportWork.usageRows == 8)
             #expect(reportWork.usageRowDecodeAttempts == 8)
             #expect(reportWork.usagePayloadBytes > 0)
@@ -58,7 +58,7 @@ extension CostUsageStoreReadWorkTests {
             #expect(reportWork.tokenSnapshotRows == 0)
             #expect(reportWork.accumulatorRows == 0)
             #expect(reportWork.readViewConversions == 3)
-            #expect(reportWork.integrityChecks == 1)
+            #expect(reportWork.integrityChecks == 0)
             #expect(reportWork.readViewConversionsInTransaction == 0)
             print("[cost-store-read-proof] malformed-replay pending=\(status.pending) " +
                 "coverage=\(result.snapshot.historyCoverageIsEstablished) " +
@@ -247,6 +247,14 @@ extension CostUsageStoreReadWorkTests {
         #expect(cached.snapshot.historyCoverageIsEstablished)
         #expect(cached.snapshot.last30DaysTokens == (shouldPreservePrevious ? 13 : 52))
         #expect((cached.staleSnapshotUpdatedAt != nil) == shouldPreservePrevious)
+
+        let completed = await CostUsageFetcher(scannerOptions: fixture.options).loadCompletedCodexTokenSnapshotResult(
+            now: fixture.now, historyDays: 1, includePiSessions: false)
+        #expect((completed == nil) == shouldPreservePrevious)
+        if !shouldPreservePrevious {
+            #expect(completed?.snapshot.last30DaysTokens == 52)
+            #expect(completed?.snapshot.daily.first?.pricedRequestCount == 4)
+        }
     }
 
     @Test
