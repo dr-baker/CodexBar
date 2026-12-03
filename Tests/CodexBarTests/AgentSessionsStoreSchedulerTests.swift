@@ -414,7 +414,8 @@ struct AgentSessionsStoreSchedulerTests {
             remoteFetch: { hosts in
                 guard let remote else { return [] }
                 return await remote.fetch(hosts: hosts)
-            })
+            },
+            powerState: { (false, .nominal) })
     }
 
     private static func makeStore(
