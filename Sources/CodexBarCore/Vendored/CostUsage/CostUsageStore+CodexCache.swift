@@ -556,20 +556,27 @@ extension CostUsageStore {
                 codexParserRevision: details.parserRevision)
             cache.files[file.path] = usage
         }
-        if snapshot.files.contains(where: \.belongsToOpenCodeLocalHistory) {
-            cache.days = [:]
-            for usage in cache.files.values {
-                for (day, models) in usage.days {
-                    for (model, packed) in models {
-                        cache.days[day, default: [:]][model] = CostUsageScanner.addPacked(
-                            a: cache.days[day]?[model] ?? [], b: packed, sign: 1)
-                    }
+        cache.days = Self.nativeCodexDays(snapshot: snapshot, files: cache.files)
+        return cache
+    }
+
+    private static func nativeCodexDays(
+        snapshot: CostUsageStoreSnapshot,
+        files: [String: CostUsageFileUsage]) -> [String: [String: [Int]]]
+    {
+        guard snapshot.files.contains(where: \.belongsToOpenCodeLocalHistory) else {
+            return Self.days(from: snapshot.dayAggregates)
+        }
+        var days: [String: [String: [Int]]] = [:]
+        for usage in files.values {
+            for (day, models) in usage.days {
+                for (model, packed) in models {
+                    days[day, default: [:]][model] = CostUsageScanner.addPacked(
+                        a: days[day]?[model] ?? [], b: packed, sign: 1)
                 }
             }
-        } else {
-            cache.days = Self.days(from: snapshot.dayAggregates)
         }
-        return cache
+        return days
     }
 
     static func reconciledCodexCache(

@@ -1528,7 +1528,6 @@ public struct CostUsageFetcher: Sendable {
             var sessions: [CostUsageSessionBreakdown] = []
             // Raw inputs for the derived result fields below: the native cache's own scan
             // time, every constituent scan time, and whether a second source joined the merge.
-            var nativeScanAt: Date?
             var scanTimes: [Date] = []
             var piHistoryIsComplete = false
             var staleSnapshotUpdatedAt: Date?
@@ -1538,11 +1537,9 @@ public struct CostUsageFetcher: Sendable {
             // Final catch-up publication must not fall back to the report from before a new pending scan.
             guard !requireCompleteHistory || nativeHistoryCoverageIsEstablished else { return nil }
 
-            if !nativeHistoryCoverageIsEstablished,
-               let previous = cache.previousReport(
-                   range: range,
-                   rootsFingerprint: rootsFingerprint)
-            {
+            let previous = nativeHistoryCoverageIsEstablished
+                ? nil : cache.previousReport(range: range, rootsFingerprint: rootsFingerprint)
+            if let previous {
                 reports.append(cache.mergingSource(into: previous.report(in: range), range: range))
                 staleSnapshotUpdatedAt = previous.updatedAt
                 if let updatedAt = previous.updatedAt {
@@ -1562,11 +1559,6 @@ public struct CostUsageFetcher: Sendable {
                 let daily = projections.daily
                 if !daily.data.isEmpty {
                     reports.append(daily)
-                    if cache.lastScanUnixMs > 0 {
-                        let scanAt = Date(timeIntervalSince1970: TimeInterval(cache.lastScanUnixMs) / 1000)
-                        nativeScanAt = scanAt
-                        scanTimes.append(scanAt)
-                    }
                     if includeProjectAndSessionBreakdowns {
                         sessions = projections.sessions
                         projects = projections.projects
@@ -1585,12 +1577,11 @@ public struct CostUsageFetcher: Sendable {
             // collapsing it back to "unavailable" merely because the cache has no day map.
             if reports.isEmpty, nativeHistoryCoverageIsEstablished {
                 reports.append(Self.establishedEmptyCodexDailyReport)
-                if cache.lastScanUnixMs > 0 {
-                    let scanAt = Date(timeIntervalSince1970: TimeInterval(cache.lastScanUnixMs) / 1000)
-                    nativeScanAt = scanAt
-                    scanTimes.append(scanAt)
-                }
             }
+            let nativeScanAt = previous == nil && !reports.isEmpty && cache.lastScanUnixMs > 0
+                ? Date(timeIntervalSince1970: TimeInterval(cache.lastScanUnixMs) / 1000)
+                : nil
+            if let nativeScanAt { scanTimes.append(nativeScanAt) }
 
             let nativeDetailsAreComplete = includeProjectAndSessionBreakdowns && nativeHistoryCoverageIsEstablished
                 && (cache.days.isEmpty || cache.projectMetadataVersion == CostUsageScanner.codexProjectMetadataVersion)
