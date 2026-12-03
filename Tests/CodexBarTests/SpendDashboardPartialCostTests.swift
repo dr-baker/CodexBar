@@ -111,6 +111,34 @@ struct SpendDashboardPartialCostTests {
         }
     }
 
+    @Test
+    func `Cursor keeps priced and unpriced models when their known cost matches the subtotal`() throws {
+        let entry = CostUsageDailyReport.Entry(
+            date: "2026-07-15",
+            inputTokens: nil,
+            outputTokens: nil,
+            totalTokens: 100,
+            costUSD: 1,
+            modelsUsed: nil,
+            modelBreakdowns: [
+                .init(modelName: "priced-model", costUSD: 1, totalTokens: 50),
+                .init(modelName: "unpriced-model", costUSD: nil, totalTokens: 50),
+            ],
+            unpricedRequestCount: 1)
+        let group = try Self.group(inputs: [
+            .init(
+                provider: .cursor,
+                displayName: "Cursor",
+                snapshot: Self.snapshot(entries: [entry], last30DaysTokens: 100, last30DaysCostUSD: 1)),
+        ])
+        let ranking = try #require(SpendModelRanking.make(group))
+
+        #expect(group.hasPartialCost)
+        #expect(group.models.map(\.modelName) == ["priced-model", "unpriced-model"])
+        #expect(group.models.map(\.totalCost) == [1, nil])
+        #expect(ranking.basis == .tokens)
+    }
+
     @Test(arguments: [false, true])
     func `models lens scopes lower bound spend shares to the selected day`(selectsPartialDay: Bool) throws {
         let partialDay = CostUsageDailyReport.Entry(

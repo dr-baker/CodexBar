@@ -2246,8 +2246,8 @@ struct ProviderArchitectureGatekeeperTests {
             anchor: "switch summary.input.provider {",
             expectedProviderIDs: ["codex", "cursor"],
             expectedReferenceCount: 2,
-            expectedReferenceFingerprint: ["codex@0", "cursor@6"],
-            reason: "Codex allows explicitly unpriced model rows; Cursor only retains model costs that reconcile to the reported subtotal."),
+            expectedReferenceFingerprint: ["codex@0", "cursor@0"],
+            reason: "Codex and Cursor preserve named unpriced models alongside costs that reconcile to the reported subtotal."),
         AllowedProviderConstruct(
             path: "Sources/CodexBar/SpendDashboard/SpendDashboardModel.swift",
             anchor: "guard provider == .mistral || provider == .openrouter || provider == .xai else { return displayCalendar }",

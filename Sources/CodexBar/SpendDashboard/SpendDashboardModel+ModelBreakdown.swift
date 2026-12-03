@@ -162,16 +162,11 @@ extension SpendDashboardModel {
 
     static func canRetainPartialLedgerModelHistory(_ summary: InputSummary) -> Bool {
         switch summary.input.provider {
-        case .codex:
+        case .codex, .cursor:
             summary.entries.allSatisfy { windowEntry in
                 let entry = windowEntry.entry
                 return Self.hasCompleteModelCostCoverage(entry) ||
-                    Self.hasRetainablePartialCodexModelCostCoverage(entry)
-            }
-        case .cursor:
-            summary.entries.allSatisfy { windowEntry in
-                let entry = windowEntry.entry
-                return entry.incompleteRequestCount == 0 && Self.hasMatchingReportedModelCosts(entry)
+                    Self.hasRetainablePartialLedgerModelCostCoverage(entry)
             }
         default:
             false
@@ -239,7 +234,7 @@ extension SpendDashboardModel {
         return sawNamedUnpriced
     }
 
-    private static func hasRetainablePartialCodexModelCostCoverage(
+    private static func hasRetainablePartialLedgerModelCostCoverage(
         _ entry: CostUsageDailyReport.Entry) -> Bool
     {
         // A model-less day can still have a trustworthy aggregate cost. There is no model row
@@ -249,7 +244,7 @@ extension SpendDashboardModel {
         }
 
         guard let entryCost = validCost(entry.costUSD) else {
-            return self.hasExplicitlyUnpriceableCodexCost(entry)
+            return self.hasExplicitlyUnpriceableModelCosts(entry)
         }
         var pricedCost = 0.0
         var sawPricedBreakdown = false
@@ -276,7 +271,7 @@ extension SpendDashboardModel {
         return sawPricedBreakdown && Self.costsMatch(entryCost, pricedCost)
     }
 
-    static func hasExplicitlyUnpriceableCodexCost(_ entry: CostUsageDailyReport.Entry) -> Bool {
+    private static func hasExplicitlyUnpriceableModelCosts(_ entry: CostUsageDailyReport.Entry) -> Bool {
         guard entry.costUSD == nil,
               let breakdowns = entry.modelBreakdowns,
               !breakdowns.isEmpty
@@ -296,7 +291,7 @@ extension SpendDashboardModel {
     {
         switch provider {
         case .codex, .cursor:
-            self.hasExplicitlyUnpriceableCodexCost(entry)
+            self.hasExplicitlyUnpriceableModelCosts(entry)
         default:
             false
         }
@@ -308,10 +303,6 @@ extension SpendDashboardModel {
               entry.coverageCounts.unpriced == 0,
               entry.coverageCounts.unmetered == 0
         else { return false }
-        return Self.hasMatchingReportedModelCosts(entry)
-    }
-
-    private static func hasMatchingReportedModelCosts(_ entry: CostUsageDailyReport.Entry) -> Bool {
         var totalCost = 0.0
         var sawNamedBreakdown = false
         for breakdown in entry.modelBreakdowns ?? [] {
