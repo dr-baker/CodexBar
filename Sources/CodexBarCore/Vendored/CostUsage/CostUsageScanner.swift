@@ -181,6 +181,7 @@ enum CostUsageScanner {
             get { self.codexSessionsRoot == nil ? self.combinedHomes : nil }
             set { self.combinedHomes = newValue }
         }
+
         private var combinedHomes: CodexCostHomeScope.CombinedHomes?
         /// Opt-in (default off): include the machine-local OpenCode database in the Codex
         /// report as a source-recorded contribution (#4752). The scanner's ambient-path

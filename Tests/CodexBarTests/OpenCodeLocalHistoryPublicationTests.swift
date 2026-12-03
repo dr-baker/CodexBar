@@ -17,9 +17,10 @@ struct OpenCodeLocalHistoryPublicationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let cacheRoot = root.appendingPathComponent("cache")
         var options = CostUsageScanner.Options(
             includeOpenCodeLocalHistory: true,
-            cacheRoot: root.appendingPathComponent("cache"),
+            cacheRoot: cacheRoot,
             codexTraceDatabaseURL: root.appendingPathComponent("missing-trace.sqlite"),
             calendar: calendar)
         if combinedHomes {
@@ -27,7 +28,7 @@ struct OpenCodeLocalHistoryPublicationTests {
                 [root.appendingPathComponent("additional-codex").path],
                 to: options,
                 ambientHome: CodexHomeScope.ambientHomeURL(env: ProcessInfo.processInfo.environment),
-                cacheBase: try #require(options.cacheRoot))
+                cacheBase: cacheRoot)
         }
         let roots = CostUsageScanner.codexSessionsRoots(options: options)
         #expect(roots.count == (combinedHomes ? 4 : 2))
