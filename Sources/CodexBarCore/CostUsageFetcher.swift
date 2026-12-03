@@ -1068,22 +1068,42 @@ public struct CostUsageFetcher: Sendable {
             assignedSessionIDs: assignedSessionIDs)
     }
 
+    private static func codexActivityViewForReport(
+        options: CostUsageScanner.Options,
+        roots: [URL]) -> CostUsageStoreReadView
+    {
+        let status = CostUsageStoreAccess.readView(
+            cacheRoot: options.cacheRoot, calendar: options.calendar, purpose: .status).scoped(to: roots)
+        guard status.hasPendingScan else { return status }
+        return CostUsageStoreAccess.readView(
+            cacheRoot: options.cacheRoot, calendar: options.calendar, purpose: .activity).scoped(to: roots)
+    }
+
     private static func codexReportView(
         options: CostUsageScanner.Options,
         range: CostUsageScanner.CostUsageDayRange) -> CostUsageStoreReadView
     {
         let roots = CostUsageScanner.codexSessionsRoots(options: options)
         let rootsFingerprint = CostUsageScanner.codexRootsFingerprint(options: options)
-        // Keep a fallback detail read on the same validated connection.
-        let store = CostUsageStore(cacheRoot: options.cacheRoot)
-        var view = store.syncLoadCodexReadView(calendar: options.calendar, purpose: .status).scoped(to: roots)
-        if view.hasPendingScan {
-            view = store.syncLoadCodexReadView(calendar: options.calendar, purpose: .activity).scoped(to: roots)
-        }
-        if view.previousReport(range: range, rootsFingerprint: rootsFingerprint) == nil {
-            view = store.syncLoadCodexReadView(calendar: options.calendar, purpose: .report).scoped(to: roots)
-        }
-        return view
+        let view = Self.codexActivityViewForReport(options: options, roots: roots)
+        if view.previousReport(range: range, rootsFingerprint: rootsFingerprint) != nil { return view }
+        return CostUsageStoreAccess.reportView(cacheRoot: options.cacheRoot, calendar: options.calendar)
+            .scoped(to: roots)
+    }
+
+    private static func cachedCodexReportView(
+        options: CostUsageScanner.Options,
+        range: CostUsageScanner.CostUsageDayRange,
+        requireCompleteHistory: Bool) -> CostUsageStoreReadView?
+    {
+        guard requireCompleteHistory else { return self.codexReportView(options: options, range: range) }
+        let roots = CostUsageScanner.codexSessionsRoots(options: options)
+        let rootsFingerprint = CostUsageScanner.codexRootsFingerprint(options: options)
+        let activity = Self.codexActivityViewForReport(options: options, roots: roots)
+        guard activity.historyCoverageIsEstablished(range: range, rootsFingerprint: rootsFingerprint)
+        else { return nil }
+        return CostUsageStoreAccess.reportView(cacheRoot: options.cacheRoot, calendar: options.calendar)
+            .scoped(to: roots)
     }
 
     private struct PricingRefreshOptions: Sendable {
@@ -1383,7 +1403,9 @@ public struct CostUsageFetcher: Sendable {
                 calendar: options.calendar)
             let roots = CostUsageScanner.codexSessionsRoots(options: options)
             let rootsFingerprint = CostUsageScanner.codexRootsFingerprint(options: options)
-            let cache = Self.codexReportView(options: options, range: range)
+            guard let cache = Self.cachedCodexReportView(
+                options: options, range: range, requireCompleteHistory: requireCompleteHistory)
+            else { return nil }
             var reports: [CostUsageDailyReport] = []
             var projects: [CostUsageProjectBreakdown] = []
             var sessions: [CostUsageSessionBreakdown] = []

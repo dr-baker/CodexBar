@@ -40,6 +40,7 @@ struct CostUsageStoreReadWorkTests {
             #expect(cached.staleSnapshotUpdatedAt == (retainedReport ? fixture.now.addingTimeInterval(-60) : nil))
             #expect(cachedWork.usageRowDecodeAttempts == (retainedReport ? 0 : fixture.rowCount))
             #expect(cachedWork.integrityChecks == 1)
+            recorder.reset()
             let complete = await CostUsageFetcher.loadCachedCodexTokenSnapshotResult(
                 now: fixture.now,
                 historyDays: 1,
@@ -47,6 +48,9 @@ struct CostUsageStoreReadWorkTests {
                 requireCompleteHistory: true,
                 scannerOptions: fixture.options)
             #expect((complete == nil) == pending)
+            let completedReadWork = recorder.snapshot()
+            #expect(completedReadWork.usageRows == (pending ? 0 : fixture.rowCount))
+            #expect(completedReadWork.usageRowDecodeAttempts == (pending ? 0 : fixture.rowCount))
             recorder.reset()
 
             let snapshot = try await CostUsageFetcher.loadTokenSnapshot(
@@ -66,8 +70,8 @@ struct CostUsageStoreReadWorkTests {
             #expect(snapshot.updatedAt == fixture.now.addingTimeInterval(retainedReport ? -60 : 0))
             #expect(work.scannerSnapshotReads == 1)
             #expect(work.tokenSnapshotRows == 0)
-            #expect(work.integrityChecks == 2)
-            #expect(work.usageRowDecodeAttempts == fixture.rowCount * (retainedReport ? 1 : 2))
+            #expect(work.integrityChecks == 1)
+            #expect(work.usageRowDecodeAttempts == fixture.rowCount)
             print("[pending-report-read-proof] state=\(state) rows=\(fixture.rowCount) " +
                 "cached_decoded=\(cachedWork.usageRowDecodeAttempts) cached_checks=\(cachedWork.integrityChecks) " +
                 "fresh_decoded=\(work.usageRowDecodeAttempts) fresh_checks=\(work.integrityChecks)")

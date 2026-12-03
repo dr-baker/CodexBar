@@ -56,6 +56,41 @@ struct PiSessionCostRefreshReliabilityTests {
         #expect(PiSessionCostCacheIO.load(cacheRoot: env.cacheRoot).pricingKey != oldPricingKey)
     }
 
+    @Test
+    func `unchanged files reuse totals after debounce while changed and deleted files update them`() throws {
+        let env = try CostUsageTestEnvironment()
+        defer { env.cleanup() }
+        let day = try env.makeLocalNoon(year: 2026, month: 4, day: 8)
+        let options = try self.options(env)
+        let file = try env.writePiSessionFile(
+            relativePath: "live.jsonl", contents: env.jsonl([self.row(env, day, input: 10)]))
+        let original = try self.scan(day, now: day, options: options)
+        #expect(original.isComplete)
+        #expect(original.report.summary?.totalTokens == 10)
+
+        let unchangedAt = day.addingTimeInterval(60)
+        let reportRebuilt: @Sendable () -> Void = {
+            Issue.record("An unchanged inventory must reuse its validated daily totals")
+        }
+        let unchanged = try PiSessionCostScanner.$aggregateRebuildObserverForTesting.withValue(reportRebuilt) {
+            try self.scan(day, now: unchangedAt, options: options)
+        }
+        #expect(unchanged.isComplete)
+        #expect(unchanged.lastScanAt == unchangedAt)
+        #expect(unchanged.report.data == original.report.data)
+        #expect(unchanged.report.summary == original.report.summary)
+
+        try self.append(env.jsonl([self.row(env, day, input: 30)]), to: file)
+        let appended = try self.scan(day, now: unchangedAt.addingTimeInterval(1), options: options)
+        #expect(appended.isComplete)
+        #expect(appended.report.summary?.totalTokens == 40)
+
+        try FileManager.default.removeItem(at: file)
+        let deleted = try self.scan(day, now: unchangedAt.addingTimeInterval(2), options: options)
+        #expect(deleted.isComplete)
+        #expect(deleted.report.data.isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func `replacement after bytes are read cannot advance full or incremental cache freshness`(
         incremental: Bool) throws

@@ -224,15 +224,19 @@ actor CostUsageStore {
         parserHash: String = CodexParserHash.value,
         busyTimeoutMilliseconds: Int32 = 5000)
     {
-        let root = cacheRoot ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("CodexBar", isDirectory: true)
-        self.databaseURL = root
-            .appendingPathComponent("cost-usage", isDirectory: true)
-            .appendingPathComponent(Self.databaseFilename, isDirectory: false)
+        self.databaseURL = Self.databaseURL(cacheRoot: cacheRoot)
         self.executor = StoreSerialExecutor.shared(for: self.databaseURL)
         self.expectedSchemaVersion = schemaVersion
         self.expectedParserHash = parserHash
         self.busyTimeoutMilliseconds = busyTimeoutMilliseconds
+    }
+
+    nonisolated static func databaseURL(cacheRoot: URL?) -> URL {
+        let root = cacheRoot ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("CodexBar", isDirectory: true)
+        return root
+            .appendingPathComponent("cost-usage", isDirectory: true)
+            .appendingPathComponent(Self.databaseFilename, isDirectory: false)
     }
 
     static func combinedSchemaVersion(base: Int, parserHash: String) -> Int32 {
@@ -331,6 +335,22 @@ extension CostUsageStore {
     {
         self.syncWithStoreIsolation { store in
             store.loadCodexReadView(calendar: calendar, purpose: purpose)
+        }
+    }
+
+    nonisolated func syncReadCodexReportFromWarmScan(calendar: Calendar) -> CostUsageStoreReadView? {
+        self.syncWithStoreIsolation { store in
+            guard let baseline = store.retainedCodexScan,
+                  let database = store.connection?.handle,
+                  sqlite3_get_autocommit(database) != 0 else { return nil }
+            do {
+                return try store.readCodexView(database, calendar: calendar, purpose: .report, warmScan: baseline)
+            } catch {
+                if sqlite3_get_autocommit(database) == 0 {
+                    store.recoverConnectionAfterFailure()
+                }
+                return nil
+            }
         }
     }
 

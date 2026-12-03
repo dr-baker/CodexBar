@@ -404,9 +404,8 @@ struct MuseLocalUsageReaderTests {
         #expect(warm.report.data.first?.requestCount == 2)
     }
 
-    /// Appending to a log changes its size and mtime, so the cached entry must be replaced.
     @Test
-    func `an appended log is rescanned rather than served from cache`() throws {
+    func `an unchanged scan keeps its cache file and an append replaces it`() throws {
         let root = try Self.makeTree([(
             day: "2026-08-31",
             session: "sess-1",
@@ -417,8 +416,19 @@ struct MuseLocalUsageReaderTests {
                 usage: Self.modelTurnUsage)])])
         let cacheRoot = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("muse-cache-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: cacheRoot)
+        }
         let cold = try Self.read(root: root, cacheRoot: cacheRoot)
         #expect(cold.report.data.first?.requestCount == 1)
+
+        let cacheURL = MuseLocalUsageCacheIO.cacheFileURL(cacheRoot: cacheRoot)
+        let stamp = try #require(MuseLocalUsageCache.FileStamp.read(at: cacheURL))
+        let unchanged = try Self.read(root: root, cacheRoot: cacheRoot)
+        #expect(unchanged.coverage == .complete)
+        #expect(unchanged.report.data == cold.report.data)
+        #expect(MuseLocalUsageCache.FileStamp.read(at: cacheURL) == stamp)
 
         let log = root.appendingPathComponent("2026/08/31/sess-1/session.jsonl")
         let appended = try String(contentsOf: log, encoding: .utf8) + "\n" + Self.record(
@@ -431,6 +441,7 @@ struct MuseLocalUsageReaderTests {
         let warm = try Self.read(root: root, cacheRoot: cacheRoot)
         #expect(warm.report.data.first?.requestCount == 2)
         #expect(warm.report.data.first?.totalTokens == 76453)
+        #expect(MuseLocalUsageCache.FileStamp.read(at: cacheURL) != stamp)
     }
 
     @Test
