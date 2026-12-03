@@ -468,7 +468,8 @@ struct AdaptiveRefreshTimerTests {
             browserDetection: BrowserDetection(cacheTTL: 0),
             settings: settings,
             startupBehavior: startupBehavior,
-            environmentBase: [:])
+            environmentBase: [:],
+            adaptiveRefreshPowerState: { (false, .nominal) })
     }
 }
 

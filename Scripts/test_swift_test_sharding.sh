@@ -10,6 +10,13 @@ IFS= read -r -d '' FAKE_SWIFT_SCRIPT <<'EOF' || true
 set -euo pipefail
 
 printf '%s\n' "$*" >> "${FAKE_SWIFT_LOG}"
+if [[ -n "${FAKE_SWIFT_DISCOVERY_HOMES:-}" && ( "$*" == "test list" || "$*" == "build --show-bin-path" ) ]]; then
+  home_state=missing
+  if [[ -d "${HOME}" ]]; then
+    home_state=present
+  fi
+  printf '%s|%s|%s|%s\n' "$*" "${HOME}" "${CFFIXED_USER_HOME:-}" "${home_state}" >> "${FAKE_SWIFT_DISCOVERY_HOMES}"
+fi
 if [[ "$*" == "build --show-bin-path" ]]; then
   printf '%s\n' "${FAKE_SWIFT_BIN_PATH:?}"
   exit 0
@@ -88,6 +95,10 @@ case "${FAKE_SWIFT_MODE:-success}" in
       sleep 2
     fi
     ;;
+  record_home)
+    [[ -d "${HOME}" ]] || exit 1
+    printf '%s|%s\n' "${HOME}" "${CFFIXED_USER_HOME:-}" >> "${FAKE_SWIFT_HOMES:?}"
+    ;;
 esac
 EOF
 
@@ -131,21 +142,31 @@ required_not_deferred = (
 )
 if required_not_deferred not in job:
     raise SystemExit("swift-test-macos must skip only required tests explicitly deferred for drafts")
-if not re.search(r"(?m)^\s+shard-index:\s+\[0,\s*1,\s*2\]\s*$", job):
-    raise SystemExit("swift-test-macos must run exactly three shard indexes: [0, 1, 2]")
-if not re.search(r"(?m)^\s+shard-count:\s+\[3\]\s*$", job):
-    raise SystemExit("swift-test-macos shard-count must be [3]")
+if re.search(r"(?m)^\s+(matrix|shard-index|shard-count):", job):
+    raise SystemExit("swift-test-macos must run the complete inventory on one runner")
 job_timeout = re.search(r"(?m)^    timeout-minutes: (\d+)$", job)
 test_step = re.search(r"(?ms)^      - name: Swift Test\n(.*?)(?=^      - |\Z)", job)
+if not test_step or not re.search(r"(?m)^\s+\./Scripts/test.sh --direct-workers 2$", test_step.group(1)):
+    raise SystemExit("required hosted tests must use the verified two-worker direct runner")
+if "continue-on-error" in test_step.group(1) or re.search(r"(?m)^\s+if:", test_step.group(1)):
+    raise SystemExit("required full-inventory tests must remain gating")
+if any(value in job for value in ["--limit-groups", "--shard-index", "--shard-count", "CODEXBAR_TEST_SHARD_"]):
+    raise SystemExit("required hosted tests must not limit or shard the full inventory")
+if any(value not in test_step.group(1) for value in [
+    "CODEXBAR_TEST_GROUP_SIZE=8", "CODEXBAR_TEST_SUITE_TIMEOUT=120",
+    "CODEXBAR_TEST_RETRY_NON_TIMEOUT_FAILURES=0",
+]):
+    raise SystemExit("required hosted tests must retain group size, deadlines and failure policy")
+diagnostics = re.search(r"(?ms)^      - name: Collect crash reports on failure\n(.*?)(?=^      - |\Z)", job)
+if not diagnostics or "if: ${{ failure() }}" not in diagnostics.group(1):
+    raise SystemExit("crash diagnostics must run for required test failures")
+if 'swift_test_diagnostics.py --since "$RUNNER_TEMP/codexbar-tests-started"' not in job:
+    raise SystemExit("crash diagnostics must use the explicit test-start timestamp")
 step_timeout = re.search(r"(?m)^        timeout-minutes: (\d+)$", test_step.group(1)) if test_step else None
 if not step_timeout or int(step_timeout.group(1)) < 75:
     raise SystemExit("Swift Test must allow at least 75 minutes for discovery and execution")
 if not job_timeout or int(job_timeout.group(1)) < int(step_timeout.group(1)) + 15:
     raise SystemExit("macOS job must leave at least 15 minutes outside Swift Test")
-if "CODEXBAR_TEST_SHARD_INDEX=${{ matrix.shard-index }}" not in job:
-    raise SystemExit("swift-test-macos must pass matrix.shard-index to Scripts/test.sh")
-if "CODEXBAR_TEST_SHARD_COUNT=${{ matrix.shard-count }}" not in job:
-    raise SystemExit("swift-test-macos must pass matrix.shard-count to Scripts/test.sh")
 PY
 
 reset_case retry
@@ -201,25 +222,32 @@ grep -Fq '| Shard | `2/2` |' "${GITHUB_STEP_SUMMARY}"
 grep -Fq '| Selected selections | `4` |' "${GITHUB_STEP_SUMMARY}"
 grep -Fq '| Selected groups | `1` |' "${GITHUB_STEP_SUMMARY}"
 
-for shard_index in 0 1 2; do
-  reset_case "shard-list-${shard_index}"
-  CODEXBAR_TEST_SHARD_INDEX="$shard_index" CODEXBAR_TEST_SHARD_COUNT=3 \
-    "${ROOT_DIR}/Scripts/test.sh" --group-size 4 --timeout 10 --list-only \
-      --swift-command /bin/bash \
-      --swift-command-arg=-c \
-      --swift-command-arg="${FAKE_SWIFT_SCRIPT}" \
-      --swift-command-arg=fake-swift \
-      > "${TEMP_DIR}/shard-list-${shard_index}.log"
-  grep -Fq "in 1 groups in shard $((shard_index + 1))/3" "${TEMP_DIR}/shard-list-${shard_index}.log"
-done
-cat "${TEMP_DIR}"/shard-list-?.log \
-  | grep -v '^Discovered ' \
-  | sort > "${TEMP_DIR}/shards-combined.log"
 reset_case shard-list-all
 run_harness --group-size 4 --timeout 10 --list-only \
   | grep -v '^Discovered ' \
   | sort > "${TEMP_DIR}/shards-expected.log"
-diff -u "${TEMP_DIR}/shards-expected.log" "${TEMP_DIR}/shards-combined.log"
+for shard_count in 2 3; do
+  for ((shard_index = 0; shard_index < shard_count; shard_index++)); do
+    reset_case "shard-list-${shard_count}-${shard_index}"
+    CODEXBAR_TEST_SHARD_INDEX="$shard_index" CODEXBAR_TEST_SHARD_COUNT="$shard_count" \
+      "${ROOT_DIR}/Scripts/test.sh" --group-size 4 --timeout 10 --list-only \
+        --swift-command /bin/bash \
+        --swift-command-arg=-c \
+        --swift-command-arg="${FAKE_SWIFT_SCRIPT}" \
+        --swift-command-arg=fake-swift \
+        > "${TEMP_DIR}/shard-list-${shard_count}-${shard_index}.log"
+    for workers in 2 3; do
+      run_harness --group-size 4 --timeout 10 --list-only --direct-workers "$workers" \
+        --shard-index "$shard_index" --shard-count "$shard_count" \
+        > "${TEMP_DIR}/direct-list.log"
+      diff -u "${TEMP_DIR}/shard-list-${shard_count}-${shard_index}.log" "${TEMP_DIR}/direct-list.log"
+    done
+  done
+  cat "${TEMP_DIR}"/shard-list-"${shard_count}"-?.log \
+    | grep -v '^Discovered ' \
+    | sort > "${TEMP_DIR}/shards-combined.log"
+  diff -u "${TEMP_DIR}/shards-expected.log" "${TEMP_DIR}/shards-combined.log"
+done
 
 reset_case group-timeout
 export FAKE_SWIFT_MODE=group_timeout
@@ -247,6 +275,17 @@ grep -Fq '| Full-group retries | `1` |' "${GITHUB_STEP_SUMMARY}"
 grep -Fq '| Timed out groups | `1` |' "${GITHUB_STEP_SUMMARY}"
 grep -Fq '| Recovered groups | `1` |' "${GITHUB_STEP_SUMMARY}"
 grep -Fq '| Isolated selection retries | `4` |' "${GITHUB_STEP_SUMMARY}"
+
+reset_case group-home
+export FAKE_SWIFT_MODE=record_home
+export FAKE_SWIFT_HOMES="${TEMP_DIR}/group-homes.txt"
+run_harness --group-size 4 --limit-groups 2 --timeout 10 > "${TEMP_DIR}/group-home.log"
+# Each serial group runs in its own removed home, never the caller's.
+[[ "$(sort -u "${FAKE_SWIFT_HOMES}" | wc -l)" -eq 2 ]] || exit 1
+while IFS='|' read -r group_home fixed_home; do
+  [[ "${group_home}" == "${fixed_home}" && "${group_home}" != "${HOME}" && ! -e "${group_home}" ]] || exit 1
+done < "${FAKE_SWIFT_HOMES}"
+unset FAKE_SWIFT_HOMES
 
 reset_case repeated-failure
 export FAKE_SWIFT_MODE=group_always_fail
@@ -286,13 +325,21 @@ mkdir -p \
   "${FAKE_SWIFT_BIN_PATH}/PackageFrameworks"
 touch "${FAKE_SWIFT_BIN_PATH}/Sparkle.framework/Versions/B/Sparkle"
 ln -s ../Wrong.framework "${FAKE_SWIFT_BIN_PATH}/PackageFrameworks/Sparkle.framework"
+export FAKE_SWIFT_DISCOVERY_HOMES="${TEMP_DIR}/discovery-homes.txt"
 run_harness --group-size 1 --limit-groups 1 --timeout 10 > "${TEMP_DIR}/sparkle-recovery.log"
 [[ "$(readlink "${FAKE_SWIFT_BIN_PATH}/PackageFrameworks/Sparkle.framework")" == "../Sparkle.framework" ]]
 [[ "$(grep -c '^test list$' "${FAKE_SWIFT_LOG}")" -eq 2 ]]
 [[ "$(grep -c '^build --show-bin-path$' "${FAKE_SWIFT_LOG}")" -eq 1 ]]
 grep -Fq "Recovered SwiftPM Sparkle test runtime; retrying discovery once." \
   "${TEMP_DIR}/sparkle-recovery.log"
-unset FAKE_SWIFT_BIN_PATH
+# Discovery, the Sparkle repair query and the retried discovery share one removed private home.
+[[ "$(cut -d'|' -f1 "${FAKE_SWIFT_DISCOVERY_HOMES}" | tr '\n' ',')" == "test list,build --show-bin-path,test list," ]] || exit 1
+[[ "$(cut -d'|' -f2 "${FAKE_SWIFT_DISCOVERY_HOMES}" | sort -u | wc -l)" -eq 1 ]] || exit 1
+while IFS='|' read -r command discovery_home fixed_home home_state; do
+  [[ "${discovery_home}" == "${fixed_home}" && "${discovery_home}" != "${HOME}" ]] || exit 1
+  [[ "${home_state}" == "present" && ! -e "${discovery_home}" ]] || exit 1
+done < "${FAKE_SWIFT_DISCOVERY_HOMES}"
+unset FAKE_SWIFT_BIN_PATH FAKE_SWIFT_DISCOVERY_HOMES
 
 python3 "${ROOT_DIR}/Scripts/test_fast_runner.py"
 python3 "${ROOT_DIR}/Scripts/test_swift_test_process_cleanup.py"

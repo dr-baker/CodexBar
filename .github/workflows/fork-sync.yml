@@ -16,7 +16,7 @@ permissions:
 jobs:
   sync:
     if: ${{ github.repository == 'dr-baker/CodexBar' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 240
     env:
       SYNC_BRANCH: fork/upstream-sync
@@ -99,13 +99,13 @@ jobs:
             echo "existing_sha=$existing_sha"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Select Xcode 26.6
+      - name: Select Xcode 27
         if: steps.merge.outputs.changed == 'true'
         run: |
           set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          echo 'DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer' >> "$GITHUB_ENV"
-          [[ "$(/usr/bin/xcodebuild -version)" == Xcode\ 26.6* ]]
+          sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+          echo 'DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer' >> "$GITHUB_ENV"
+          [[ "$(/usr/bin/xcodebuild -version)" == Xcode\ 27* ]]
           swift --version
 
       - name: Restore SwiftPM build cache
@@ -115,9 +115,9 @@ jobs:
           path: |
             .build
             ~/Library/Caches/org.swift.swiftpm
-          key: fork-sync-macos26-xcode26.6-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          key: fork-sync-xcode27-arm64-${{ hashFiles('Package.resolved', 'Package.swift') }}
           restore-keys: |
-            fork-sync-macos26-xcode26.6-
+            fork-sync-xcode27-arm64-
 
       # GITHUB_TOKEN-created PRs do not run CI without approval. Validate here
       # before publishing instead of depending on a second workflow starting.
@@ -160,7 +160,7 @@ jobs:
 
           - Fork base: $BASE_SHA
           - Upstream: $UPSTREAM_SHA
-          - Validation: fork update script tests, make check, and make test on macOS 26 with Xcode 26.6.
+          - Validation: fork update script tests, make check, and make test with Xcode 27.
           - [Validation run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 
           Review this update, approve any queued CI workflows, and use **Create a merge commit** to land it.

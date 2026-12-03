@@ -1,13 +1,15 @@
 import Foundation
 
 /// One cache decode or transcript scan owns each pool.
-final class ClaudeRowStringPool: @unchecked Sendable {
-    static let key = CodingUserInfoKey(rawValue: "claudeRowStringPool")!
+final class CostUsageRowStringPool: @unchecked Sendable {
+    static let key = CodingUserInfoKey(rawValue: "costUsageRowStringPool")!
     private let lock = NSLock()
     private var strings: [Data: String] = [:]
 
     func intern(_ value: String) -> String {
-        self.lock.withLock {
+        // Small strings store their bytes inline; pooling them only grows the temporary index.
+        guard value.utf8.count > 15 else { return value }
+        return self.lock.withLock {
             // String equality folds NFC/NFD spellings; artifact bytes must remain exact.
             let key = Data(value.utf8)
             if let existing = self.strings[key] { return existing }
@@ -22,7 +24,7 @@ final class ClaudeRowStringPool: @unchecked Sendable {
 extension CostUsageScanner.ClaudeUsageRow {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        let pool = decoder.userInfo[ClaudeRowStringPool.key] as? ClaudeRowStringPool
+        let pool = decoder.userInfo[CostUsageRowStringPool.key] as? CostUsageRowStringPool
         self.dayKey = try values.decode(String.self, forKey: .dayKey)
         let model = try values.decode(String.self, forKey: .model)
         self.model = pool?.intern(model) ?? model
@@ -40,5 +42,22 @@ extension CostUsageScanner.ClaudeUsageRow {
         self.costNanos = try values.decode(Int.self, forKey: .costNanos)
         self.costPriced = try values.decodeIfPresent(Bool.self, forKey: .costPriced)
         self.isIncomplete = try values.decodeIfPresent(Bool.self, forKey: .isIncomplete)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Synthesis selects this overload for retained Claude rows; keep optional-key semantics unchanged.
+    func decodeIfPresent(
+        _ type: [CostUsageScanner.ClaudeUsageRow].Type,
+        forKey key: Key) throws -> [CostUsageScanner.ClaudeUsageRow]?
+    {
+        guard self.contains(key), try !self.decodeNil(forKey: key) else { return nil }
+        var values = try self.nestedUnkeyedContainer(forKey: key)
+        var rows: [CostUsageScanner.ClaudeUsageRow] = []
+        rows.reserveCapacity(values.count ?? 0)
+        while !values.isAtEnd {
+            try rows.append(values.decode(CostUsageScanner.ClaudeUsageRow.self))
+        }
+        return rows
     }
 }

@@ -8,6 +8,7 @@ import FoundationNetworking
 #if os(macOS)
 import LocalAuthentication
 import Security
+import SweetCookieKit
 #endif
 
 // swiftlint:disable type_body_length file_length
@@ -249,6 +250,43 @@ public enum ClaudeOAuthCredentialsStore {
         self.memoryCacheLock.unlock()
     }
 
+    /// Attach only to the credential that produced the write; a later credential may already own memory.
+    private static func updateMemoryRejectedWrite(
+        _ rejectedWrite: CacheWriteRecovery?,
+        for credentials: ClaudeOAuthCredentials)
+    {
+        guard let rejectedWrite else { return }
+        #if DEBUG
+        if let store = self.taskMemoryCacheStoreOverride {
+            guard store.profileIdentifier == rejectedWrite.entry.profileIdentifier,
+                  store.record?.credentials.accessToken == credentials.accessToken
+            else { return }
+            store.rejectedWrite = rejectedWrite
+            return
+        }
+        #endif
+        self.memoryCacheLock.lock()
+        defer { self.memoryCacheLock.unlock() }
+        guard self.cachedProfileIdentifier == rejectedWrite.entry.profileIdentifier,
+              self.cachedCredentialRecord?.credentials.accessToken == credentials.accessToken
+        else { return }
+        self.cachedRejectedWrite = rejectedWrite
+    }
+
+    private static func cacheCredentialRecord(
+        _ record: ClaudeOAuthCredentialRecord,
+        data: Data,
+        profileIdentifier: String,
+        timestamp: Date,
+        allowCacheKeychainWrite: Bool = true)
+    {
+        self.writeMemoryCache(record: record, timestamp: timestamp, profileIdentifier: profileIdentifier)
+        guard allowCacheKeychainWrite else { return }
+        self.updateMemoryRejectedWrite(
+            self.saveToCacheKeychain(data, owner: record.owner, profileIdentifier: profileIdentifier),
+            for: record.credentials)
+    }
+
     private struct CollaboratorContext {
         #if DEBUG
         let credentialsURLOverride: URL?
@@ -372,7 +410,9 @@ public enum ClaudeOAuthCredentialsStore {
                     lastError = ClaudeOAuthCredentialsError.readFailed("CodexBar cache requires replacement.")
                 case .temporarilyUnavailable:
                     cacheTemporarilyUnavailable = true
-                    lastError = ClaudeOAuthCredentialsError.readFailed("CodexBar cache is temporarily unavailable.")
+                    lastError = ClaudeOAuthCredentialsError.readFailed(
+                        "CodexBar's Claude OAuth cache is temporarily unavailable in macOS Keychain. " +
+                            "Check that the login keychain is unlocked in Keychain Access, then retry Refresh.")
                 case .missing:
                     break
                 }
@@ -384,12 +424,15 @@ public enum ClaudeOAuthCredentialsStore {
                     profileIdentifier: profileIdentifier,
                     requireFreshTimestamp: !cacheTemporarilyUnavailable)
                 {
-                    ClaudeOAuthCredentialsStore.saveCredentialsToCache(
-                        record.credentials,
-                        historyOwnerIdentifier: record.historyOwnerIdentifier,
-                        profileIdentifier: profileIdentifier,
-                        owner: record.owner,
-                        allowCacheKeychainWrite: !cacheTemporarilyUnavailable)
+                    if !cacheTemporarilyUnavailable {
+                        ClaudeOAuthCredentialsStore.updateMemoryRejectedWrite(
+                            ClaudeOAuthCredentialsStore.saveCredentialsToCache(
+                                record.credentials,
+                                historyOwnerIdentifier: record.historyOwnerIdentifier,
+                                profileIdentifier: profileIdentifier,
+                                owner: record.owner),
+                            for: record.credentials)
+                    }
                     return record
                 }
 
@@ -403,16 +446,12 @@ public enum ClaudeOAuthCredentialsStore {
                     if creds.isExpired {
                         expiredRecord = record
                     } else {
-                        ClaudeOAuthCredentialsStore.writeMemoryCache(
-                            record: record,
+                        ClaudeOAuthCredentialsStore.cacheCredentialRecord(
+                            record,
+                            data: fileData,
+                            profileIdentifier: profileIdentifier,
                             timestamp: Date(),
-                            profileIdentifier: profileIdentifier)
-                        if !cacheTemporarilyUnavailable {
-                            ClaudeOAuthCredentialsStore.saveToCacheKeychain(
-                                fileData,
-                                owner: .claudeCLI,
-                                profileIdentifier: profileIdentifier)
-                        }
+                            allowCacheKeychainWrite: !cacheTemporarilyUnavailable)
                         return record
                     }
                 } catch ClaudeOAuthCredentialsError.notFound {
@@ -508,7 +547,10 @@ public enum ClaudeOAuthCredentialsStore {
             environment: [String: String],
             lastError: inout Error?) -> ClaudeOAuthCredentialRecord?
         {
-            guard allowKeychainPrompt else { return nil }
+            guard allowKeychainPrompt, ProviderInteractionContext.current == .userInitiated else { return nil }
+            #if os(macOS)
+            guard !BrowserCookieKeychainAccessGate.isUserInteractionDisallowed else { return nil }
+            #endif
             let profileIdentifier = ClaudeOAuthCredentialsStore.credentialsProfileIdentifier(
                 environment: environment)
             let promptGeneration = ClaudeOAuthKeychainAccessGate.promptAttemptGeneration()
@@ -583,11 +625,7 @@ public enum ClaudeOAuthCredentialsStore {
                     promptAttemptResult = .failure(error)
                     throw error
                 }
-            } catch let error as ClaudeOAuthCredentialsError {
-                if case .notFound = error {
-                } else {
-                    lastError = error
-                }
+            } catch ClaudeOAuthCredentialsError.notFound {
             } catch {
                 lastError = error
             }
@@ -725,13 +763,12 @@ public enum ClaudeOAuthCredentialsStore {
                 credentials: credentials,
                 owner: .claudeCLI,
                 source: .claudeKeychain)
-            let recovery = allowCacheKeychainWrite ? ClaudeOAuthCredentialsStore.saveToCacheKeychain(
-                keychainData, owner: .claudeCLI, profileIdentifier: profileIdentifier) : nil
-            ClaudeOAuthCredentialsStore.writeMemoryCache(
-                record: record,
-                timestamp: Date(),
+            ClaudeOAuthCredentialsStore.cacheCredentialRecord(
+                record,
+                data: keychainData,
                 profileIdentifier: profileIdentifier,
-                rejectedWrite: recovery)
+                timestamp: Date(),
+                allowCacheKeychainWrite: allowCacheKeychainWrite)
             return record
         }
 
@@ -987,14 +1024,11 @@ public enum ClaudeOAuthCredentialsStore {
                 KeychainNoUIQuery.apply(to: &query)
 
                 let (status, _, durationMs) = ClaudeOAuthKeychainQueryTiming.copyMatching(query)
-                if ClaudeOAuthKeychainQueryTiming
-                    .backoffIfSlowNoUIQuery(
+                ClaudeOAuthKeychainQueryTiming
+                    .logSlowNoUIQuery(
                         durationMs,
                         ClaudeOAuthCredentialsStore.claudeKeychainService,
                         ClaudeOAuthCredentialsStore.log)
-                {
-                    return false
-                }
                 switch status {
                 case errSecSuccess, errSecInteractionNotAllowed:
                     return true
@@ -1092,14 +1126,11 @@ public enum ClaudeOAuthCredentialsStore {
                     credentials: keychainCreds,
                     owner: .claudeCLI,
                     source: .claudeKeychain)
-                ClaudeOAuthCredentialsStore.writeMemoryCache(
-                    record: synced,
-                    timestamp: now,
-                    profileIdentifier: self.profileIdentifier)
-                ClaudeOAuthCredentialsStore.saveToCacheKeychain(
-                    data,
-                    owner: .claudeCLI,
-                    profileIdentifier: self.profileIdentifier)
+                ClaudeOAuthCredentialsStore.cacheCredentialRecord(
+                    synced,
+                    data: data,
+                    profileIdentifier: self.profileIdentifier,
+                    timestamp: now)
                 return synced
             } catch let error as ClaudeOAuthCredentialsError {
                 if case let .keychainError(status) = error,
@@ -1145,74 +1176,29 @@ public enum ClaudeOAuthCredentialsStore {
             }
 
             do {
-                if ClaudeOAuthCredentialsStore.shouldPreferSecurityCLIKeychainRead(),
-                   let securityData = ClaudeOAuthCredentialsStore.loadFromClaudeKeychainViaSecurityCLIIfEnabled(
-                       interaction: ProviderInteractionContext.current),
-                   !securityData.isEmpty
-                {
-                    guard let creds = try? ClaudeOAuthCredentials.parse(data: securityData) else { return nil }
-                    if creds.isExpired {
-                        return ClaudeOAuthCredentialRecord(
-                            credentials: creds,
-                            owner: .claudeCLI,
-                            source: .claudeKeychain)
-                    }
-
-                    ClaudeOAuthCredentialsStore.writeMemoryCache(
-                        record: ClaudeOAuthCredentialRecord(
-                            credentials: creds,
-                            owner: .claudeCLI,
-                            source: .memoryCache),
-                        timestamp: now,
-                        profileIdentifier: self.profileIdentifier)
-                    if allowCacheKeychainWrite {
-                        ClaudeOAuthCredentialsStore.saveToCacheKeychain(
-                            securityData,
-                            owner: .claudeCLI,
-                            profileIdentifier: self.profileIdentifier)
-                    }
-
-                    ClaudeOAuthCredentialsStore.log.info(
-                        "Claude keychain credentials loaded without prompt; syncing OAuth cache",
-                        metadata: ["interaction": ProviderInteractionContext.current == .userInitiated
-                            ? "user" : "background"])
-                    return ClaudeOAuthCredentialRecord(
-                        credentials: creds,
-                        owner: .claudeCLI,
-                        source: .claudeKeychain)
+                let securityData = ClaudeOAuthCredentialsStore.shouldPreferSecurityCLIKeychainRead()
+                    ? ClaudeOAuthCredentialsStore.loadFromClaudeKeychainViaSecurityCLIIfEnabled(
+                        interaction: ProviderInteractionContext.current) : nil
+                let usesSecurityCLI = securityData?.isEmpty == false
+                guard let data = try usesSecurityCLI ? securityData
+                    : ClaudeOAuthCredentialsStore.loadFromClaudeKeychainNonInteractive(), !data.isEmpty
+                else { return nil }
+                if !usesSecurityCLI {
+                    ClaudeOAuthCredentialsStore.saveClaudeKeychainFingerprint(
+                        ClaudeOAuthCredentialsStore.currentClaudeKeychainFingerprintWithoutPrompt())
                 }
-
-                guard let data = try ClaudeOAuthCredentialsStore.loadFromClaudeKeychainNonInteractive(),
-                      !data.isEmpty
-                else {
-                    return nil
-                }
-                let fingerprint = ClaudeOAuthCredentialsStore.currentClaudeKeychainFingerprintWithoutPrompt()
-                guard let creds = try? ClaudeOAuthCredentials.parse(data: data) else {
-                    ClaudeOAuthCredentialsStore.saveClaudeKeychainFingerprint(fingerprint)
-                    return nil
-                }
-
+                guard let creds = try? ClaudeOAuthCredentials.parse(data: data) else { return nil }
                 let record = ClaudeOAuthCredentialRecord(
                     credentials: creds,
                     owner: .claudeCLI,
                     source: .claudeKeychain)
-                if creds.isExpired {
-                    ClaudeOAuthCredentialsStore.saveClaudeKeychainFingerprint(fingerprint)
-                    return record
-                }
-
-                ClaudeOAuthCredentialsStore.saveClaudeKeychainFingerprint(fingerprint)
-                ClaudeOAuthCredentialsStore.writeMemoryCache(
-                    record: record,
+                if creds.isExpired { return record }
+                ClaudeOAuthCredentialsStore.cacheCredentialRecord(
+                    record,
+                    data: data,
+                    profileIdentifier: self.profileIdentifier,
                     timestamp: now,
-                    profileIdentifier: self.profileIdentifier)
-                if allowCacheKeychainWrite {
-                    ClaudeOAuthCredentialsStore.saveToCacheKeychain(
-                        data,
-                        owner: .claudeCLI,
-                        profileIdentifier: self.profileIdentifier)
-                }
+                    allowCacheKeychainWrite: allowCacheKeychainWrite)
 
                 ClaudeOAuthCredentialsStore.log.info(
                     "Claude keychain credentials loaded without prompt; syncing OAuth cache",
@@ -1240,17 +1226,11 @@ public enum ClaudeOAuthCredentialsStore {
         }
 
         private func cacheClaudeKeychainCredentials(_ credentials: ClaudeOAuthCredentials, data: Data, now: Date) {
-            ClaudeOAuthCredentialsStore.writeMemoryCache(
-                record: ClaudeOAuthCredentialRecord(
-                    credentials: credentials,
-                    owner: .claudeCLI,
-                    source: .memoryCache),
-                timestamp: now,
-                profileIdentifier: self.profileIdentifier)
-            ClaudeOAuthCredentialsStore.saveToCacheKeychain(
-                data,
-                owner: .claudeCLI,
-                profileIdentifier: self.profileIdentifier)
+            ClaudeOAuthCredentialsStore.cacheCredentialRecord(
+                ClaudeOAuthCredentialRecord(credentials: credentials, owner: .claudeCLI, source: .memoryCache),
+                data: data,
+                profileIdentifier: self.profileIdentifier,
+                timestamp: now)
         }
 
         @discardableResult
@@ -1310,10 +1290,7 @@ public enum ClaudeOAuthCredentialsStore {
                         allowKeychainPrompt: false),
                     !data.isEmpty
                 {
-                    let fingerprint = ClaudeKeychainFingerprint(
-                        modifiedAt: candidate.modifiedAt.map { Int($0.timeIntervalSince1970) },
-                        createdAt: candidate.createdAt.map { Int($0.timeIntervalSince1970) },
-                        persistentRefHash: ClaudeOAuthCredentialsStore.sha256Prefix(candidate.persistentRef))
+                    let fingerprint = candidate.fingerprint
 
                     if let creds = try? ClaudeOAuthCredentials.parse(data: data), !creds.isExpired {
                         ClaudeOAuthCredentialsStore.saveClaudeKeychainFingerprint(fingerprint)
@@ -1324,7 +1301,7 @@ public enum ClaudeOAuthCredentialsStore {
                     ClaudeOAuthCredentialsStore.saveClaudeKeychainFingerprint(fingerprint)
                 }
 
-                let legacyData = try? ClaudeOAuthCredentialsStore.loadClaudeKeychainLegacyData(
+                let legacyData = try? ClaudeOAuthCredentialsStore.loadClaudeKeychainData(
                     allowKeychainPrompt: false,
                     promptMode: fallbackPromptMode)
                 if let legacyData,
@@ -1366,7 +1343,7 @@ public enum ClaudeOAuthCredentialsStore {
                     existingRateLimitTier: existingRateLimitTier,
                     existingSubscriptionType: existingSubscriptionType)
 
-                ClaudeOAuthCredentialsStore.saveCredentialsToCache(
+                let rejectedWrite = ClaudeOAuthCredentialsStore.saveCredentialsToCache(
                     newCredentials,
                     historyOwnerIdentifier: historyOwnerIdentifier,
                     profileIdentifier: self.profileIdentifier)
@@ -1377,7 +1354,8 @@ public enum ClaudeOAuthCredentialsStore {
                         source: .memoryCache,
                         historyOwnerIdentifier: historyOwnerIdentifier),
                     timestamp: Date(),
-                    profileIdentifier: self.profileIdentifier)
+                    profileIdentifier: self.profileIdentifier,
+                    rejectedWrite: rejectedWrite)
                 ClaudeOAuthRefreshFailureGate.recordSuccess(environment: self.environment)
 
                 return newCredentials
@@ -1492,12 +1470,66 @@ public enum ClaudeOAuthCredentialsStore {
         clearInvalidCache: Bool = true) throws -> ClaudeOAuthCredentialRecord
     {
         let context = self.currentCollaboratorContext()
-        return try Repository(context: context).loadRecord(
-            environment: environment,
-            allowKeychainPrompt: allowKeychainPrompt,
-            respectKeychainPromptCooldown: respectKeychainPromptCooldown,
-            allowClaudeKeychainRepairWithoutPrompt: allowClaudeKeychainRepairWithoutPrompt,
-            clearInvalidCache: clearInvalidCache)
+        let defaults = self.loginFailureDefaults
+        let failureKey = "ClaudeOAuthLastCredentialFailure." + self
+            .credentialsProfileIdentifier(environment: environment)
+        do {
+            let record = try Repository(context: context).loadRecord(
+                environment: environment,
+                allowKeychainPrompt: allowKeychainPrompt,
+                respectKeychainPromptCooldown: respectKeychainPromptCooldown,
+                allowClaudeKeychainRepairWithoutPrompt: allowClaudeKeychainRepairWithoutPrompt,
+                clearInvalidCache: clearInvalidCache)
+            if defaults?.object(forKey: failureKey) != nil { defaults?.removeObject(forKey: failureKey) }
+            return record
+        } catch ClaudeOAuthCredentialsError.notFound {
+            let now = Date()
+            if let failedAt = defaults?.object(forKey: failureKey) as? Date {
+                if let changedAt = self.latestCredentialModificationDate(environment: environment),
+                   changedAt > failedAt, changedAt <= now
+                {
+                    throw ClaudeOAuthCredentialsError.credentialsChanged(changedAt)
+                }
+            } else {
+                defaults?.set(now, forKey: failureKey)
+            }
+            throw ClaudeOAuthCredentialsError.notFound
+        }
+    }
+
+    private static var loginFailureDefaults: UserDefaults? {
+        #if DEBUG
+        if KeychainTestSafety.shouldIsolateUserStateUnderTests() {
+            return ClaudeOAuthKeychainPromptPreference.applicationUserDefaultsOverrideForTesting
+        }
+        #endif
+        return ClaudeOAuthKeychainPromptPreference.applicationUserDefaults
+    }
+
+    static func latestCredentialModificationDate(environment: [String: String]) -> Date? {
+        let file = self.credentialsFileURL(environment: environment)
+        let fileDate = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        #if os(macOS)
+        let defaultFile = ClaudeConfigPaths.homeDirectory(environment: environment)
+            .appendingPathComponent(".claude/.credentials.json")
+        guard !KeychainAccessGate.isDisabled, file.standardizedFileURL == defaultFile.standardizedFileURL else {
+            return fileDate
+        }
+        // Attributes bypass the legacy decrypt ACL; requesting data here can prompt even with UI-fail.
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: self.claudeKeychainService,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnAttributes as String: true,
+        ]
+        KeychainNoUIQuery.apply(to: &query)
+        let (status, result, _) = ClaudeOAuthKeychainQueryTiming.copyMatching(query)
+        guard status == errSecSuccess, let rows = result as? [[String: Any]] else { return fileDate }
+        return (rows.compactMap { $0[kSecAttrModificationDate as String] as? Date } + [fileDate].compactMap(\.self))
+            .max()
+        #else
+        return fileDate
+        #endif
     }
 
     #if DEBUG
@@ -1542,12 +1574,11 @@ public enum ClaudeOAuthCredentialsStore {
         clearInvalidCache: Bool = true) async throws -> ClaudeOAuthCredentialRecord
     {
         let context = self.currentCollaboratorContext()
-        let repository = Repository(context: context)
         let refresher = Refresher(
             context: context,
             profileIdentifier: self.credentialsProfileIdentifier(environment: environment),
             environment: environment)
-        let record = try repository.loadRecord(
+        let record = try self.loadRecord(
             environment: environment,
             allowKeychainPrompt: allowKeychainPrompt,
             respectKeychainPromptCooldown: respectKeychainPromptCooldown,
@@ -1626,14 +1657,13 @@ public enum ClaudeOAuthCredentialsStore {
     }
 
     /// Persist a credential without changing who owns its refresh chain.
+    @discardableResult
     private static func saveCredentialsToCache(
         _ credentials: ClaudeOAuthCredentials,
         historyOwnerIdentifier: String?,
         profileIdentifier: String,
-        owner: ClaudeOAuthCredentialOwner = .codexbar,
-        allowCacheKeychainWrite: Bool = true)
+        owner: ClaudeOAuthCredentialOwner = .codexbar) -> CacheWriteRecovery?
     {
-        guard allowCacheKeychainWrite else { return }
         var oauth: [String: Any] = [
             "accessToken": credentials.accessToken,
             "expiresAt": (credentials.expiresAt?.timeIntervalSince1970 ?? 0) * 1000,
@@ -1654,15 +1684,14 @@ public enum ClaudeOAuthCredentialsStore {
 
         guard let jsonData = try? JSONSerialization.data(withJSONObject: oauthData) else {
             self.log.error("Failed to serialize credentials for cache")
-            return
+            return nil
         }
 
-        self.saveToCacheKeychain(
+        return self.saveToCacheKeychain(
             jsonData,
             owner: owner,
             historyOwnerIdentifier: historyOwnerIdentifier,
             profileIdentifier: profileIdentifier)
-        self.log.debug("Saved credentials to CodexBar keychain cache")
     }
 
     /// Response from the OAuth token refresh endpoint
@@ -1834,18 +1863,6 @@ public enum ClaudeOAuthCredentialsStore {
         return .matched(persistentRefHash: evidence.persistentRefHash)
     }
 
-    private static func matchingClaudeKeychainPersistentRefHash(
-        for record: ClaudeOAuthCredentialRecord,
-        evidence: ClaudeKeychainCredentialEvidence?) -> String?
-    {
-        guard let evidence,
-              evidence.credentials.accessToken == record.credentials.accessToken
-        else {
-            return nil
-        }
-        return evidence.persistentRefHash
-    }
-
     private static func newestClaudeKeychainCredentialEvidenceWithoutPrompt()
         -> ClaudeKeychainProbe<ClaudeKeychainCredentialEvidence?>
     {
@@ -1873,20 +1890,9 @@ public enum ClaudeOAuthCredentialsStore {
         #if os(macOS)
         let promptMode = ClaudeOAuthKeychainPromptPreference.current()
         let newest: ClaudeKeychainCandidate?
-        switch self.claudeKeychainCandidatesProbeWithoutPrompt(promptMode: promptMode) {
-        case .unavailable:
-            return .unavailable
-        case let .value(candidates):
-            if let first = candidates.first {
-                newest = first
-            } else {
-                switch self.claudeKeychainLegacyCandidateProbeWithoutPrompt(promptMode: promptMode) {
-                case .unavailable:
-                    return .unavailable
-                case let .value(candidate):
-                    newest = candidate
-                }
-            }
+        switch self.newestClaudeKeychainCandidateProbeWithoutPrompt(promptMode: promptMode) {
+        case .unavailable: return .unavailable
+        case let .value(candidate): newest = candidate
         }
         guard let newest else { return .value(nil) }
         guard let persistentRefHash = self.sha256Prefix(newest.persistentRef),
@@ -1921,20 +1927,6 @@ public enum ClaudeOAuthCredentialsStore {
             credentials: credentials,
             persistentRefHash: persistentRefHash)
     }
-
-    #if DEBUG
-    static func _matchingClaudeKeychainPersistentRefHashForTesting(
-        record: ClaudeOAuthCredentialRecord,
-        candidateCredentials: ClaudeOAuthCredentials,
-        persistentRefHash: String) -> String?
-    {
-        self.matchingClaudeKeychainPersistentRefHash(
-            for: record,
-            evidence: ClaudeKeychainCredentialEvidence(
-                credentials: candidateCredentials,
-                persistentRefHash: persistentRefHash))
-    }
-    #endif
 
     private enum ClaudeKeychainProbe<Value> {
         case unavailable
@@ -2087,32 +2079,14 @@ public enum ClaudeOAuthCredentialsStore {
             return .unavailable
         }
         #if os(macOS)
-        let candidatesProbe = self.claudeKeychainCandidatesProbeWithoutPrompt(promptMode: mode)
         let newest: ClaudeKeychainCandidate?
-        switch candidatesProbe {
-        case .unavailable:
-            return .unavailable
-        case let .value(candidates):
-            if let first = candidates.first {
-                newest = first
-            } else {
-                switch self.claudeKeychainLegacyCandidateProbeWithoutPrompt(promptMode: mode) {
-                case .unavailable:
-                    return .unavailable
-                case let .value(candidate):
-                    newest = candidate
-                }
-            }
+        switch self.newestClaudeKeychainCandidateProbeWithoutPrompt(promptMode: mode) {
+        case .unavailable: return .unavailable
+        case let .value(candidate): newest = candidate
         }
         guard let newest else { return .value(nil) }
 
-        let modifiedAt = newest.modifiedAt.map { Int($0.timeIntervalSince1970) }
-        let createdAt = newest.createdAt.map { Int($0.timeIntervalSince1970) }
-        let persistentRefHash = Self.sha256Prefix(newest.persistentRef)
-        return .value(ClaudeKeychainFingerprint(
-            modifiedAt: modifiedAt,
-            createdAt: createdAt,
-            persistentRefHash: persistentRefHash))
+        return .value(newest.fingerprint)
         #else
         return .unavailable
         #endif
@@ -2169,7 +2143,7 @@ public enum ClaudeOAuthCredentialsStore {
             return nil
         }
 
-        let legacyData = try self.loadClaudeKeychainLegacyData(
+        let legacyData = try self.loadClaudeKeychainData(
             allowKeychainPrompt: false,
             promptMode: fallbackPromptMode)
         if let legacyData, !legacyData.isEmpty {
@@ -2209,7 +2183,7 @@ public enum ClaudeOAuthCredentialsStore {
                     promptMode: .always)
             }
         }
-        return try? self.loadClaudeKeychainLegacyData(
+        return try? self.loadClaudeKeychainData(
             allowKeychainPrompt: false,
             promptMode: .always)
         #else
@@ -2287,14 +2261,7 @@ public enum ClaudeOAuthCredentialsStore {
                 {
                     // Store fingerprint after a successful interactive read so we don't immediately try to
                     // "sync" in the background (which can still show UI on some systems).
-                    let modifiedAt = newest.modifiedAt.map { Int($0.timeIntervalSince1970) }
-                    let createdAt = newest.createdAt.map { Int($0.timeIntervalSince1970) }
-                    let persistentRefHash = Self.sha256Prefix(newest.persistentRef)
-                    self.saveClaudeKeychainFingerprint(
-                        ClaudeKeychainFingerprint(
-                            modifiedAt: modifiedAt,
-                            createdAt: createdAt,
-                            persistentRefHash: persistentRefHash))
+                    self.saveClaudeKeychainFingerprint(newest.fingerprint)
                     return data
                 }
             } catch let error as ClaudeOAuthCredentialsError {
@@ -2307,7 +2274,7 @@ public enum ClaudeOAuthCredentialsStore {
 
         // Fallback: legacy query (may pick an arbitrary duplicate).
         do {
-            if let data = try self.loadClaudeKeychainLegacyData(
+            if let data = try self.loadClaudeKeychainData(
                 allowKeychainPrompt: allowKeychainPrompt,
                 promptMode: promptMode),
                 !data.isEmpty
@@ -2334,12 +2301,20 @@ public enum ClaudeOAuthCredentialsStore {
         let account: String?
         let modifiedAt: Date?
         let createdAt: Date?
+
+        var fingerprint: ClaudeKeychainFingerprint {
+            ClaudeKeychainFingerprint(
+                modifiedAt: self.modifiedAt.map { Int($0.timeIntervalSince1970) },
+                createdAt: self.createdAt.map { Int($0.timeIntervalSince1970) },
+                persistentRefHash: ClaudeOAuthCredentialsStore.sha256Prefix(self.persistentRef))
+        }
     }
 
     private static func claudeKeychainCandidatesProbeWithoutPrompt(
         promptMode: ClaudeOAuthKeychainPromptMode = ClaudeOAuthKeychainPromptPreference
             .current(),
-        enforcePromptPolicy: Bool = true) -> ClaudeKeychainProbe<[ClaudeKeychainCandidate]>
+        enforcePromptPolicy: Bool = true,
+        matchAll: Bool = true) -> ClaudeKeychainProbe<[ClaudeKeychainCandidate]>
     {
         if enforcePromptPolicy {
             guard self.shouldAllowClaudeCodeKeychainAccess(mode: promptMode)
@@ -2356,18 +2331,14 @@ public enum ClaudeOAuthCredentialsStore {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: self.claudeKeychainService,
-            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecMatchLimit as String: matchAll ? kSecMatchLimitAll : kSecMatchLimitOne,
             kSecReturnAttributes as String: true,
             kSecReturnPersistentRef as String: true,
         ]
         KeychainNoUIQuery.apply(to: &query)
 
         let (status, result, durationMs) = ClaudeOAuthKeychainQueryTiming.copyMatching(query)
-        if ClaudeOAuthKeychainQueryTiming
-            .backoffIfSlowNoUIQuery(durationMs, self.claudeKeychainService, self.log)
-        {
-            return .unavailable
-        }
+        ClaudeOAuthKeychainQueryTiming.logSlowNoUIQuery(durationMs, self.claudeKeychainService, self.log)
         if status == errSecUserCanceled || status == errSecAuthFailed || status == errSecNoAccessForItem {
             ClaudeOAuthKeychainAccessGate.recordDenied()
         }
@@ -2375,7 +2346,8 @@ public enum ClaudeOAuthCredentialsStore {
             return .value([])
         }
         guard status == errSecSuccess else { return .unavailable }
-        guard let rows = result as? [[String: Any]], !rows.isEmpty else { return .value([]) }
+        let rows = matchAll ? result as? [[String: Any]] : (result as? [String: Any]).map { [$0] }
+        guard let rows else { return .value([]) }
 
         let candidates: [ClaudeKeychainCandidate] = rows.compactMap { row in
             guard let persistentRef = row[kSecValuePersistentRef as String] as? Data else { return nil }
@@ -2392,6 +2364,18 @@ public enum ClaudeOAuthCredentialsStore {
             return lhsDate > rhsDate
         }
         return .value(sorted)
+    }
+
+    private static func newestClaudeKeychainCandidateProbeWithoutPrompt(
+        promptMode: ClaudeOAuthKeychainPromptMode) -> ClaudeKeychainProbe<ClaudeKeychainCandidate?>
+    {
+        switch self.claudeKeychainCandidatesProbeWithoutPrompt(promptMode: promptMode) {
+        case .unavailable:
+            return .unavailable
+        case let .value(candidates):
+            if let first = candidates.first { return .value(first) }
+            return self.claudeKeychainLegacyCandidateProbeWithoutPrompt(promptMode: promptMode)
+        }
     }
 
     private static func claudeKeychainCandidatesWithoutPrompt(
@@ -2411,84 +2395,76 @@ public enum ClaudeOAuthCredentialsStore {
             .current(),
         enforcePromptPolicy: Bool = true) -> ClaudeKeychainProbe<ClaudeKeychainCandidate?>
     {
-        if enforcePromptPolicy {
-            guard self.shouldAllowClaudeCodeKeychainAccess(mode: promptMode)
-            else { return .unavailable }
-            if self.isPromptPolicyApplicable,
-               ProviderInteractionContext.current == .background,
-               !ClaudeOAuthKeychainAccessGate.shouldAllowPrompt()
-            {
-                return .unavailable
-            }
-        } else {
-            guard self.keychainAccessAllowed else { return .unavailable }
-        }
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: self.claudeKeychainService,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnAttributes as String: true,
-            kSecReturnPersistentRef as String: true,
-        ]
-        KeychainNoUIQuery.apply(to: &query)
-
-        let (status, result, durationMs) = ClaudeOAuthKeychainQueryTiming.copyMatching(query)
-        if ClaudeOAuthKeychainQueryTiming
-            .backoffIfSlowNoUIQuery(durationMs, self.claudeKeychainService, self.log)
+        switch self.claudeKeychainCandidatesProbeWithoutPrompt(
+            promptMode: promptMode,
+            enforcePromptPolicy: enforcePromptPolicy,
+            matchAll: false)
         {
-            return .unavailable
+        case .unavailable: .unavailable
+        case let .value(candidates): .value(candidates.first)
         }
-        if status == errSecUserCanceled || status == errSecAuthFailed || status == errSecNoAccessForItem {
-            ClaudeOAuthKeychainAccessGate.recordDenied()
-        }
-        if status == errSecItemNotFound {
-            return .value(nil)
-        }
-        guard status == errSecSuccess else { return .unavailable }
-        guard let row = result as? [String: Any] else { return .value(nil) }
-        guard let persistentRef = row[kSecValuePersistentRef as String] as? Data else { return .value(nil) }
-        return .value(ClaudeKeychainCandidate(
-            persistentRef: persistentRef,
-            account: row[kSecAttrAccount as String] as? String,
-            modifiedAt: row[kSecAttrModificationDate as String] as? Date,
-            createdAt: row[kSecAttrCreationDate as String] as? Date))
     }
 
     private static func loadClaudeKeychainData(
-        candidate: ClaudeKeychainCandidate,
+        candidate: ClaudeKeychainCandidate? = nil,
         allowKeychainPrompt: Bool,
         promptMode: ClaudeOAuthKeychainPromptMode = ClaudeOAuthKeychainPromptPreference.current()) throws -> Data?
     {
         guard self.shouldAllowClaudeCodeKeychainAccess(mode: promptMode)
         else { return nil }
+        // Every payload path, including delegated-refresh verification, must check both ACLs.
+        guard candidate == nil || candidate?.account != nil else { return nil }
+        let requiresPrompt: Bool
+        switch KeychainAccessPreflight.checkGenericPassword(
+            service: self.claudeKeychainService,
+            account: candidate?.account,
+            requirePartition: true)
+        {
+        case .allowed: requiresPrompt = false
+        case .interactionRequired: requiresPrompt = true
+        case .notFound, .temporarilyUnavailable, .failure: return nil
+        }
+        if requiresPrompt {
+            guard allowKeychainPrompt,
+                  ClaudeOAuthKeychainAccessGate.shouldAllowPrompt(),
+                  BrowserCookieAccessGate.claimCredentialRead(service: self.claudeKeychainService)
+            else { return nil }
+        }
+        let label = candidate == nil ? "Claude keychain legacy data read" : "Claude keychain data read"
         self.log.debug(
-            "Claude keychain data read start",
+            "\(label) start",
             metadata: [
                 "service": self.claudeKeychainService,
-                "interactive": "\(allowKeychainPrompt)",
+                "interactive": "\(requiresPrompt)",
                 "process": ProcessInfo.processInfo.processName,
             ])
 
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecValuePersistentRef as String: candidate.persistentRef,
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true,
         ]
 
-        if !allowKeychainPrompt {
+        if let candidate {
+            query[kSecValuePersistentRef as String] = candidate.persistentRef
+        } else {
+            query[kSecAttrService as String] = self.claudeKeychainService
+        }
+        if !requiresPrompt {
             KeychainNoUIQuery.apply(to: &query)
         }
 
-        var result: AnyObject?
-        let startedAtNs = DispatchTime.now().uptimeNanoseconds
-        let status = KeychainSecurity.copyMatching(query as CFDictionary, &result)
-        let durationMs = Double(DispatchTime.now().uptimeNanoseconds - startedAtNs) / 1_000_000.0
+        let (status, result, durationMs) = ClaudeOAuthKeychainQueryTiming.copyMatching(query)
+        if requiresPrompt, [errSecUserCanceled, errSecAuthFailed, errSecNoAccessForItem, errSecInteractionNotAllowed]
+            .contains(status)
+        {
+            BrowserCookieAccessGate.recordCredentialDenial(service: self.claudeKeychainService)
+        }
         self.log.debug(
-            "Claude keychain data read result",
+            "\(label) result",
             metadata: [
                 "service": self.claudeKeychainService,
-                "interactive": "\(allowKeychainPrompt)",
+                "interactive": "\(requiresPrompt)",
                 "status": "\(status)",
                 "duration_ms": String(format: "%.2f", durationMs),
                 "process": ProcessInfo.processInfo.processName,
@@ -2496,51 +2472,7 @@ public enum ClaudeOAuthCredentialsStore {
         return try self.claudeKeychainDataResult(
             status: status,
             result: result,
-            allowKeychainPrompt: allowKeychainPrompt)
-    }
-
-    private static func loadClaudeKeychainLegacyData(
-        allowKeychainPrompt: Bool,
-        promptMode: ClaudeOAuthKeychainPromptMode = ClaudeOAuthKeychainPromptPreference.current()) throws -> Data?
-    {
-        guard self.shouldAllowClaudeCodeKeychainAccess(mode: promptMode)
-        else { return nil }
-        self.log.debug(
-            "Claude keychain legacy data read start",
-            metadata: [
-                "service": self.claudeKeychainService,
-                "interactive": "\(allowKeychainPrompt)",
-                "process": ProcessInfo.processInfo.processName,
-            ])
-
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: self.claudeKeychainService,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnData as String: true,
-        ]
-
-        if !allowKeychainPrompt {
-            KeychainNoUIQuery.apply(to: &query)
-        }
-
-        var result: AnyObject?
-        let startedAtNs = DispatchTime.now().uptimeNanoseconds
-        let status = KeychainSecurity.copyMatching(query as CFDictionary, &result)
-        let durationMs = Double(DispatchTime.now().uptimeNanoseconds - startedAtNs) / 1_000_000.0
-        self.log.debug(
-            "Claude keychain legacy data read result",
-            metadata: [
-                "service": self.claudeKeychainService,
-                "interactive": "\(allowKeychainPrompt)",
-                "status": "\(status)",
-                "duration_ms": String(format: "%.2f", durationMs),
-                "process": ProcessInfo.processInfo.processName,
-            ])
-        return try self.claudeKeychainDataResult(
-            status: status,
-            result: result,
-            allowKeychainPrompt: allowKeychainPrompt)
+            allowKeychainPrompt: requiresPrompt)
     }
 
     static func claudeKeychainDataResult(
@@ -2621,6 +2553,15 @@ public enum ClaudeOAuthCredentialsStore {
     {
         try self.$taskCredentialsProfileIdentifierOverride.withValue(profileIdentifier) {
             try operation()
+        }
+    }
+
+    static func withCredentialsProfileIdentifierOverrideAsyncForTesting<T>(
+        _ profileIdentifier: String?,
+        operation: () async throws -> T) async rethrows -> T
+    {
+        try await self.$taskCredentialsProfileIdentifierOverride.withValue(profileIdentifier) {
+            try await operation()
         }
     }
 
@@ -2850,7 +2791,9 @@ public enum ClaudeOAuthCredentialsStore {
               recovery.id == generation, memory.profileIdentifier == profileIdentifier,
               recovery.entry.profileIdentifier == profileIdentifier,
               self.cacheEntrySurvivesDirectKeychainReadConsentRevocation(recovery.entry), !pendingCleanup,
-              let record = memory.record, memory.timestamp != nil, !record.credentials.isExpired
+              let record = memory.record, memory.timestamp != nil, !record.credentials.isExpired,
+              let persisted = try? ClaudeOAuthCredentials.parse(data: recovery.entry.data),
+              persisted.accessToken == record.credentials.accessToken
         else { return nil }
         profilePending = !KeychainCacheStore.storeResult(
             key: self.cacheKey(profileIdentifier: profileIdentifier), entry: recovery.entry)
@@ -3005,9 +2948,8 @@ public enum ClaudeOAuthCredentialsStore {
             return true
         }
         #endif
-        // Claude Code owns `Claude Code-credentials` and rewrites the item during token refreshes. That rewrite
-        // replaces its ACL, so any permission granted to CodexBar is inherently temporary and can cause recurring
-        // macOS password dialogs. Production CodexBar therefore reads the foreign item only after the user
+        // Claude Code owns `Claude Code-credentials`; updates can reset its partition grants while retaining
+        // the visible decrypt ACL. Production CodexBar therefore reads the foreign item only after the user
         // explicitly opted in (#2634); without consent every direct-read path stays closed, including the
         // freshness sync and delegated-refresh verification that route through this same gate.
         guard !KeychainAccessGate.isDisabled else { return false }

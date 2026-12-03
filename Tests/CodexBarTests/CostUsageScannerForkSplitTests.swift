@@ -94,6 +94,7 @@ struct CostUsageScannerForkSplitTests {
         let predecessorHash = "43609cc56f76a003"
         let predecessorStore = CostUsageStore(
             cacheRoot: environment.cacheRoot,
+            home: environment.codexStoreHome,
             schemaVersion: CostUsageStore.combinedSchemaVersion(
                 base: CostUsageStore.baseSchemaVersion,
                 parserHash: predecessorHash),
@@ -102,7 +103,7 @@ struct CostUsageScannerForkSplitTests {
             cache,
             calendar: range.calendar,
             requestedScanWindow: (sinceKey: dayKey, untilKey: dayKey))
-        let currentStore = CostUsageStore(cacheRoot: environment.cacheRoot)
+        let currentStore = CostUsageStore(cacheRoot: environment.cacheRoot, home: environment.codexStoreHome)
         let restored = currentStore.syncLoadCodexCache(calendar: range.calendar)
         let warmReport = CostUsageScanner.buildCodexReportFromCache(cache: restored, range: range)
         #expect(await currentStore.rebuildCount == 0)
@@ -482,7 +483,7 @@ struct CostUsageScannerForkSplitTests {
     }
 
     @Test
-    func `exact rows retain priced subtotals and incomplete request coverage`() throws {
+    func `exact rows price only requests with complete pricing`() throws {
         let environment = try CostUsageTestEnvironment()
         defer { environment.cleanup() }
         let day = try environment.makeLocalNoon(year: 2026, month: 9, day: 11)
@@ -519,12 +520,16 @@ struct CostUsageScannerForkSplitTests {
         cache.files = ["/partial-pricing.jsonl": usage]
         cache.days = usage.days
         let report = CostUsageScanner.buildCodexReportFromCache(cache: cache, range: range)
-        let expected = try #require(CostUsagePricing.codexCostUSD(
-            model: model, inputTokens: 100_000, cachedInputTokens: 0, outputTokens: 10))
-        #expect(report.data.first?.modelBreakdowns?.first?.costUSD == expected)
-        #expect(report.summary?.totalCostUSD == expected)
-        #expect(report.data.first?.coverageCounts.priced == 1)
-        #expect(report.data.first?.coverageCounts.unpriced == 1)
+        let pricedCost = try #require(CostUsagePricing.codexCostUSD(
+            model: model,
+            inputTokens: 100_000,
+            cachedInputTokens: 0,
+            outputTokens: 10))
+        // The unpriced request is neither priced at list rates nor folded into an aggregate estimate.
+        #expect(abs((report.data.first?.modelBreakdowns?.first?.costUSD ?? -1) - pricedCost) < 1e-12)
+        #expect(abs((report.summary?.totalCostUSD ?? -1) - pricedCost) < 1e-12)
+        #expect(report.data.first?.unpricedRequestCount == 1)
+        #expect(report.data.first?.pricedRequestCount == 1)
 
         let authoritativeZero = CostUsageScanner.CodexUsageRow(
             day: dayKey,
@@ -545,11 +550,6 @@ struct CostUsageScannerForkSplitTests {
         cache.files = ["/complete-pricing.jsonl": completeUsage]
         cache.days = completeUsage.days
         let complete = CostUsageScanner.buildCodexReportFromCache(cache: cache, range: range)
-        let pricedCost = try #require(CostUsagePricing.codexCostUSD(
-            model: model,
-            inputTokens: 100_000,
-            cachedInputTokens: 0,
-            outputTokens: 10))
         #expect(abs((complete.summary?.totalCostUSD ?? 0) - (pricedCost + 42)) < 1e-12)
     }
 
@@ -614,6 +614,10 @@ struct CostUsageScannerForkSplitTests {
         #expect(project.modelBreakdowns?.first?.costUSD == nil)
         #expect(project.totalCostUSD == nil)
         #expect(project.totalTokens == 700_020)
+        let preparedProject = try #require(CostUsageScanner.buildCodexReportProjectionsFromCache(
+            cache: cache,
+            range: range).projects.first)
+        #expect(preparedProject == project)
     }
 
     @Test
@@ -693,7 +697,10 @@ struct CostUsageScannerForkSplitTests {
         let contaminatedReport = CostUsageScanner.buildCodexReportFromCache(cache: cache, range: fixture.range)
         #expect(contaminatedReport.summary?.totalTokens == canonicalTokens)
         #expect(contaminatedReport.summary?.totalCostUSD == nil)
-        #expect(!CostUsageStoreAccess.replace(cacheRoot: fixture.environment.cacheRoot, cache: cache).catchUpRequired)
+        #expect(!CostUsageStoreAccess.replace(
+            cacheRoot: fixture.environment.cacheRoot,
+            home: fixture.environment.codexStoreHome,
+            cache: cache).catchUpRequired)
         var options = fixture.options
         options.forceRescan = false
         options.refreshMinIntervalSeconds = 3600
@@ -705,7 +712,9 @@ struct CostUsageScannerForkSplitTests {
             options: options)
         #expect(report.data == originalReport.data)
         #expect(report.summary == originalReport.summary)
-        let recovered = CostUsageStoreAccess.read(cacheRoot: fixture.environment.cacheRoot)
+        let recovered = CostUsageStoreAccess.read(
+            cacheRoot: fixture.environment.cacheRoot,
+            home: fixture.environment.codexStoreHome)
         #expect(recovered.files[child.key]?.codexRows == child.value.codexRows)
         #expect(recovered.files[parent.key]?.codexRows == parent.value.codexRows)
         let breakdown = try #require(report.data.first?.modelBreakdowns?.first)
@@ -846,7 +855,10 @@ extension CostUsageScannerForkSplitTests {
             range: range,
             dayKey: range.sinceKey,
             model: model,
-            cache: CostUsageStoreAccess.read(cacheRoot: env.cacheRoot, calendar: range.calendar),
+            cache: CostUsageStoreAccess.read(
+                cacheRoot: env.cacheRoot,
+                home: env.codexStoreHome,
+                calendar: range.calendar),
             options: options)
     }
 

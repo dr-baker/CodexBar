@@ -39,13 +39,9 @@ extension UsageStore {
     /// `isStale` tracks provider errors rather than measurement age, so serving
     /// last-known numbers on the bar would present them as current.
     func claudeSwapMenuBarSnapshotOverride(for instanceID: ProviderInstanceID) -> UsageSnapshot? {
-        guard instanceID == UsageProvider.claude.instanceID else { return nil }
-        guard ClaudeSwapMenuPrecedence.prefersClaudeSwap(
-            provider: .claude,
-            accountCount: self.claudeSwapAccountSnapshots.count,
-            showSingleAccount: self.settings.claudeSwapShowSingleAccount)
-        else { return nil }
-        guard let active = self.claudeSwapAccountSnapshots.first(where: \.isActive),
+        guard instanceID == UsageProvider.claude.instanceID,
+              let display = self.claudeSwapMenuDisplay(for: .claude, inspectedAccountID: nil),
+              let active = display.accounts.first(where: \.isActive),
               !active.usesLastKnownUsage
         else { return nil }
         return active.snapshot
@@ -92,27 +88,42 @@ extension UsageStore {
 
     func refreshClaudeSwapAccounts(generation: UInt64? = nil) async {
         let executablePath = self.settings.claudeSwapExecutablePath
-        await self.probeClaudeSwapVersionIfNeeded(executablePath: executablePath)
+        let source = self.settings.claudeSwapSource
+        await self.probeClaudeSwapVersionIfNeeded(executablePath: executablePath, source: source)
+        guard self.isCurrentClaudeSwapRefresh(executablePath: executablePath, source: source, generation: generation)
+        else { return }
 
         do {
-            let list = try await ClaudeSwapAccountReader.readAccountList(executablePath: executablePath)
+            let list = try await ClaudeSwapAccountReader.readAccountList(
+                executablePath: executablePath,
+                source: source)
+            // Finish the pending history load before validating and publishing this source's response.
+            if !self.planUtilizationHistoryLoaded {
+                _ = await self.planUtilizationHistoryLoadTask?.result
+            }
+            guard self.isCurrentClaudeSwapRefresh(
+                executablePath: executablePath, source: source, generation: generation)
+            else { return }
             let snapshots = ClaudeSwapAccountProjection.accountSnapshots(
                 from: list,
+                source: source,
                 previousAccounts: ClaudeSwapRetainedUsageStore.previousAccounts(
                     inMemory: self.claudeSwapAccountSnapshots))
-            guard self.isCurrentClaudeSwapRefresh(executablePath: executablePath, generation: generation) else {
-                return
-            }
             ClaudeSwapRetainedUsageStore.save(snapshots)
             self.claudeSwapAccountSnapshots = snapshots
             self.claudeSwapLastRefreshAt = Date()
             self.claudeSwapLastError = nil
             self.claudeSwapRevision &+= 1
             self.persistWidgetSnapshot(reason: "claude-swap-accounts")
+            await self.recordClaudeSwapPlanUtilizationHistory(snapshots)
         } catch is CancellationError {
             return
         } catch {
-            guard self.isCurrentClaudeSwapRefresh(executablePath: executablePath, generation: generation) else {
+            guard self.isCurrentClaudeSwapRefresh(
+                executablePath: executablePath,
+                source: source,
+                generation: generation)
+            else {
                 return
             }
             // Retain the last successful snapshots as stale data; the settings
@@ -126,6 +137,60 @@ extension UsageStore {
         }
     }
 
+    func recordClaudeSwapPlanUtilizationHistory(_ accounts: [ProviderAccountUsageSnapshot]) async {
+        guard self.planUtilizationHistoryLoaded, self.shouldRecordPlanUtilizationHistory(for: .claude) else { return }
+        let instanceID = UsageProvider.claude.instanceID
+        let originalBuckets = self.planUtilizationHistory[instanceID] ?? PlanUtilizationHistoryBuckets()
+        var buckets = originalBuckets
+        for account in accounts {
+            guard account.provider == .claude,
+                  ClaudeSwapAccountSource(identitySource: account.id.source) != nil,
+                  account.error == nil, !account.usesLastKnownUsage,
+                  let snapshot = account.snapshot, let accountKey = account.historyAccountKey,
+                  let histories = Self.updatedPlanUtilizationHistories(
+                      existingHistories: buckets.histories(for: accountKey),
+                      samples: self.planUtilizationSeriesSamples(
+                          provider: .claude, snapshot: snapshot, capturedAt: snapshot.updatedAt))
+            else { continue }
+            buckets.setHistories(histories, for: accountKey)
+        }
+        guard buckets != originalBuckets else { return }
+        self.planUtilizationHistory[instanceID] = buckets
+        self.planUtilizationHistoryRevision &+= 1
+        await self.planUtilizationPersistenceCoordinator.enqueue(self.planUtilizationHistory)
+    }
+
+    /// The claude-swap presentation that owns the Claude menu, or nil when ambient Claude usage is shown.
+    func claudeSwapMenuDisplay(
+        for provider: UsageProvider,
+        inspectedAccountID: ProviderAccountIdentity?) -> ClaudeSwapAccountMenuDisplay?
+    {
+        guard ClaudeSwapMenuPrecedence.prefersClaudeSwap(
+            provider: provider,
+            accountCount: self.claudeSwapAccountSnapshots.count,
+            showSingleAccount: self.settings.claudeSwapShowSingleAccount)
+        else {
+            return nil
+        }
+        return ClaudeSwapAccountMenuDisplay(
+            accounts: self.claudeSwapAccountSnapshots,
+            layout: self.settings.multiAccountMenuLayout,
+            switchingAccountID: self.claudeSwapTransientState.switchingAccountID,
+            errorAccountID: self.claudeSwapTransientState.lastErrorAccountID,
+            inspectedAccountID: inspectedAccountID)
+    }
+
+    func claudeSwapPlanUtilizationHistorySelection(
+        for account: ProviderAccountUsageSnapshot) -> PlanUtilizationHistorySelection
+    {
+        guard self.planUtilizationHistoryLoaded,
+              account.provider == .claude, ClaudeSwapAccountSource(identitySource: account.id.source) != nil,
+              let accountKey = account.historyAccountKey
+        else { return .unavailable }
+        let buckets = self.planUtilizationHistory[UsageProvider.claude.instanceID] ?? PlanUtilizationHistoryBuckets()
+        return buckets.selection(for: accountKey)
+    }
+
     /// Activates one account through the configured claude-swap executable.
     /// The numeric slot comes from the already validated list payload; requests
     /// are serialized so two credential transactions can never overlap.
@@ -135,6 +200,7 @@ extension UsageStore {
     {
         guard self.claudeSwapTransientState.task == nil,
               self.shouldFetchClaudeSwapAccounts(),
+              self.settings.claudeSwapSource == .claudeSwap,
               accountID.source == ClaudeSwapAccountProjection.sourceName,
               let account = self.claudeSwapAccountSnapshots.first(where: { $0.id == accountID }),
               account.canActivate,
@@ -166,6 +232,7 @@ extension UsageStore {
             guard let self else { return }
             if self.isCurrentClaudeSwapConfiguration(
                 executablePath: executablePath,
+                source: .claudeSwap,
                 configurationGeneration: configurationGeneration)
             {
                 self.claudeSwapTransientState.lastError = switchError
@@ -182,6 +249,7 @@ extension UsageStore {
                 if case .timedOut = await BoundedTaskJoin(sourceTask: waiter).value(joinGrace: .seconds(5)),
                    self.isCurrentClaudeSwapConfiguration(
                        executablePath: executablePath,
+                       source: .claudeSwap,
                        configurationGeneration: configurationGeneration),
                    self.claudeSwapRefreshTask == previousAdapterTask
                 {
@@ -191,6 +259,7 @@ extension UsageStore {
                 // The ambient refresh schedules this independent read; a replacement read still owns reconciliation.
                 while self.isCurrentClaudeSwapConfiguration(
                     executablePath: executablePath,
+                    source: .claudeSwap,
                     configurationGeneration: configurationGeneration),
                     let adapterTask = self.claudeSwapRefreshTask
                 {
@@ -200,6 +269,7 @@ extension UsageStore {
             }
             let isCurrent = self.isCurrentClaudeSwapConfiguration(
                 executablePath: executablePath,
+                source: .claudeSwap,
                 configurationGeneration: configurationGeneration)
             let currentError = isCurrent ? switchError : nil
             self.claudeSwapTransientState.task = nil
@@ -213,30 +283,36 @@ extension UsageStore {
         progressDidChange?()
     }
 
-    private func probeClaudeSwapVersionIfNeeded(executablePath: String) async {
+    private func probeClaudeSwapVersionIfNeeded(executablePath: String, source: ClaudeSwapAccountSource) async {
         guard self.claudeSwapTransientState.versionProbedPath != executablePath else { return }
         self.claudeSwapTransientState.versionProbeGeneration &+= 1
         let generation = self.claudeSwapTransientState.versionProbeGeneration
-        guard let version = await ClaudeSwapAccountReader.readVersion(executablePath: executablePath),
+        guard let version = await ClaudeSwapAccountReader.readVersion(executablePath: executablePath, source: source),
               self.claudeSwapTransientState.versionProbeGeneration == generation,
-              self.isCurrentClaudeSwapRefresh(executablePath: executablePath, generation: nil)
+              self.isCurrentClaudeSwapRefresh(executablePath: executablePath, source: source, generation: nil)
         else { return }
         self.claudeSwapTransientState.versionProbedPath = executablePath
         self.claudeSwapDetectedVersion = version
     }
 
-    func isCurrentClaudeSwapRefresh(executablePath: String, generation: UInt64?) -> Bool {
+    func isCurrentClaudeSwapRefresh(
+        executablePath: String,
+        source: ClaudeSwapAccountSource,
+        generation: UInt64?) -> Bool
+    {
         !Task.isCancelled &&
             self.isCurrentProviderRefreshGeneration(.claude, generation: generation) &&
-            self.isCurrentClaudeSwapConfiguration(executablePath: executablePath)
+            self.isCurrentClaudeSwapConfiguration(executablePath: executablePath, source: source)
     }
 
     func isCurrentClaudeSwapConfiguration(
         executablePath: String,
+        source: ClaudeSwapAccountSource,
         configurationGeneration: UInt64? = nil) -> Bool
     {
         self.isEnabled(.claude) && self.settings.claudeSwapEnabled &&
             self.settings.claudeSwapExecutablePath == executablePath &&
+            self.settings.claudeSwapSource == source &&
             (configurationGeneration == nil ||
                 self.claudeSwapTransientState.configurationGeneration == configurationGeneration)
     }

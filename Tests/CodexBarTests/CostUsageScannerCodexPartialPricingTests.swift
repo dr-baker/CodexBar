@@ -129,7 +129,7 @@ struct CostUsageScannerCodexPartialPricingTests {
             days: [fixture.dayKey: [fixture.model: [200_000, 60000, 20]]])
 
         #expect(report.data.first?.costUSD == nil)
-        #expect(report.data.first?.pricedRequestCount == 0)
+        #expect(report.data.first?.coverageCounts.priced == 0)
         #expect(report.data.first?.unpricedRequestCount == 1)
         #expect(report.summary?.totalCostUSD == nil)
         #expect(report.quotaSlices.isEmpty)
@@ -144,7 +144,7 @@ struct CostUsageScannerCodexPartialPricingTests {
         let report = fixture.report(rows: [unstable, unpriced])
 
         #expect(report.data.first?.costUSD == nil)
-        #expect(report.data.first?.pricedRequestCount == 0)
+        #expect(report.data.first?.coverageCounts.priced == 0)
         #expect(report.data.first?.unpricedRequestCount == 1)
         #expect(report.summary?.totalCostUSD == nil)
         #expect(report.quotaSlices.allSatisfy { $0.costUSD == nil })

@@ -24,7 +24,7 @@ The fork includes the pricing-recovery and duplicate-record repairs from upstrea
 3. To include upstream workflow changes, create a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) restricted to `dr-baker/CodexBar`. Give **Contents**, **Pull requests**, and **Workflows** write access. Save it in the fork's [Actions secrets](https://github.com/dr-baker/CodexBar/settings/secrets/actions) as `FORK_SYNC_TOKEN`.
 4. Open **Actions > Sync fork with upstream** and select **Run workflow** to check the first update.
 
-The workflow checks upstream daily at 09:17 UTC and updates one PR from `fork/upstream-sync` to `main`. It creates a merge commit, then runs the update script tests, `make check`, and `make test` on macOS 26 with Xcode 26.6 before publishing. If upstream has no new changes, the workflow exits without building.
+The workflow checks upstream daily at 09:17 UTC and updates one PR from `fork/upstream-sync` to `main`. It creates a merge commit, then runs the update script tests, `make check`, and `make test` on GitHub's `xcode-27` image before publishing. If upstream has no new changes, the workflow exits without building.
 
 Without `FORK_SYNC_TOKEN`, the workflow uses `GITHUB_TOKEN` for ordinary updates. If upstream changes `.github/workflows`, it stops before publishing and names the missing token. GitHub requires [Workflows write permission](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens#repository-permissions-for-workflows) for those changes.
 

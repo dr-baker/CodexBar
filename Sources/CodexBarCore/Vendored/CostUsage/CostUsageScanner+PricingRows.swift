@@ -12,11 +12,9 @@ extension CostUsageScanner {
         if let authoritativeCostNanos = row.knownCostNanos {
             return Double(authoritativeCostNanos) / self.costScale
         }
-        let priorityMetadata = row.turnID.flatMap { priorityTurns[$0] }
-        let isPriority = priorityMetadata != nil || row.pricingMode == "priority"
-        let pricedModel = priorityMetadata.map { self.codexPriorityPricingModel(for: row, priorityMetadata: $0) }
-            ?? row.pricingModel
-            ?? row.model
+        if row.isIncludedInPlan == true { return 0 }
+        let isPriority = row.turnID.flatMap { priorityTurns[$0] } != nil || row.pricingMode == "priority"
+        let pricedModel = self.codexPricedModel(for: row, priorityTurns: priorityTurns)
         let overlay = customPricing ?? .empty
         let pricingDate = row.timestampUnixMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }
         let baseCost = CostUsagePricing.codexCostUSD(
@@ -29,6 +27,10 @@ extension CostUsageScanner {
             modelsDevCacheRoot: modelsDevCacheRoot,
             customPricing: overlay,
             pricingResolver: pricingResolver)
+        if row.pricingMode == "ultrafast" {
+            return CostUsagePricing.codexAPIUltrafastMultiplier(model: pricedModel, date: pricingDate)
+                .flatMap { multiplier in baseCost.map { $0 * multiplier } }
+        }
         guard isPriority else { return baseCost }
         guard let priorityCost = CostUsagePricing.codexPriorityCostUSD(
             model: pricedModel,
@@ -82,6 +84,13 @@ extension CostUsageScanner {
                     pricingMode: usage.codexPriorityTokens?[day]?[model] == nil ? "standard" : "priority")
             }
         }
+    }
+
+    /// The model whose rates price `row`, as the custom overlay and catalogs look it up.
+    static func codexPricedModel(for row: CodexUsageRow, priorityTurns: [String: CodexPriorityTurnMetadata]) -> String {
+        guard row.pricingMode != "ultrafast" else { return row.pricingModel ?? row.model }
+        return row.turnID.flatMap { priorityTurns[$0] }
+            .map { self.codexPriorityPricingModel(for: row, priorityMetadata: $0) } ?? row.pricingModel ?? row.model
     }
 
     static func codexPriorityPricingModel(

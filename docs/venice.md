@@ -7,12 +7,17 @@ read_when:
 # Venice
 
 Auto and API use the configured Venice API key. Select **Web** to read subscription credits from a signed-in
-Venice browser session. Web imports Chrome cookies by default; **Manual** accepts a Venice Cookie header.
+Venice browser session. Web imports cookies in the shared browser order; **Manual** accepts a Venice Cookie header.
 **Off** prevents cookie import and web requests, including when a manual header remains saved.
 
 Saved API accounts remain stored but do not own implicit Web requests. Switching back to Auto or API restores
 the selected API account. Explicit CLI account selection (`--account`, `--account-index`, or `--all-accounts`)
 uses that API account even when Web is configured.
+
+If the API blocks consumption, CodexBar keeps the exhausted indicator and still shows a fetched balance as a neutral
+currency amount. It prefers the reported consumption currency, falls back to the other known balance, and preserves
+zero and negative balances. A known balance does not imply that API calls are available; the unavailable-balance
+message is reserved for responses that omit both balances. API balance text appears directly, without a reset-time prefix.
 
 The web source requests `https://outerface.venice.ai/api/user/session` and reads the returned token's
 subscription-credit claims. For Clerk sign-ins, it reads `__session` or `__session_<suffix>` from `venice.ai`
@@ -33,4 +38,4 @@ These private dashboard fields may change.
 Monthly refill is not a spending limit: banked credits can remain after spending exceeds one refill. Web data
 therefore appears as credit details, without an exhausted quota percentage or an inferred subscription-renewal
 date. Identity from API keys is never attached to browser credit data. Missing or expired sessions ask for sign-in;
-a rejected Chrome profile can fall through to another signed-in profile.
+a rejected browser profile can fall through to another signed-in profile.
