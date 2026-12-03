@@ -2243,11 +2243,11 @@ struct ProviderArchitectureGatekeeperTests {
             reason: "Codex request-priced model subtotals retain unknown historical prices even when amounts reconcile."),
         AllowedProviderConstruct(
             path: "Sources/CodexBar/SpendDashboard/SpendDashboardModel+ModelBreakdown.swift",
-            anchor: "guard summary.input.provider == .codex else { return false }",
-            expectedProviderIDs: ["codex"],
-            expectedReferenceCount: 1,
-            expectedReferenceFingerprint: ["codex@0"],
-            reason: "This exact shared construct dispatches a provider-owned capability at the generic integration boundary."),
+            anchor: "switch summary.input.provider {",
+            expectedProviderIDs: ["codex", "cursor"],
+            expectedReferenceCount: 2,
+            expectedReferenceFingerprint: ["codex@0", "cursor@6"],
+            reason: "Codex allows explicitly unpriced model rows; Cursor only retains model costs that reconcile to the reported subtotal."),
         AllowedProviderConstruct(
             path: "Sources/CodexBar/SpendDashboard/SpendDashboardModel.swift",
             anchor: "guard provider == .mistral || provider == .openrouter || provider == .xai else { return displayCalendar }",

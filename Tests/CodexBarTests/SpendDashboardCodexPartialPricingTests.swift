@@ -44,8 +44,9 @@ struct SpendDashboardCodexPartialPricingTests {
         #expect(spendDashboardCoverageChipText(group.coverage).contains("Unpriced \(partial ? 1 : 0)"))
 
         let widget = try #require(UsageStore.widgetTokenUsageSummary(from: snapshot, provider: .codex))
-        #expect(widget.sessionCostUSD == group.totalCost)
-        #expect(widget.last30DaysCostUSD == group.totalCost)
+        let widgetCost = partial ? nil : group.totalCost
+        #expect(widget.sessionCostUSD == widgetCost)
+        #expect(widget.last30DaysCostUSD == widgetCost)
         let payload = CodexBarCLI.makeCostPayload(provider: .codex, snapshot: snapshot, error: nil)
         let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
         let daily = try #require(json["daily"] as? [[String: Any]])
