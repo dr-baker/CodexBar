@@ -429,7 +429,8 @@ struct AgentSessionsStoreSchedulerTests {
             remoteHostDiscovery: { [] },
             remoteFetch: { hosts in
                 await spy.fetch(hosts: hosts)
-            })
+            },
+            powerState: { (false, .nominal) })
     }
 
     private static func waitForImmediateTasksToFinish(_ store: AgentSessionsStore) async {

@@ -504,6 +504,9 @@ final class UsageStore {
             lowPowerModeEnabled: lowPowerModeEnabled)
     }
 
+    typealias AdaptiveRefreshPowerState = (lowPowerModeEnabled: Bool, thermalState: ProcessInfo.ThermalState)
+
+    @ObservationIgnored let adaptiveRefreshPowerState: () -> AdaptiveRefreshPowerState
     @ObservationIgnored let tokenFetchTimeout: TimeInterval = 10 * 60
     @ObservationIgnored let startupBehavior: StartupBehavior
     @ObservationIgnored let planUtilizationPersistenceCoordinator: PlanUtilizationHistoryPersistenceCoordinator
@@ -526,13 +529,18 @@ final class UsageStore {
         cliUsageCacheURL: URL? = nil,
         widgetAccountSnapshotStore: (any WidgetAccountSnapshotStoring)? = nil,
         widgetTimelineReloader: @escaping @MainActor () -> Void = UsageStore.reloadWidgetTimelines,
-        planUtilizationHistoryLoadGateForTesting: PlanUtilizationHistoryLoadGate? = nil)
+        planUtilizationHistoryLoadGateForTesting: PlanUtilizationHistoryLoadGate? = nil,
+        adaptiveRefreshPowerState: @escaping () -> AdaptiveRefreshPowerState = {
+            let processInfo = ProcessInfo.processInfo
+            return (processInfo.isLowPowerModeEnabled, processInfo.thermalState)
+        })
     {
         self.codexFetcher = fetcher
         self.browserDetection = browserDetection
         self.claudeFetcher = claudeFetcher ?? ClaudeUsageFetcher(browserDetection: browserDetection)
         self.costUsageFetcher = costUsageFetcher
         self.settings = settings
+        self.adaptiveRefreshPowerState = adaptiveRefreshPowerState
         self.environmentBase = environmentBase
         self.pluginApprovalStore = pluginApprovalStore
         self.widgetSnapshotURL = widgetSnapshotURL
