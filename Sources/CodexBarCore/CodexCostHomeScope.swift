@@ -6,6 +6,11 @@ import Crypto
 #endif
 
 enum CodexCostHomeScope {
+    struct CombinedHomes {
+        let ambient: URL
+        let additional: [URL]
+    }
+
     static func configuredOptions(_ options: CostUsageScanner.Options) -> CostUsageScanner.Options {
         // Explicit homes and caches belong to account dashboards or caller-owned scans.
         guard options.codexSessionsRoot == nil, options.cacheRoot == nil else { return options }
@@ -35,11 +40,7 @@ enum CodexCostHomeScope {
             .sorted { $0.path < $1.path }
         guard !additional.isEmpty else { return options }
         var result = options
-        result.codexSessionsRoot = ambient.appendingPathComponent("sessions", isDirectory: true)
-        result.codexTraceDatabaseURL = result.codexTraceDatabaseURL
-            ?? ambient.appendingPathComponent("logs_2.sqlite", isDirectory: false)
-        result.codexAdditionalSessionsRoots = additional
-            .map { $0.appendingPathComponent("sessions", isDirectory: true) }
+        result.codexCombinedHomes = CombinedHomes(ambient: ambient, additional: additional)
         let identity = ([ambient.path] + additional.map(\.path)).joined(separator: "\u{0}")
         let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         result.cacheRoot = cacheBase.appendingPathComponent("combined-codex/" + digest, isDirectory: true)

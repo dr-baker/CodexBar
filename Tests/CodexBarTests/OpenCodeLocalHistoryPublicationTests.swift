@@ -4,8 +4,8 @@ import Testing
 @testable import CodexBarCore
 
 struct OpenCodeLocalHistoryPublicationTests {
-    @Test
-    func `ambient OpenCode history stays cached and out of Spend Dashboard`() async throws {
+    @Test(arguments: [false, true])
+    func `ambient OpenCode history stays cached and out of Spend Dashboard`(combinedHomes: Bool) async throws {
         // This integration check requires the repository runner's contained home.
         let home = try #require(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"])
         try #require(home.contains("codexbar-"))
@@ -17,13 +17,20 @@ struct OpenCodeLocalHistoryPublicationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
-        let options = CostUsageScanner.Options(
+        var options = CostUsageScanner.Options(
             includeOpenCodeLocalHistory: true,
             cacheRoot: root.appendingPathComponent("cache"),
             codexTraceDatabaseURL: root.appendingPathComponent("missing-trace.sqlite"),
             calendar: calendar)
+        if combinedHomes {
+            options = CodexCostHomeScope.applying(
+                [root.appendingPathComponent("additional-codex").path],
+                to: options,
+                ambientHome: CodexHomeScope.ambientHomeURL(env: ProcessInfo.processInfo.environment),
+                cacheBase: try #require(options.cacheRoot))
+        }
         let roots = CostUsageScanner.codexSessionsRoots(options: options)
-        try #require(roots.allSatisfy { $0.path.hasPrefix(home + "/") })
+        #expect(roots.count == (combinedHomes ? 4 : 2))
         let resolvedHome = URL(fileURLWithPath: home).resolvingSymlinksInPath().standardizedFileURL.path
         try #require(roots.allSatisfy {
             $0.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(resolvedHome + "/")
@@ -68,6 +75,8 @@ struct OpenCodeLocalHistoryPublicationTests {
             environment: ["OPENCODE_DB": url.path])
         #expect(cached?.snapshot.daily.flatMap { $0.modelsUsed ?? [] }
             .contains("fixture-opencode-dashboard-only") == true)
+        #expect(regular.snapshot.daily.first?.costUSD == 3)
+        #expect(cached?.snapshot.daily.first?.costUSD == 3)
         #expect(cached?.snapshot.daily.first?.totalTokens == nil)
         try #require(sqlite3_open(url.path, &database) == SQLITE_OK)
         let appendSQL = """

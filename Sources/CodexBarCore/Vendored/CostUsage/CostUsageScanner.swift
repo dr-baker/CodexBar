@@ -177,7 +177,11 @@ enum CostUsageScanner {
 
     struct Options {
         var codexSessionsRoot: URL?
-        var codexAdditionalSessionsRoots: [URL] = []
+        var codexCombinedHomes: CodexCostHomeScope.CombinedHomes? {
+            get { self.codexSessionsRoot == nil ? self.combinedHomes : nil }
+            set { self.combinedHomes = newValue }
+        }
+        private var combinedHomes: CodexCostHomeScope.CombinedHomes?
         /// Opt-in (default off): include the machine-local OpenCode database in the Codex
         /// report as a source-recorded contribution (#4752). The scanner's ambient-path
         /// gate in the fetcher decides whether it applies; the store merge keeps it
@@ -2289,7 +2293,9 @@ enum CostUsageScanner {
     }
 
     static func codexSessionsRoots(options: Options) -> [URL] {
-        let sessionRoots = [self.defaultCodexSessionsRoot(options: options)] + options.codexAdditionalSessionsRoots
+        let sessionRoots = options.codexCombinedHomes.map { homes in
+            ([homes.ambient] + homes.additional).map { $0.appendingPathComponent("sessions", isDirectory: true) }
+        } ?? [self.defaultCodexSessionsRoot(options: options)]
         var seen: Set<String> = []
         return sessionRoots.flatMap { root in
             [root] + (self.codexArchivedSessionsRoot(sessionsRoot: root).map { [$0] } ?? [])
@@ -4403,7 +4409,7 @@ enum CostUsageScanner {
                 requestLedger.turnPerformance?[turnID] = performance
             }
             requestLedger.countedUsage = Self.codexAddTotals(base, usage)
-            let ledgerIndex = appendUsage(
+            appendUsage(
                 usage,
                 day: day,
                 model: model,
@@ -4413,11 +4419,6 @@ enum CostUsageScanner {
                 mirrorKeys: keys,
                 retainedPricing: legacyRow,
                 endOffset: endOffset)
-            if let legacyRow, legacyRow.model == CostUsagePricing.normalizeCodexModel(model),
-               let legacyKey = CodexSourcePricingKey(legacyRow)
-            {
-                ledgerLegacyPricingKeys[ledgerIndex] = legacyKey
-            }
             observeTimestamp(timestamp)
             lastAcceptedTokenTimestamp = timestamp
             return near
@@ -5804,10 +5805,12 @@ enum CostUsageScanner {
         let modelsDevCatalog = modelsDevLoad.artifact?.catalog
         let codexPricingKey = Self.codexPricingKey(modelsDevArtifact: modelsDevLoad.artifact)
         let pricingKeyChanged = cache.codexPricingKey != codexPricingKey
-        let priorityDatabaseURLs = [Self.resolvedCodexPriorityDatabaseURL(options.codexTraceDatabaseURL)] +
-            options.codexAdditionalSessionsRoots.map {
-                $0.deletingLastPathComponent().appendingPathComponent("logs_2.sqlite", isDirectory: false)
-            }
+        let ambientTrace = options.codexCombinedHomes?.ambient
+            .appendingPathComponent("logs_2.sqlite", isDirectory: false)
+        let primaryTrace = Self.resolvedCodexPriorityDatabaseURL(options.codexTraceDatabaseURL ?? ambientTrace)
+        let priorityDatabaseURLs = [primaryTrace] + (options.codexCombinedHomes?.additional ?? []).map {
+            $0.appendingPathComponent("logs_2.sqlite", isDirectory: false)
+        }
         let codexPriorityMetadataKey = priorityDatabaseURLs.map {
             Self.codexPriorityMetadataKey(databaseURL: $0)
         }.sorted().joined(separator: "|")
@@ -5834,7 +5837,6 @@ enum CostUsageScanner {
             || refreshMs == 0
             || cache.lastScanUnixMs == 0
             || nowMs - cache.lastScanUnixMs > refreshMs
-        let resolvedPriorityDatabaseURL = Self.resolvedCodexPriorityDatabaseURL(options.codexTraceDatabaseURL)
         let priorityResolution = shouldInspectPriorityTurns ? Self.resolveCombinedCodexPriorityTurns(
             databases: priorityDatabaseURLs,
             cache: cache,
@@ -5845,7 +5847,7 @@ enum CostUsageScanner {
         let priorityValidationPending = priorityResolution?.validationPending ?? false
         let priorityMetadataChanged = detectedPriorityMetadataChanged && !priorityValidationPending
         let priorityTurnsCursor = shouldInspectPriorityTurns && !priorityValidationPending
-            ? Self.codexPriorityTurnsPersistedCursor(databaseURL: resolvedPriorityDatabaseURL)
+            ? Self.codexPriorityTurnsPersistedCursor(databaseURL: primaryTrace)
             : nil
         let priorityTurnKeys = Self.codexPriorityTurnKeys(priorityTurns, calendar: range.calendar)
         let priorityTurnIDsByDay = Self.codexPriorityTurnIDsByDay(priorityTurns, calendar: range.calendar)

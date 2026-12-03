@@ -88,12 +88,17 @@ struct CodexCostHomeScopeTests {
             ambientHome: env.codexHomeRoot,
             cacheBase: env.cacheRoot)
         #expect(first.cacheRoot == aliases.cacheRoot)
+        #expect(aliases.codexSessionsRoot == nil)
         #expect(CostUsageScanner.codexSessionsRoots(options: aliases).count == 4)
         let explicit = CostUsageScanner.Options(codexSessionsRoot: env.codexSessionsRoot, cacheRoot: env.cacheRoot)
         let isolated = CodexCostHomeScope.applying(
             [extra.path], to: explicit, ambientHome: env.codexHomeRoot, cacheBase: env.cacheRoot)
-        #expect(isolated.codexAdditionalSessionsRoots.isEmpty)
+        #expect(isolated.codexCombinedHomes == nil)
         #expect(isolated.cacheRoot == explicit.cacheRoot)
+        var scoped = first
+        scoped.codexSessionsRoot = explicit.codexSessionsRoot
+        #expect(CostUsageScanner.codexSessionsRoots(options: scoped) ==
+            CostUsageScanner.codexSessionsRoots(options: explicit))
         #expect(CodexCostHomeScope.applying(
             [], to: base, ambientHome: env.codexHomeRoot, cacheBase: env.cacheRoot).cacheRoot == nil)
     }
