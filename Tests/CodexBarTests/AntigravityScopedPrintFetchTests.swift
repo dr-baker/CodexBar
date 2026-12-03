@@ -49,6 +49,7 @@ struct AntigravityScopedPrintFetchTests {
             AntigravityOAuthCredentialsStore.environmentCredentialsKey: "injected-creds",
             "AWS_PROFILE": "ambient-profile",
             "AGY_CLI_DISABLE_AUTO_UPDATE": "false",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "0",
         ]
         let home = URL(fileURLWithPath: "/scoped/home", isDirectory: true)
         let child = AntigravityScopedAgyStaging.childEnvironment(from: parent, home: home)
@@ -57,6 +58,7 @@ struct AntigravityScopedPrintFetchTests {
         #expect(child["PWD"] == "/scoped/home")
         #expect(child["SSH_TTY"] == "codexbar-scoped")
         #expect(child["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
+        #expect(child["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1")
         #expect(child["TMPDIR"] == "/tmp/ambient")
         #expect(child["LANG"] == "en_US.UTF-8")
         #expect(child["HTTPS_PROXY"] == "http://proxy:8080")
@@ -324,11 +326,13 @@ struct AntigravityScopedPrintFetchTests {
         }
     }
 
-    @Test
-    func `scoped print runs agy against the staged private home`() async throws {
+    @Test(arguments: [("1.2.7", "-p"), ("1.5.22", "usage")])
+    func `scoped quota report uses the staged private home`(version: String, subcommand: String) async throws {
         let report = try self.reportJSON()
         let fixture = try self.scopedPrintFixture(body: """
+        [ "$1" = '\(subcommand)' ] || exit 28
         [ "${AGY_CLI_DISABLE_AUTO_UPDATE:-}" = true ] || exit 27
+        [ "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" = 1 ] || exit 29
         [ -n "${SSH_TTY:-}" ] || exit 21
         [ -z "${ANTIGRAVITY_OAUTH_CREDENTIALS_JSON+x}" ] || exit 22
         [ -z "${LEAKED_PARENT_SECRET+x}" ] || exit 23
@@ -338,7 +342,7 @@ struct AntigravityScopedPrintFetchTests {
         /bin/cat <<'REPORT'
         \(report)
         REPORT
-        """)
+        """, version: version)
         defer { self.removeFixture(fixture.directory) }
 
         var environment = self.accountEnv(email: "scoped@example.com")

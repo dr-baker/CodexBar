@@ -615,7 +615,6 @@ struct AntigravityCLIHTTPSFetchStrategy: ProviderFetchStrategy {
         versionResolver: AgyVersionResolver = AgyVersionResolver()) async throws -> AntigravityStatusSnapshot
     {
         try Task.checkCancellation()
-        let result: SubprocessResult
         do {
             let version = try await Self.agyVersion(
                 binary: binary,
@@ -639,25 +638,61 @@ struct AntigravityCLIHTTPSFetchStrategy: ProviderFetchStrategy {
             }
             environment["PATH"] = directory.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
             environment["BROWSER"] = directory.appendingPathComponent("open").path
-            result = try await SubprocessRunner.run(
+            var printTimeout = timeout
+            if version >= Self.firstUsageSubcommandVersion {
+                let deadline = AntigravityStatusProbe.deadlineNow().addingTimeInterval(timeout)
+                do {
+                    return try await Self.runUsageReport(
+                        binary: binary,
+                        arguments: ["usage", "--json"],
+                        environment: environment,
+                        directory: directory,
+                        timeout: timeout)
+                } catch {
+                    try Task.checkCancellation()
+                    if error is CancellationError { throw error }
+                    guard let remaining = AntigravityStatusProbe.timeoutForNextAttempt(
+                        timeout: timeout, deadline: deadline)
+                    else { throw error }
+                    printTimeout = remaining
+                }
+            }
+            return try await Self.runUsageReport(
                 binary: binary,
                 arguments: ["-p", "/usage", "--output-format", "json", "--print-timeout", "90s"],
                 environment: environment,
-                timeout: timeout,
-                maxOutputBytes: 1_048_576,
-                standardInput: FileHandle.nullDevice,
-                currentDirectoryURL: directory,
-                reapDescendants: true,
-                label: "antigravity-cli-usage")
+                directory: directory,
+                timeout: printTimeout)
         } catch let error as SubprocessRunnerError {
             try Task.checkCancellation()
             // Subprocess errors may contain raw stderr; classify them into safe,
             // fixed diagnostics instead of surfacing the process output.
             throw AntigravityCLIPrintFailure.error(for: error)
         }
+    }
+
+    private static func runUsageReport(
+        binary: String,
+        arguments: [String],
+        environment: [String: String],
+        directory: URL,
+        timeout: TimeInterval) async throws -> AntigravityStatusSnapshot
+    {
+        let result = try await SubprocessRunner.run(
+            binary: binary,
+            arguments: arguments,
+            environment: environment,
+            timeout: timeout,
+            maxOutputBytes: 1_048_576,
+            standardInput: FileHandle.nullDevice,
+            currentDirectoryURL: directory,
+            reapDescendants: true,
+            label: "antigravity-cli-usage")
         try Task.checkCancellation()
         return try AntigravityStatusProbe.parseCLIUsageReport(Data(result.stdout.utf8))
     }
+
+    private static let firstUsageSubcommandVersion: (UInt, UInt, UInt) = (1, 5, 22)
 
     /// First `agy` release whose local server answers tokenless requests with
     /// `401 missing CSRF token` on both ports. The CLI does not expose its generated

@@ -80,8 +80,8 @@ enum AntigravityScopedAgyStaging {
 
     /// Allowlist environment for the scoped child. Nothing else is inherited:
     /// injected credentials, other providers' tokens, and ambient tool settings
-    /// cannot leak into the `agy` process. A non-empty `SSH_TTY` makes `agy`
-    /// select file-based token storage outright, so it never consults the OS keyring.
+    /// cannot leak into the `agy` process. Explicit file storage keeps current versions
+    /// off the OS keyring, while `SSH_TTY` selects file storage on older versions.
     static func childEnvironment(
         from environment: [String: String],
         home: URL) -> [String: String]
@@ -108,6 +108,7 @@ enum AntigravityScopedAgyStaging {
         child["HOME"] = home.path
         child["PWD"] = home.path
         child["SSH_TTY"] = "codexbar-scoped"
+        child["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         return AntigravityCLIHTTPSFetchStrategy.childEnvironment(child)
     }
 

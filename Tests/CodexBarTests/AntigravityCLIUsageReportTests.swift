@@ -334,11 +334,20 @@ extension AntigravityCLIHTTPSFetchStrategyTests {
         #expect(!FileManager.default.fileExists(atPath: openPath))
     }
 
-    @Test(arguments: ["1.1.11", "1.2.2", "2.0.0"])
-    func `print subprocess uses the pinned executable and supported command`(version: String) async throws {
+    @Test(arguments: [
+        ("1.1.11", "-p /usage --output-format json --print-timeout 90s"),
+        ("1.5.21", "-p /usage --output-format json --print-timeout 90s"),
+        ("1.5.22", "usage --json"),
+        ("2.0.0", "usage --json"),
+    ])
+    func `report subprocess uses the pinned executable and supported command`(
+        version: String,
+        command: String) async throws
+    {
         let report = try Self.reportJSON()
         let fixture = try Self.printExecutable("""
-        [ "$*" = '-p /usage --output-format json --print-timeout 90s' ] || exit 9
+        printf '%s\\n' "$*" >> "$HOME/report-commands"
+        [ "$*" = '\(command)' ] || exit 9
         [ "$PWD" != "$HOME" ] || exit 10
         [ -n "$CODEXBAR_PROBE_OWNER" ] || exit 12
         [ -z "${ANTIGRAVITY_OAUTH_CREDENTIALS_JSON+x}" ] || exit 11
@@ -358,6 +367,30 @@ extension AntigravityCLIHTTPSFetchStrategyTests {
         #expect(abs((result.usage.primary?.usedPercent ?? -1) - 40) < 0.001)
         #expect(result.usage.identity?.accountEmail == nil)
         #expect(result.usage.identity?.loginMethod == nil)
+        let commandsURL = fixture.directory.appendingPathComponent("report-commands")
+        let commands = try String(contentsOf: commandsURL, encoding: .utf8)
+        #expect(commands.split(separator: "\n") == [Substring(command)])
+    }
+
+    @Test(arguments: ["exit 7", "printf 'malformed report'"])
+    func `failed usage subcommand falls back to the print report`(nativeOutput: String) async throws {
+        let report = try Self.reportJSON()
+        let fixture = try Self.printExecutable("""
+        if [ "$*" = 'usage --json' ]; then
+            touch "$HOME/native-called"
+            \(nativeOutput)
+            exit 0
+        fi
+        [ -f "$HOME/native-called" ] || exit 8
+        [ "$*" = '-p /usage --output-format json --print-timeout 90s' ] || exit 9
+        /bin/cat <<'REPORT'
+        \(report)
+        REPORT
+        """, version: "1.5.22")
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let result = try await AntigravityCLIHTTPSFetchStrategy().fetchPrintUsage(
+            binary: fixture.binary.path, environment: fixture.environment)
+        #expect(abs((result.usage.primary?.usedPercent ?? -1) - 40) < 0.001)
     }
 
     @Test(arguments: ["1.1.10", "1.0.99", "running", "", "1.2.2-preview", "1.2.2.3", "+1.2.2"])
@@ -541,15 +574,18 @@ extension AntigravityCLIHTTPSFetchStrategyTests {
         #expect(result.usage.identity?.accountEmail == "owner@example.com")
     }
 
-    @Test
-    func `CSRF gated CLI fetch reaches the print report without spawning`() async throws {
+    @Test(arguments: [("1.2.2", "-p"), ("1.5.22", "usage")])
+    func `CSRF gated CLI fetch reaches the quota report without spawning`(
+        version: String,
+        subcommand: String) async throws
+    {
         let report = try Self.reportJSON()
         let fixture = try Self.printExecutable("""
-        if [ "${1:-}" != -p ]; then exit 9; fi
+        [ "$1" = '\(subcommand)' ] || exit 9
         /bin/cat <<'REPORT'
         \(report)
         REPORT
-        """, version: "1.2.2")
+        """, version: version)
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let result = try await AntigravityCLIHTTPSFetchStrategy().fetch(
             self.makeFetchContext(sourceMode: .cli, env: fixture.environment),

@@ -52,12 +52,12 @@ Only the most recently used executable is retained; no account or usage data is 
 and failures are retried on the next refresh. Successful warm reuse needs no version subprocess. On the
 CSRF-gated fallback, later refreshes launch only the usage report; a new CLI process still checks the version.
 
-For `agy` 1.2.2 and later, a failed legacy HTTPS fetch can fall back to
-`agy -p /usage --output-format json`. CodexBar checks that the same executable reports version 1.1.11
-or later before using print mode; [Google introduced non-interactive usage reports in 1.1.11](https://antigravity.google/changelog).
-It requires a successful `usage` command report with known,
-enabled quota buckets, bounds the command to 90 seconds and its output to 1 MiB, and terminates the command
-on cancellation. It runs in a private temporary directory and does not send a model prompt or parse TUI output.
+When the CLI HTTPS source fails, CodexBar tries [`agy usage --json` on version 1.5.22 and later](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22).
+If that command fails or returns an unusable report, CodexBar can run `agy -p /usage --output-format json` within
+the remaining time. Versions 1.1.11 through 1.5.21 use the print command directly.
+CodexBar requires a successful `usage` report with known, enabled quota buckets. The commands share a
+90-second budget, each has a 1 MiB output limit, and cancellation terminates the active command. The commands
+run in a private temporary directory and do not send a model prompt or parse TUI output.
 When silent sign-in fails, `agy` print mode can exec `open` or `xdg-open` from `PATH` to start Google OAuth.
 Each print probe puts failing launchers in its existing private directory, prepends that directory to `PATH`,
 and points `BROWSER` at the failing launcher. If the launchers cannot be installed, the report does not start.
@@ -75,10 +75,11 @@ The report contains no account or plan identity: explicit CLI mode remains autho
 the ambient print fallback only without a selected token account or explicitly injected OAuth credentials. Successful
 HTTPS results retain their verified identity. Failed command diagnostics do not include raw stderr.
 
-On macOS, Auto can also run the print command for a selected or injected Google account. CodexBar writes
+On macOS, Auto can also run the quota command for a selected or injected Google account. CodexBar writes
 its credentials into a temporary `0700` home with a `0600` token file, then runs `agy` with only PATH,
-locale, temporary-directory, and proxy settings inherited. `SSH_TTY` selects agy's file-token storage,
-keeping the ambient CLI login and Keychain untouched. Credentials without an ID token are supported;
+locale, temporary-directory, and proxy settings inherited. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` selects
+the staged token file on current versions, and `SSH_TTY` selects it on older versions. This keeps the
+ambient CLI login and Keychain untouched. Credentials without an ID token are supported;
 `agy` can silently refresh an expired grant in that temporary home; if that fails, the same browser-launch guard applies.
 
 Before attributing usage, CodexBar checks the effective access token through Google's userinfo endpoint
