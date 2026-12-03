@@ -17,6 +17,7 @@ struct OpenCodeLocalHistoryPublicationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let ambientHome = root.appendingPathComponent("ambient-codex", isDirectory: true)
         let cacheRoot = root.appendingPathComponent("cache")
         var options = CostUsageScanner.Options(
             includeOpenCodeLocalHistory: true,
@@ -27,8 +28,10 @@ struct OpenCodeLocalHistoryPublicationTests {
             options = CodexCostHomeScope.applying(
                 [root.appendingPathComponent("additional-codex").path],
                 to: options,
-                ambientHome: CodexHomeScope.ambientHomeURL(env: ProcessInfo.processInfo.environment),
+                ambientHome: ambientHome,
                 cacheBase: cacheRoot)
+        } else {
+            options.codexCombinedHomes = .init(ambient: ambientHome, additional: [])
         }
         let roots = CostUsageScanner.codexSessionsRoots(options: options)
         #expect(roots.count == (combinedHomes ? 4 : 2))
