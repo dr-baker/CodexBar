@@ -19,6 +19,7 @@ private final class PiSessionISO8601FormatterBox: @unchecked Sendable {
 // swiftlint:disable:next type_body_length
 enum PiSessionCostScanner {
     @TaskLocal static var sessionParseObserverForTesting: (@Sendable () -> Void)?
+    @TaskLocal static var aggregateRebuildObserverForTesting: (@Sendable () -> Void)?
 
     struct Options {
         var piSessionsRoot: URL?
@@ -91,6 +92,12 @@ enum PiSessionCostScanner {
         let catalog: ModelsDevCatalog?
         let cacheRoot: URL?
         let pricingKey: String
+    }
+
+    private enum FileScanResult {
+        case unchanged
+        case updated
+        case incomplete
     }
 
     private struct ScanContext {
@@ -186,8 +193,8 @@ enum PiSessionCostScanner {
         let windowExpanded = self.requestedWindowExpandsCache(range: range, cache: cache)
         let pricingChanged = cache.pricingKey != pricingContext.pricingKey
         let sessionRootsChanged = cache.sessionRootsFingerprint != sessionRootsFingerprint
-        let invalidCache = cache.files.values.contains { $0.fileIdentity == nil }
-            || self.checkedReports(cache: cache, range: range) == nil
+        let cachedReports = self.checkedReports(cache: cache, range: range)
+        let invalidCache = cache.files.values.contains { $0.fileIdentity == nil } || cachedReports == nil
         let cacheBeforeScan = cache
         let shouldRefresh = options.forceRescan
             || windowExpanded
@@ -198,6 +205,7 @@ enum PiSessionCostScanner {
             || cache.lastScanUnixMs == 0
             || nowMs - cache.lastScanUnixMs > refreshMs
         var scanIsComplete = roots.allSatisfy(\.resolutionIsComplete)
+        var daysWereRebuilt = false
 
         if shouldRefresh {
             try checkCancellation?()
@@ -223,64 +231,53 @@ enum PiSessionCostScanner {
                     ? lhs.url.path < rhs.url.path
                     : lhs.rootIndex < rhs.rootIndex
             }
-            let filePathsInScan = Set(files.map(\.url.path))
-
+            let context = ScanContext(
+                range: range,
+                forceRescan: options.forceRescan || windowExpanded || pricingChanged || invalidCache,
+                pricingContext: pricingContext,
+                checkCancellation: checkCancellation)
+            var needsRebuild = context.forceRescan || sessionRootsChanged
+                || cache.scanSinceKey != range.scanSinceKey || cache.scanUntilKey != range.scanUntilKey
             for file in files {
-                let fileIsComplete = try self.scanPiSessionFile(
-                    fileURL: file.url,
-                    cache: &cache,
-                    context: ScanContext(
-                        range: range,
-                        forceRescan: options.forceRescan || windowExpanded || pricingChanged || invalidCache,
-                        pricingContext: pricingContext,
-                        checkCancellation: checkCancellation))
-                scanIsComplete = scanIsComplete && fileIsComplete
+                switch try self.scanPiSessionFile(fileURL: file.url, cache: &cache, context: context) {
+                case .unchanged: break
+                case .updated: needsRebuild = true
+                case .incomplete: scanIsComplete = false
+                }
             }
             try checkCancellation?()
 
             if scanIsComplete {
-                for key in cache.files.keys where !filePathsInScan.contains(key) {
+                for key in cache.files.keys where !seenFilePaths.contains(key) {
                     cache.files.removeValue(forKey: key)
+                    needsRebuild = true
                 }
-            }
-
-            if scanIsComplete {
-                if try !self.rebuildDailyUsage(cache: &cache, files: files, checkCancellation: checkCancellation) {
-                    cache = cacheBeforeScan
-                    scanIsComplete = false
+                if needsRebuild {
+                    daysWereRebuilt = try self.rebuildDailyUsage(
+                        cache: &cache, files: files, checkCancellation: checkCancellation)
+                    scanIsComplete = daysWereRebuilt
                 }
-            } else if sessionRootsChanged || pricingChanged {
-                // Scope and pricing changes require one complete reparse. Keep the previous
-                // report intact rather than mixing roots or catalog versions after a failure.
-                cache = cacheBeforeScan
-            } else {
+            } else if !sessionRootsChanged, !pricingChanged {
                 // Keep cached files from roots that could not be inspected. Rebuilding from only the
                 // visible roots would silently discard their usage and turn an I/O failure into zero.
-                let visiblePaths = Set(files.map(\.url.path))
                 let preservedFiles = cache.files.keys
-                    .filter { !visiblePaths.contains($0) }
+                    .filter { !seenFilePaths.contains($0) }
                     .map { SessionFileCandidate(url: URL(fileURLWithPath: $0), rootIndex: Int.max) }
-                if try !self.rebuildDailyUsage(
+                daysWereRebuilt = try self.rebuildDailyUsage(
                     cache: &cache,
                     files: files + preservedFiles,
                     checkCancellation: checkCancellation)
-                {
-                    cache = cacheBeforeScan
-                }
             }
-        }
-
-        if !shouldRefresh {
+        } else {
             scanIsComplete = self.cachedSourceFilesAreCurrent(cache: cache, roots: roots, calendar: options.calendar)
         }
 
-        var reports = self.checkedReports(cache: cache, range: range)
-        if reports == nil {
+        let rebuiltReports = daysWereRebuilt ? self.checkedReports(cache: cache, range: range) : nil
+        if rebuiltReports == nil {
             cache = cacheBeforeScan
-            scanIsComplete = false
-            reports = self.checkedReports(cache: cache, range: range)
+            scanIsComplete = scanIsComplete && !daysWereRebuilt
         }
-        guard let reports else {
+        guard let reports = rebuiltReports ?? cachedReports else {
             return DailyReportResult(
                 report: CostUsageDailyReport(data: [], summary: nil),
                 isComplete: false,
@@ -743,11 +740,11 @@ enum PiSessionCostScanner {
         fileURL: URL,
         cache: inout PiSessionCostCache,
         context: ScanContext)
-        throws -> Bool
+        throws -> FileScanResult
     {
         try context.checkCancellation?()
         let path = fileURL.path
-        guard let metadata = self.sessionFileMetadata(at: fileURL) else { return false }
+        guard let metadata = self.sessionFileMetadata(at: fileURL) else { return .incomplete }
         let fileIdentity = metadata.fileIdentity
         let mtimeMs = metadata.mtimeUnixMs
         let size = metadata.size
@@ -761,7 +758,7 @@ enum PiSessionCostScanner {
            let cached,
            metadata.matches(cached)
         {
-            return true
+            return .unchanged
         }
 
         if !context.forceRescan,
@@ -780,12 +777,12 @@ enum PiSessionCostScanner {
                 initialModelContext: cached.lastModelContext,
                 pricingContext: context.pricingContext,
                 checkCancellation: context.checkCancellation)
-            guard delta.isComplete, self.sessionFileMetadata(at: fileURL) == metadata else { return false }
+            guard delta.isComplete, self.sessionFileMetadata(at: fileURL) == metadata else { return .incomplete }
             guard let merged = self.mergedContributions(existing: cached.contributions, delta: delta.contributions),
                   let mergedUnkeyed = self.mergedContributions(
                       existing: cached.unkeyedContributions,
                       delta: delta.unkeyedContributions)
-            else { return false }
+            else { return .incomplete }
             let mergedEntryUsages = cached.entryUsages.merging(delta.entryUsages) { _, appended in appended }
             storeFileUsage(PiSessionFileUsage(
                 mtimeUnixMs: mtimeMs,
@@ -801,7 +798,7 @@ enum PiSessionCostScanner {
                     .union(delta.unsupportedAssistantDayKeys),
                 hasUndatedUnsupportedAssistant: cached.hasUndatedUnsupportedAssistant ||
                     delta.hasUndatedUnsupportedAssistant))
-            return true
+            return .updated
         }
 
         let parsed = try self.parsePiSessionFile(
@@ -809,7 +806,7 @@ enum PiSessionCostScanner {
             range: context.range,
             pricingContext: context.pricingContext,
             checkCancellation: context.checkCancellation)
-        guard parsed.isComplete, self.sessionFileMetadata(at: fileURL) == metadata else { return false }
+        guard parsed.isComplete, self.sessionFileMetadata(at: fileURL) == metadata else { return .incomplete }
 
         storeFileUsage(PiSessionFileUsage(
             mtimeUnixMs: mtimeMs,
@@ -823,7 +820,7 @@ enum PiSessionCostScanner {
             entryUsages: parsed.entryUsages,
             unsupportedAssistantDayKeys: parsed.unsupportedAssistantDayKeys,
             hasUndatedUnsupportedAssistant: parsed.hasUndatedUnsupportedAssistant))
-        return true
+        return .updated
     }
 
     private static func parsePiSessionFile(
@@ -1025,6 +1022,7 @@ enum PiSessionCostScanner {
         files: [SessionFileCandidate],
         checkCancellation: CostUsageScanner.CancellationCheck?) throws -> Bool
     {
+        self.aggregateRebuildObserverForTesting?()
         var seenEntriesBySessionID: [String: Set<String>] = [:]
         var days: [String: [String: [String: PiPackedUsage]]] = [:]
 
