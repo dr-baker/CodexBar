@@ -430,16 +430,18 @@ struct PiSessionCostBreakdownTests {
         let since = fixture.day.addingTimeInterval(-Double(dayCount - 1) * 24 * 60 * 60)
         for index in 0..<sessionCount {
             let project = index % 50
-            let rows: [[String: Any]] = [fixture.header(id: "bench-\(index)", cwd: "/Users/test/projects/p\(project)")]
-                + (0..<3).map { turn in
-                    fixture.assistant(
-                        id: "bench-\(index)-\(turn)",
-                        provider: turn == 2 ? "anthropic" : "openai-codex",
-                        model: turn == 2 ? "claude-sonnet-4-6" : "gpt-5.4",
-                        input: 10,
-                        output: 5,
-                        at: since.addingTimeInterval(Double((index + turn) % dayCount) * 24 * 60 * 60))
-                }
+            var rows = [fixture.header(id: "bench-\(index)", cwd: "/Users/test/projects/p\(project)")]
+            for turn in 0..<3 {
+                let date = since.addingTimeInterval(Double((index + turn) % dayCount) * 24 * 60 * 60)
+                let isClaude = turn == 2
+                rows.append(fixture.assistant(
+                    id: "bench-\(index)-\(turn)",
+                    provider: isClaude ? "anthropic" : "openai-codex",
+                    model: isClaude ? "claude-sonnet-4-6" : "gpt-5.4",
+                    input: 10,
+                    output: 5,
+                    at: date))
+            }
             try fixture.write(String(format: "--p%d--/2026-04-10T10-00-00-000Z_bench-%04d.jsonl", project, index), rows)
         }
         var debounced = fixture.options
