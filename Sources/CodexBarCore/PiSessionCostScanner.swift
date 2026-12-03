@@ -278,7 +278,8 @@ enum PiSessionCostScanner {
                 forceRescan: options.forceRescan || windowExpanded || pricingChanged || invalidCache,
                 pricingContext: pricingContext,
                 checkCancellation: checkCancellation)
-            var needsRebuild = context.forceRescan || sessionRootsChanged
+            let missingSessionBreakdowns = cache.sessions.isEmpty && !cache.daysByProvider.isEmpty
+            var needsRebuild = context.forceRescan || sessionRootsChanged || missingSessionBreakdowns
                 || cache.scanSinceKey != range.scanSinceKey || cache.scanUntilKey != range.scanUntilKey
             for file in files {
                 switch try self.scanPiSessionFile(fileURL: file.url, cache: &cache, context: context) {
