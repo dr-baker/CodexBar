@@ -562,10 +562,10 @@ enum PiSessionCostScanner {
                 retentionKeys: current.retentionKeys.union(root.retentionKeys))
         }
         roots.forEach(appendRoot)
-        guard let fingerprint, !fingerprint.isEmpty else { return output }
+        let previousRoots = fingerprint?.split(separator: "\u{1E}", omittingEmptySubsequences: true) ?? []
         let currentRetentionKeys = Set(roots.flatMap(\.retentionKeys))
         let currentSettingsRetentionKeys = Set(currentRetentionKeys.filter { $0.hasPrefix("settings:") })
-        for component in fingerprint.split(separator: "\u{1E}", omittingEmptySubsequences: true) {
+        for component in previousRoots {
             let fields = component.split(separator: "\u{1F}", omittingEmptySubsequences: false)
             guard fields.count >= 4, fields[3] == "live" else { continue }
             let path = String(fields[0])
@@ -612,11 +612,12 @@ enum PiSessionCostScanner {
                 preserveAfterProcessExit: true,
                 retentionKeys: retentionKey.map { [$0] } ?? []))
         }
-        return output
+        // Path order also determines which copy of a duplicate session entry wins.
+        return output.sorted { $0.url.path < $1.url.path }
     }
 
     private static func sessionRootsFingerprint(_ roots: [SessionRoot]) -> String {
-        roots
+        let entries = roots
             .flatMap { root in
                 (root.retentionKeys.isEmpty ? [""] : root.retentionKeys.sorted()).map { retentionKey in
                     [
@@ -628,9 +629,8 @@ enum PiSessionCostScanner {
                     ].joined(separator: "\u{1F}")
                 }
             }
-            // Discovery order follows working directories and process contexts; it is not part of the scope.
-            .sorted()
-            .joined(separator: "\u{1E}")
+        // The version also invalidates reports built with discovery-order precedence.
+        return (["pi-root-order-v2"] + entries).joined(separator: "\u{1E}")
     }
 
     /// Returns the root scope represented by a Pi scanner configuration. Cached
