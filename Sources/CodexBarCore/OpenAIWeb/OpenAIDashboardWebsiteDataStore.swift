@@ -26,14 +26,22 @@ public enum OpenAIDashboardWebsiteDataStore {
     @discardableResult
     public static func clearNetworkCaches() async -> Int {
         guard !TestProcessSafety.isRunning, !self.sweepInProgress else { return 0 }
-        let log = CodexBarLog.logger("openai.webview")
         guard self.sweepIsDue(lastSweep: UserDefaults.standard.object(forKey: "openAIDashboardLastCacheSweep") as? Date)
         else {
-            log.info("OpenAI cache sweep skipped: completed within 24 hours")
+            CodexBarLog.logger("openai.webview").info("OpenAI cache sweep skipped: completed within 24 hours")
             return 0
         }
         self.sweepInProgress = true
         defer { self.sweepInProgress = false }
+        let count = await self.clearNamedNetworkCaches()
+        if count > 0 {
+            UserDefaults.standard.set(Date(), forKey: "openAIDashboardLastCacheSweep")
+        }
+        return count
+    }
+
+    package static func clearNamedNetworkCaches() async -> Int {
+        let log = CodexBarLog.logger("openai.webview")
         let identifiers = await self.existingIdentifiers()
         guard !identifiers.isEmpty else {
             log.info("OpenAI cache sweep skipped: no named stores")
@@ -42,7 +50,6 @@ public enum OpenAIDashboardWebsiteDataStore {
         for identifier in identifiers {
             await OpenAIDashboardCacheMaintenance.shared.clearIfNeeded(WKWebsiteDataStore(forIdentifier: identifier))
         }
-        UserDefaults.standard.set(Date(), forKey: "openAIDashboardLastCacheSweep")
         log.info("OpenAI cache sweep completed: \(identifiers.count) named stores")
         return identifiers.count
     }

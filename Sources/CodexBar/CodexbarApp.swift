@@ -30,7 +30,7 @@ enum CodexBarEntryPoint {
         // A separate cold process exercises real maintenance, outside the test-process safety guard.
         if ProcessInfo.processInfo.environment["CODEXBAR_WEBKIT_SMOKE"] == "1" {
             Task { @MainActor in
-                guard await OpenAIDashboardWebsiteDataStore.clearNetworkCaches() == 1 else { exit(1) }
+                guard await OpenAIDashboardWebsiteDataStore.clearNamedNetworkCaches() == 1 else { exit(1) }
                 print("CODEXBAR_WEBKIT_SMOKE_OK")
                 exit(0)
             }
