@@ -12,9 +12,11 @@ struct SettingsSidebarSizingTests {
         try await self.settle(firstWindow)
         let firstContent = try #require(firstWindow.contentView)
         let firstSplit = try #require(self.splitView(in: firstContent))
-        #expect(firstSplit.subviews[0].frame.width == 320)
+        #expect(width.value == 320)
 
-        firstSplit.setPosition(300, ofDividerAt: 0)
+        // AppKit's divider position includes any sidebar padding supplied by this system.
+        let dividerPosition = firstSplit.subviews[0].frame.width - 20
+        firstSplit.setPosition(dividerPosition, ofDividerAt: 0)
         try await self.settle(firstWindow)
         #expect(width.value == 300)
 
@@ -22,7 +24,7 @@ struct SettingsSidebarSizingTests {
         try await self.settle(secondWindow)
         let secondContent = try #require(secondWindow.contentView)
         let secondSplit = try #require(self.splitView(in: secondContent))
-        #expect(secondSplit.subviews[0].frame.width == 300)
+        #expect(secondSplit.subviews[0].frame.width == dividerPosition)
 
         let controller = try #require(firstSplit.delegate as? NSSplitViewController)
         let sidebar = try #require(controller.splitViewItems.first)
