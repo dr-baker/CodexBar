@@ -577,7 +577,7 @@ struct SpendDashboardModel: Equatable, Sendable {
             let summaryModelHistory = Self.modelSummary(summaries: [summary])
             let retainsModelHistory = if summary.totalCost != nil {
                 summaryModelHistory.completeness == .complete || summary.incompleteRequestCount > 0 ||
-                    Self.canRetainPartialCodexModelHistory(summary) ||
+                    Self.canRetainPartialLedgerModelHistory(summary) ||
                     Self.canRetainPartialEstimatedModelHistory(summary)
             } else {
                 Self.canRetainUnpricedModelHistory(summary) ||

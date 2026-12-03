@@ -160,12 +160,21 @@ extension SpendDashboardModel {
             tokenAttributionCompleteness: tokenAttributionCompleteness)
     }
 
-    static func canRetainPartialCodexModelHistory(_ summary: InputSummary) -> Bool {
-        guard summary.input.provider == .codex else { return false }
-        return summary.entries.allSatisfy { windowEntry in
-            let entry = windowEntry.entry
-            return Self.hasCompleteModelCostCoverage(entry) ||
-                Self.hasRetainablePartialCodexModelCostCoverage(entry)
+    static func canRetainPartialLedgerModelHistory(_ summary: InputSummary) -> Bool {
+        switch summary.input.provider {
+        case .codex:
+            summary.entries.allSatisfy { windowEntry in
+                let entry = windowEntry.entry
+                return Self.hasCompleteModelCostCoverage(entry) ||
+                    Self.hasRetainablePartialCodexModelCostCoverage(entry)
+            }
+        case .cursor:
+            summary.entries.allSatisfy { windowEntry in
+                let entry = windowEntry.entry
+                return entry.incompleteRequestCount == 0 && Self.hasMatchingReportedModelCosts(entry)
+            }
+        default:
+            false
         }
     }
 
@@ -299,6 +308,10 @@ extension SpendDashboardModel {
               entry.coverageCounts.unpriced == 0,
               entry.coverageCounts.unmetered == 0
         else { return false }
+        return Self.hasMatchingReportedModelCosts(entry)
+    }
+
+    private static func hasMatchingReportedModelCosts(_ entry: CostUsageDailyReport.Entry) -> Bool {
         var totalCost = 0.0
         var sawNamedBreakdown = false
         for breakdown in entry.modelBreakdowns ?? [] {
