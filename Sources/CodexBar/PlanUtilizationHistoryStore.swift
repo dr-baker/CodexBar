@@ -73,7 +73,10 @@ struct PlanUtilizationSeriesHistory: Codable, Equatable, Sendable {
     init(name: PlanUtilizationSeriesName, windowMinutes: Int, entries: [PlanUtilizationHistoryEntry]) {
         self.name = name
         self.windowMinutes = windowMinutes
-        self.entries = entries.sorted(by: PlanUtilizationHistoryEntry.precedes)
+        let needsSorting = entries.indices.dropFirst().contains {
+            PlanUtilizationHistoryEntry.precedes(entries[$0], entries[$0 - 1])
+        }
+        self.entries = needsSorting ? entries.sorted(by: PlanUtilizationHistoryEntry.precedes) : entries
     }
 
     init(from decoder: any Decoder) throws {

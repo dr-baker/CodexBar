@@ -226,6 +226,38 @@ struct ClaudeSwapSessionForecastTests {
         #expect(store.claudeSwapPlanUtilizationHistorySelection(for: account).histories == [series])
     }
 
+    @Test(arguments: [false, true])
+    func `pruned samples leave ambient and swap revisions unchanged`(swap: Bool) async throws {
+        let fixture = try CodexWorkspacesNavigationFixture(userDefaults: InMemoryUserDefaults())
+        defer { fixture.cleanup() }
+        let store = fixture.store
+        let account = try #require(Self.accounts([
+            Self.row(number: 1, email: "one@example.com", sessionUsed: 30),
+        ]).first)
+        let snapshot = UsageStorePlanUtilizationTests.makeSnapshot(provider: .claude, email: "one@example.com")
+        let key = try #require(swap ? account.historyAccountKey : UsageStore._planUtilizationAccountKeyForTesting(
+            provider: .claude, snapshot: snapshot))
+        let newer = (1...UsageStore._planUtilizationMaxSamplesForTesting).map {
+            planEntry(at: Self.fetchedAt.addingTimeInterval(Double($0) * 3600), usedPercent: 40)
+        }
+        var buckets = PlanUtilizationHistoryBuckets(preferredAccountKey: swap ? nil : key)
+        buckets.setHistories([
+            planSeries(name: .session, windowMinutes: 300, entries: newer),
+            planSeries(name: .weekly, windowMinutes: 10080, entries: newer),
+        ], for: key)
+        store.planUtilizationHistory[.claude] = buckets
+        let revision = store.planUtilizationHistoryRevision
+
+        if swap {
+            await store.recordClaudeSwapPlanUtilizationHistory([account, account])
+        } else {
+            await store.recordPlanUtilizationHistorySample(provider: .claude, snapshot: snapshot, now: Self.fetchedAt)
+        }
+
+        #expect(store.planUtilizationHistory[.claude] == buckets)
+        #expect(store.planUtilizationHistoryRevision == revision)
+    }
+
     // MARK: - Fixtures
 
     private static let fetchedAt = Date(timeIntervalSince1970: 1_800_000_000)
