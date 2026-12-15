@@ -638,10 +638,18 @@ enum PiSessionCostScanner {
     /// reads use this to reject a report produced for a different live or
     /// configured project root before publishing it.
     package static func scopeFingerprint(options: Options) -> String {
-        let cache = PiSessionCostCacheIO.load(cacheRoot: options.cacheRoot)
-        return self.scopeFingerprint(
+        let previousScope = PiSessionCostCacheIO.loadSessionRootsFingerprint(cacheRoot: options.cacheRoot)
+        let roots = self.defaultSessionRoots(
             options: options,
-            cache: cache)
+            previousSessionRootsFingerprint: previousScope)
+        // An incomplete root resolution restores the cached report wholesale. Advertise that
+        // retained scope so callers do not reject the report as belonging to a different dataset.
+        if roots.contains(where: { !$0.resolutionIsComplete }),
+           let previousScope, !previousScope.isEmpty
+        {
+            return previousScope
+        }
+        return self.sessionRootsFingerprint(roots)
     }
 
     private struct SessionFileListResult {
@@ -1456,21 +1464,5 @@ extension PiSessionCostScanner {
         components.day = day
         components.hour = 0
         return components.date
-    }
-
-    private static func scopeFingerprint(options: Options, cache originalCache: PiSessionCostCache) -> String {
-        let cache = originalCache
-        let roots = self.defaultSessionRoots(
-            options: options,
-            previousSessionRootsFingerprint: cache.sessionRootsFingerprint)
-        // An incomplete root resolution restores the cached report wholesale. Advertise that
-        // retained scope so callers do not reject the report as belonging to a different dataset.
-        if roots.contains(where: { !$0.resolutionIsComplete }),
-           let cachedScope = cache.sessionRootsFingerprint,
-           !cachedScope.isEmpty
-        {
-            return cachedScope
-        }
-        return self.sessionRootsFingerprint(roots)
     }
 }
