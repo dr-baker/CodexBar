@@ -99,10 +99,7 @@ extension UsageStore {
         if !readOnly, providerBuckets != originalProviderBuckets {
             self.planUtilizationHistoryRevision &+= 1
             self.sessionEquivalentBurnCache.removeValue(forKey: provider.instanceID)
-            let snapshotToPersist = self.planUtilizationHistory
-            Task {
-                await self.planUtilizationPersistenceCoordinator.enqueue(snapshotToPersist)
-            }
+            self.planUtilizationPersistenceCoordinator.enqueue(providerBuckets, for: provider.instanceID)
         }
         return providerBuckets.selection(for: accountKey)
     }
@@ -184,10 +181,7 @@ extension UsageStore {
         if providerBuckets != originalProviderBuckets {
             self.planUtilizationHistoryRevision &+= 1
             self.sessionEquivalentBurnCache.removeValue(forKey: .codex)
-            let snapshotToPersist = self.planUtilizationHistory
-            Task {
-                await self.planUtilizationPersistenceCoordinator.enqueue(snapshotToPersist)
-            }
+            self.planUtilizationPersistenceCoordinator.enqueue(providerBuckets, for: .codex)
         }
         return providerBuckets.selection(for: accountKey)
     }
@@ -297,56 +291,50 @@ extension UsageStore {
             _ = await self.planUtilizationHistoryLoadTask?.result
         }
 
-        var snapshotToPersist: [ProviderInstanceID: PlanUtilizationHistoryBuckets]?
-        await MainActor.run {
-            var providerBuckets = self.planUtilizationHistory[provider.instanceID] ?? PlanUtilizationHistoryBuckets()
-            let originalProviderBuckets = providerBuckets
-            let preferredAccount = account ?? self.settings.effectiveSelectedTokenAccount(for: provider)
-            let accountKey = self.resolvePlanUtilizationAccountKey(
-                provider: provider,
+        var providerBuckets = self.planUtilizationHistory[provider.instanceID] ?? PlanUtilizationHistoryBuckets()
+        let originalProviderBuckets = providerBuckets
+        let preferredAccount = account ?? self.settings.effectiveSelectedTokenAccount(for: provider)
+        let accountKey = self.resolvePlanUtilizationAccountKey(
+            provider: provider,
+            snapshot: snapshot,
+            preferredAccount: preferredAccount,
+            claudeOAuthHistoryOwnerIdentifier: effectiveOwner,
+            isClaudeOAuthSample: isClaudeOAuthSample,
+            shouldUpdatePreferredAccountKey: shouldUpdatePreferredAccountKey,
+            shouldAdoptUnscopedHistory: shouldAdoptUnscopedHistory,
+            providerBuckets: &providerBuckets)
+        var histories = providerBuckets.histories(for: accountKey)
+        let originalHistories = histories
+        var samplesToPersist = samples
+        if provider == .antigravity,
+           samples.contains(where: { $0.name == .session }),
+           !histories.contains(where: { $0.name == .session })
+        {
+            // Pre-feature Antigravity history could contain a provider-wide weekly maximum.
+            // Drop it before starting the Gemini-pinned session/weekly pair.
+            histories.removeAll { $0.name == .weekly }
+        }
+        if ![UsageProvider.codex, .claude, .antigravity].contains(provider) {
+            self.reconcileGenericSessionEquivalentHistory(
+                scope: (provider, accountKey),
                 snapshot: snapshot,
-                preferredAccount: preferredAccount,
-                claudeOAuthHistoryOwnerIdentifier: effectiveOwner,
-                isClaudeOAuthSample: isClaudeOAuthSample,
-                shouldUpdatePreferredAccountKey: shouldUpdatePreferredAccountKey,
-                shouldAdoptUnscopedHistory: shouldAdoptUnscopedHistory,
-                providerBuckets: &providerBuckets)
-            var histories = providerBuckets.histories(for: accountKey)
-            let originalHistories = histories
-            var samplesToPersist = samples
-            if provider == .antigravity,
-               samples.contains(where: { $0.name == .session }),
-               !histories.contains(where: { $0.name == .session })
-            {
-                // Pre-feature Antigravity history could contain a provider-wide weekly maximum.
-                // Drop it before starting the Gemini-pinned session/weekly pair.
-                histories.removeAll { $0.name == .weekly }
-            }
-            if ![UsageProvider.codex, .claude, .antigravity].contains(provider) {
-                self.reconcileGenericSessionEquivalentHistory(
-                    scope: (provider, accountKey),
-                    snapshot: snapshot,
-                    providerBuckets: &providerBuckets,
-                    histories: &histories,
-                    samples: &samplesToPersist)
-                self.sessionEquivalentBurnCache.removeValue(forKey: provider.instanceID)
-            }
-
-            let updatedHistories = Self.updatedPlanUtilizationHistories(
-                existingHistories: histories,
-                samples: samplesToPersist) ?? histories
-            if updatedHistories != originalHistories {
-                providerBuckets.setHistories(updatedHistories, for: accountKey)
-            }
-
-            guard providerBuckets != originalProviderBuckets else { return }
-            self.planUtilizationHistory[provider.instanceID] = providerBuckets
-            self.planUtilizationHistoryRevision &+= 1
-            snapshotToPersist = self.planUtilizationHistory
+                providerBuckets: &providerBuckets,
+                histories: &histories,
+                samples: &samplesToPersist)
+            self.sessionEquivalentBurnCache.removeValue(forKey: provider.instanceID)
         }
 
-        guard let snapshotToPersist else { return }
-        await self.planUtilizationPersistenceCoordinator.enqueue(snapshotToPersist)
+        let updatedHistories = Self.updatedPlanUtilizationHistories(
+            existingHistories: histories,
+            samples: samplesToPersist) ?? histories
+        if updatedHistories != originalHistories {
+            providerBuckets.setHistories(updatedHistories, for: accountKey)
+        }
+
+        guard providerBuckets != originalProviderBuckets else { return }
+        self.planUtilizationHistory[provider.instanceID] = providerBuckets
+        self.planUtilizationHistoryRevision &+= 1
+        self.planUtilizationPersistenceCoordinator.enqueue(providerBuckets, for: provider.instanceID)
     }
 
     func shouldRecordPlanUtilizationHistory(for provider: UsageProvider) -> Bool {
@@ -1567,38 +1555,53 @@ extension UsageStore {
     }
 }
 
-actor PlanUtilizationHistoryPersistenceCoordinator {
+/// Enqueue in mutation order on the main actor. All encoding and file I/O run off it.
+@MainActor
+final class PlanUtilizationHistoryPersistenceCoordinator {
     private let store: PlanUtilizationHistoryStore
-    private var pendingSnapshot: [ProviderInstanceID: PlanUtilizationHistoryBuckets]?
-    private var isPersisting: Bool = false
+    private var pending: [ProviderInstanceID: PlanUtilizationHistoryBuckets] = [:]
+    private var revisions: [ProviderInstanceID: PlanUtilizationHistoryStore.FileRevision] = [:]
+    private var persistenceTask: Task<Void, Never>?
 
     init(store: PlanUtilizationHistoryStore) {
         self.store = store
     }
 
-    func enqueue(_ snapshot: [ProviderInstanceID: PlanUtilizationHistoryBuckets]) {
-        self.pendingSnapshot = snapshot
-        guard !self.isPersisting else { return }
-        self.isPersisting = true
+    func load() async -> [ProviderInstanceID: PlanUtilizationHistoryBuckets] {
+        let store = self.store
+        let history = await Task.detached(priority: .utility) { store.loadHistory() }.value
+        self.revisions = history.revisions
+        return history.providers
+    }
 
-        Task(priority: .utility) {
+    func enqueue(_ buckets: PlanUtilizationHistoryBuckets, for instanceID: ProviderInstanceID) {
+        self.pending[instanceID] = buckets
+        guard self.persistenceTask == nil else { return }
+        self.persistenceTask = Task(priority: .utility) {
             await self.persistLoop()
         }
     }
 
-    private func persistLoop() async {
-        while let nextSnapshot = self.pendingSnapshot {
-            self.pendingSnapshot = nil
-            await self.saveAsync(nextSnapshot)
-        }
-
-        self.isPersisting = false
+    func waitForPendingWrites() async {
+        await self.persistenceTask?.value
     }
 
-    private func saveAsync(_ snapshot: [ProviderInstanceID: PlanUtilizationHistoryBuckets]) async {
+    private func persistLoop() async {
         let store = self.store
-        await Task.detached(priority: .utility) {
-            store.save(snapshot)
-        }.value
+        var failed: [ProviderInstanceID: PlanUtilizationHistoryBuckets] = [:]
+        while let (instanceID, buckets) = self.pending.popFirst() {
+            let revision = self.revisions[instanceID]
+            do {
+                self.revisions[instanceID] = try await Task.detached(priority: .utility) {
+                    try store.saveProvider(buckets, for: instanceID, replacing: revision)
+                }.value
+                failed.removeValue(forKey: instanceID)
+            } catch {
+                failed[instanceID] = buckets
+            }
+        }
+        // Retry on the next enqueue. A newer value replaces its provider's failed write.
+        self.pending = failed
+        self.persistenceTask = nil
     }
 }
