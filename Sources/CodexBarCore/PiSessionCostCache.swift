@@ -1,9 +1,32 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 enum PiSessionCostCacheIO {
     /// Artifact schema version. Pricing changes are tracked separately by `pricingKey`.
     /// v10 adds per-session project, title and last-reply metadata, which requires one full reparse.
     static let artifactVersion = 10
+
+    /// A scope check still reads the artifact. Its bytes can change without a change in file metadata.
+    private struct SavedScope {
+        let digest: SHA256.Digest
+        let fingerprint: String
+
+        init?(cache: PiSessionCostCache, data: Data) {
+            // The fingerprint contains actual paths. Oversized scopes use the normal decoder.
+            guard cache.version == PiSessionCostCacheIO.artifactVersion,
+                  let fingerprint = cache.sessionRootsFingerprint,
+                  fingerprint.utf8.count <= 64 * 1024
+            else { return nil }
+            self.fingerprint = fingerprint
+            self.digest = SHA256.hash(data: data)
+        }
+    }
+
+    private static let savedScope = CostUsageScanExecutor.LockedState<SavedScope?>(nil)
 
     private static func defaultCacheRoot() -> URL {
         let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
@@ -19,11 +42,32 @@ enum PiSessionCostCacheIO {
 
     static func load(cacheRoot: URL? = nil) -> PiSessionCostCache {
         let url = self.cacheFileURL(cacheRoot: cacheRoot)
-        guard let data = try? Data(contentsOf: url),
+        return self.decode(try? Data(contentsOf: url))
+    }
+
+    static func loadSessionRootsFingerprint(cacheRoot: URL?) -> String? {
+        let url = self.cacheFileURL(cacheRoot: cacheRoot)
+        let data = try? Data(contentsOf: url)
+        if let data, let saved = self.savedScope.withLock({ $0 }), saved.digest == SHA256.hash(data: data) {
+            return saved.fingerprint
+        }
+        return self.decode(data).sessionRootsFingerprint
+    }
+
+    private static func decode(_ data: Data?) -> PiSessionCostCache {
+        guard let data,
               let decoded = try? JSONDecoder().decode(PiSessionCostCache.self, from: data),
               decoded.version == Self.artifactVersion
         else {
-            return PiSessionCostCache(version: Self.artifactVersion)
+            self.savedScope.withLock { $0 = nil }
+            return PiSessionCostCache()
+        }
+        self.savedScope.withLock { saved in
+            if let previous = saved,
+               decoded.sessionRootsFingerprint?.utf8.elementsEqual(previous.fingerprint.utf8) != true
+            {
+                saved = nil
+            }
         }
         return decoded
     }
@@ -39,9 +83,15 @@ enum PiSessionCostCacheIO {
 
         var cache = cache
         cache.timeZoneIdentifier = calendar.timeZone.identifier
-        guard let data = try? JSONEncoder().encode(cache) else { return }
         // Write at the final path: FileManager replacement can lose the destination on Linux.
-        try? data.write(to: url, options: [.atomic])
+        guard let data = try? JSONEncoder().encode(cache),
+              (try? data.write(to: url, options: [.atomic])) != nil
+        else {
+            self.savedScope.withLock { $0 = nil }
+            return
+        }
+        let scope = SavedScope(cache: cache, data: data)
+        self.savedScope.withLock { $0 = scope }
     }
 }
 

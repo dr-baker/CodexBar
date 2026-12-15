@@ -5,6 +5,58 @@ import Testing
 @Suite(.serialized)
 struct PiSessionCostScopeTests {
     @Test
+    func `Pi scope follows the artifact even when a rewrite preserves size and modification time`() throws {
+        let env = try CostUsageTestEnvironment()
+        defer { env.cleanup() }
+        let url = PiSessionCostCacheIO.cacheFileURL(cacheRoot: env.cacheRoot)
+        func scope() -> String? {
+            PiSessionCostCacheIO.loadSessionRootsFingerprint(cacheRoot: env.cacheRoot)
+        }
+        var cache = PiSessionCostCache()
+        cache.sessionRootsFingerprint = "first"
+        PiSessionCostCacheIO.save(cache: cache, cacheRoot: env.cacheRoot)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        #expect(scope() == "first")
+
+        let original = try Data(contentsOf: url)
+        let text = try #require(String(data: original, encoding: .utf8))
+        let replacement = text.replacingOccurrences(of: "first", with: "other")
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data(replacement.utf8))
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        #expect(scope() == "other")
+
+        try original.write(to: url, options: .atomic)
+        #expect(scope() == "first")
+        // The fingerprint alone is valid, but the rest of the ledger must decode too.
+        let malformed = text.replacingOccurrences(of: #""files":{}"#, with: #""files":false"#)
+        try Data(malformed.utf8).write(to: url, options: .atomic)
+        #expect(scope() == nil)
+        cache.version -= 1
+        PiSessionCostCacheIO.save(cache: cache, cacheRoot: env.cacheRoot)
+        #expect(scope() == nil)
+        cache.version = PiSessionCostCacheIO.artifactVersion
+        PiSessionCostCacheIO.save(cache: cache, cacheRoot: env.cacheRoot)
+        try FileManager.default.removeItem(at: url)
+        #expect(scope() == nil)
+    }
+
+    @Test
+    func `Pi scope preserves literal paths and falls back for large fingerprints`() throws {
+        let env = try CostUsageTestEnvironment()
+        defer { env.cleanup() }
+        var cache = PiSessionCostCache()
+        for path in ["/caf\u{e9}", "/cafe\u{301}", String(repeating: "/project", count: 10000)] {
+            cache.sessionRootsFingerprint = path
+            PiSessionCostCacheIO.save(cache: cache, cacheRoot: env.cacheRoot)
+            let actual = try #require(PiSessionCostCacheIO.loadSessionRootsFingerprint(cacheRoot: env.cacheRoot))
+            #expect(actual.utf8.elementsEqual(path.utf8))
+        }
+    }
+
+    @Test
     func `cached pi report rejects a changed root scope`() throws {
         let env = try CostUsageTestEnvironment()
         defer { env.cleanup() }
