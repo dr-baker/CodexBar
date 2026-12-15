@@ -856,3 +856,36 @@ struct SpendDashboardDateTruthTests {
         return calendar
     }
 }
+
+extension SpendDashboardDateTruthTests {
+    @Test
+    func `identical local and UTC labels keep distinct dashboard days across time zone changes`() throws {
+        var pacific = Calendar(identifier: .gregorian)
+        pacific.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-03-09T18:00:00Z"))
+        let march8 = try #require(pacific.date(from: DateComponents(year: 2026, month: 3, day: 8)))
+        let march9 = pacific.startOfDay(for: now)
+        let snapshot = Self.snapshot(
+            currency: "USD",
+            entries: [Self.entry(day: "2026-03-09", cost: 1, tokens: 10)],
+            last30DaysTokens: 10,
+            last30DaysCostUSD: 1,
+            updatedAt: now)
+        let inputs = [
+            SpendDashboardModel.ProviderInput(provider: .claude, displayName: "Claude", snapshot: snapshot),
+            SpendDashboardModel.ProviderInput(provider: .mistral, displayName: "Mistral", snapshot: snapshot),
+        ]
+        let local = SpendDashboardModel.build(
+            inputs: inputs, reportingPeriod: .allTime, now: now, calendar: pacific, selectedDay: march8)
+        let group = try #require(local.groups.first)
+        #expect(group.dailyPoints.map(\.day) == [march8, march9])
+        #expect(group.models.map(\.provider) == [.mistral])
+        #expect(local.tokenActivity.suffix(2).map(\.totalTokens) == [10, 10])
+
+        let utc = SpendDashboardModel.build(
+            inputs: inputs, reportingPeriod: .allTime, now: now, calendar: Self.calendar)
+        let utcDay = Self.calendar.startOfDay(for: now)
+        #expect(utc.groups.first?.dailyPoints.map(\.day) == [utcDay, utcDay])
+        #expect(utc.tokenActivity.last?.totalTokens == 20)
+    }
+}
