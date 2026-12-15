@@ -420,14 +420,15 @@ struct SpendDashboardModel: Equatable, Sendable {
         }
         let period = reportingPeriod
             ?? (requestedDays >= SpendDashboardSource.scanDays ? .allTime : .rolling(days: max(1, requestedDays)))
+        let dates = DayLookup(calendar: calculationCalendar)
         let earliest = aggregateInputs.flatMap { input in
             input.snapshot.daily.compactMap {
-                Self.day($0.date, provider: input.provider, displayCalendar: calculationCalendar)
+                dates.day($0.date, provider: input.provider)
             }
         }.min() ?? now
         let detailEarliest = detailInputs.flatMap { input in
             (input.retainedDetailSnapshot ?? input.snapshot).daily.compactMap {
-                Self.day($0.date, provider: input.provider, displayCalendar: calculationCalendar)
+                dates.day($0.date, provider: input.provider)
             }
         }.min() ?? now
         let detailBounds = period.bounds(now: now, calendar: calculationCalendar, earliest: detailEarliest)
@@ -441,7 +442,7 @@ struct SpendDashboardModel: Equatable, Sendable {
                     aggregateIDs: aggregateIDs,
                     detailBounds: detailBounds,
                     days: days,
-                    calendar: calculationCalendar,
+                    dates: dates,
                     bounds: bounds,
                     selectedDay: selectedDay.map { calculationCalendar.startOfDay(for: $0) })
             }
@@ -453,7 +454,7 @@ struct SpendDashboardModel: Equatable, Sendable {
             tokenActivity: Self.tokenActivity(
                 inputs: aggregateInputs,
                 now: now,
-                calendar: calculationCalendar),
+                dates: dates),
             selectedDay: selectedDay.map { calculationCalendar.startOfDay(for: $0) })
     }
 
@@ -558,16 +559,17 @@ struct SpendDashboardModel: Equatable, Sendable {
         aggregateIDs: Set<String>,
         detailBounds: ClosedRange<Date>,
         days: Int,
-        calendar: Calendar,
+        dates: DayLookup,
         bounds: ClosedRange<Date>,
         selectedDay: Date?) -> CurrencyGroup
     {
+        let calendar = dates.calendar
         let summaries = inputs.filter { aggregateIDs.contains($0.input.id) }.map { classified in
             Self.inputSummary(
                 input: classified.input,
                 costMultiplier: classified.costMultiplier,
                 bounds: bounds,
-                calendar: calendar)
+                dates: dates)
         }
         let providers = Self.providerRows(summaries)
         let scopedSummaries = Self.summaries(summaries, matching: selectedDay)
@@ -653,7 +655,7 @@ struct SpendDashboardModel: Equatable, Sendable {
                 input: input,
                 costMultiplier: classified.costMultiplier,
                 bounds: detailBounds,
-                calendar: calendar)
+                dates: dates)
         }
         var group = CurrencyGroup(
             currencyCode: currencyCode,
@@ -662,7 +664,7 @@ struct SpendDashboardModel: Equatable, Sendable {
             projects: Self.projectRows(
                 summaries: detailSummaries,
                 bounds: selectedDay.map { $0...$0 } ?? detailBounds,
-                calendar: calendar),
+                dates: dates),
             dailyPoints: dailyPoints,
             dailySummaries: Self.dailySummaries(summaries: summaries, calendar: calendar),
             totalTokens: Self.knownIntSum(providers.map(\.totalTokens)),
@@ -710,17 +712,17 @@ struct SpendDashboardModel: Equatable, Sendable {
         input: ProviderInput,
         costMultiplier: Double,
         bounds: ClosedRange<Date>,
-        calendar: Calendar) -> InputSummary
+        dates: DayLookup) -> InputSummary
     {
         let coveredInterval = Self.coverageInterval(
             input: input,
             bounds: bounds,
-            displayCalendar: calendar)
+            dates: dates)
         var entries: [WindowEntry] = []
         var hasInvalidCostHistory = false
         var hasInvalidTokenHistory = false
         for entry in input.snapshot.daily {
-            guard let day = Self.day(entry.date, provider: input.provider, displayCalendar: calendar) else {
+            guard let day = dates.day(entry.date, provider: input.provider) else {
                 hasInvalidCostHistory = hasInvalidCostHistory || !Self.hasProvenZeroCost(entry)
                 hasInvalidTokenHistory = hasInvalidTokenHistory || !Self.hasProvenZeroTokens(entry)
                 continue
@@ -733,8 +735,8 @@ struct SpendDashboardModel: Equatable, Sendable {
             }
             entries.append(WindowEntry(day: day, entry: entry))
         }
-        let coveredDayCount = Self.dayCount(in: coveredInterval, calendar: calendar)
-        let hasCompleteTokenHistory = Self.hasCompleteTokenHistory(input, displayCalendar: calendar)
+        let coveredDayCount = Self.dayCount(in: coveredInterval, calendar: dates.calendar)
+        let hasCompleteTokenHistory = Self.hasCompleteTokenHistory(input, dates: dates)
         let tokenAggregateIsConsistent = input.snapshot.last30DaysTokens == nil || hasCompleteTokenHistory
         let totalTokens = hasInvalidTokenHistory || !tokenAggregateIsConsistent
             ? nil
@@ -743,7 +745,7 @@ struct SpendDashboardModel: Equatable, Sendable {
             : Self.completeIntSum(entries.filter { !$0.entry.hasOnlyIncompleteRequests }.map {
                 Self.nonnegative($0.entry.totalTokens)
             })
-        let hasConsistentCostHistory = Self.hasConsistentCostHistory(input, displayCalendar: calendar)
+        let hasConsistentCostHistory = Self.hasConsistentCostHistory(input, dates: dates)
         let costAggregateIsConsistent = input.snapshot.last30DaysCostUSD == nil || hasConsistentCostHistory
         let invalidCostHistory = hasInvalidCostHistory || !costAggregateIsConsistent
         let totalCost = invalidCostHistory
@@ -766,7 +768,7 @@ struct SpendDashboardModel: Equatable, Sendable {
             coveredInterval: coveredInterval,
             coveredDayCount: coveredDayCount,
             hasCompleteTokenHistory: hasCompleteTokenHistory,
-            hasCompleteRequestHistory: Self.hasCompleteRequestHistory(input, displayCalendar: calendar),
+            hasCompleteRequestHistory: Self.hasCompleteRequestHistory(input, dates: dates),
             hasInvalidCostHistory: invalidCostHistory)
     }
 
@@ -804,7 +806,7 @@ struct SpendDashboardModel: Equatable, Sendable {
     private static func projectRows(
         summaries: [InputSummary],
         bounds: ClosedRange<Date>,
-        calendar: Calendar) -> [ProjectRow]
+        dates: DayLookup) -> [ProjectRow]
     {
         struct Key: Hashable {
             let sourceID: String
@@ -848,7 +850,7 @@ struct SpendDashboardModel: Equatable, Sendable {
                 }
                 aggregate.isProjectless = aggregate.isProjectless && project.isProjectless
                 for entry in project.daily {
-                    guard let day = Self.day(entry.date, provider: input.provider, displayCalendar: calendar),
+                    guard let day = dates.day(entry.date, provider: input.provider),
                           bounds.contains(day),
                           summary.coveredInterval?.contains(day) == true
                     else { continue }
@@ -968,13 +970,13 @@ struct SpendDashboardModel: Equatable, Sendable {
     /// evidence leaves some model/day rows unpriceable. Those explicit gaps do not contradict the subtotal.
     private static func hasConsistentCostHistory(
         _ input: ProviderInput,
-        displayCalendar: Calendar) -> Bool
+        dates: DayLookup) -> Bool
     {
         guard let aggregate = validCost(input.snapshot.last30DaysCostUSD) else { return false }
-        let coverage = Self.sourceCoverageInterval(input: input, displayCalendar: displayCalendar)
+        let coverage = Self.sourceCoverageInterval(input: input, displayCalendar: dates.calendar)
         var dailyTotal = 0.0
         for entry in input.snapshot.daily {
-            guard let day = Self.day(entry.date, provider: input.provider, displayCalendar: displayCalendar) else {
+            guard let day = dates.day(entry.date, provider: input.provider) else {
                 guard Self.hasProvenZeroCost(entry) else { return false }
                 continue
             }
@@ -998,13 +1000,13 @@ struct SpendDashboardModel: Equatable, Sendable {
 
     private static func hasCompleteTokenHistory(
         _ input: ProviderInput,
-        displayCalendar: Calendar) -> Bool
+        dates: DayLookup) -> Bool
     {
         guard let aggregate = nonnegative(input.snapshot.last30DaysTokens) else { return false }
-        let coverage = Self.sourceCoverageInterval(input: input, displayCalendar: displayCalendar)
+        let coverage = Self.sourceCoverageInterval(input: input, displayCalendar: dates.calendar)
         var dailyTotal = 0
         for entry in input.snapshot.daily {
-            guard let day = Self.day(entry.date, provider: input.provider, displayCalendar: displayCalendar) else {
+            guard let day = dates.day(entry.date, provider: input.provider) else {
                 guard Self.hasProvenZeroTokens(entry) else { return false }
                 continue
             }
@@ -1022,13 +1024,13 @@ struct SpendDashboardModel: Equatable, Sendable {
 
     private static func hasCompleteRequestHistory(
         _ input: ProviderInput,
-        displayCalendar: Calendar) -> Bool
+        dates: DayLookup) -> Bool
     {
         guard input.snapshot.historyCoverageIsEstablished else { return false }
-        let coverage = Self.sourceCoverageInterval(input: input, displayCalendar: displayCalendar)
+        let coverage = Self.sourceCoverageInterval(input: input, displayCalendar: dates.calendar)
         var dailyTotal = 0
         for entry in input.snapshot.daily {
-            guard let day = Self.day(entry.date, provider: input.provider, displayCalendar: displayCalendar) else {
+            guard let day = dates.day(entry.date, provider: input.provider) else {
                 guard Self.nonnegative(entry.requestCount) == 0 else { return false }
                 continue
             }
@@ -1173,12 +1175,13 @@ struct SpendDashboardModel: Equatable, Sendable {
     private static func tokenActivity(
         inputs: [ProviderInput],
         now: Date,
-        calendar: Calendar) -> [TokenActivityPoint]
+        dates: DayLookup) -> [TokenActivityPoint]
     {
+        let calendar = dates.calendar
         guard !inputs.isEmpty else { return [] }
         let bounds = Self.bounds(days: Self.tokenActivityDayCount, now: now, calendar: calendar)
         let summaries = inputs.map {
-            Self.tokenActivityInputSummary(input: $0, bounds: bounds, calendar: calendar)
+            Self.tokenActivityInputSummary(input: $0, bounds: bounds, dates: dates)
         }
         return (0..<Self.tokenActivityDayCount).compactMap { offset in
             guard let date = calendar.date(byAdding: .day, value: offset, to: bounds.lowerBound) else {
@@ -1211,17 +1214,17 @@ struct SpendDashboardModel: Equatable, Sendable {
     private static func tokenActivityInputSummary(
         input: ProviderInput,
         bounds: ClosedRange<Date>,
-        calendar: Calendar) -> TokenActivityInputSummary
+        dates: DayLookup) -> TokenActivityInputSummary
     {
         let coveredInterval = Self.tokenActivityCoverageInterval(
             input: input,
             bounds: bounds,
-            displayCalendar: calendar)
+            dates: dates)
         var totalsByDay: [Date: Int] = [:]
         var invalidDays: Set<Date> = []
         var hasUnplacedTokens = false
         for entry in input.tokenActivityCache?.daily ?? input.snapshot.daily {
-            guard let day = Self.day(entry.date, provider: input.provider, displayCalendar: calendar) else {
+            guard let day = dates.day(entry.date, provider: input.provider) else {
                 hasUnplacedTokens = hasUnplacedTokens || !Self.hasProvenZeroTokens(entry)
                 continue
             }
@@ -1242,7 +1245,7 @@ struct SpendDashboardModel: Equatable, Sendable {
         }
 
         let hasCompleteHistory = input.tokenActivityCache != nil
-            || Self.hasCompleteTokenHistory(input, displayCalendar: calendar)
+            || Self.hasCompleteTokenHistory(input, dates: dates)
         let aggregateIsInconsistent = input.tokenActivityCache == nil
             && input.snapshot.last30DaysTokens != nil
             && !hasCompleteHistory
@@ -1257,22 +1260,16 @@ struct SpendDashboardModel: Equatable, Sendable {
     private static func tokenActivityCoverageInterval(
         input: ProviderInput,
         bounds: ClosedRange<Date>,
-        displayCalendar: Calendar) -> ClosedRange<Date>?
+        dates: DayLookup) -> ClosedRange<Date>?
     {
         guard let cache = input.tokenActivityCache else {
             // The heatmap renders absence as inactivity, so unlike the spend totals it cannot fall
             // back to the span a truncated scan happened to read.
             guard input.snapshot.historyCoverageIsEstablished else { return nil }
-            return self.coverageInterval(input: input, bounds: bounds, displayCalendar: displayCalendar)
+            return self.coverageInterval(input: input, bounds: bounds, dates: dates)
         }
-        guard let start = Self.day(
-            cache.coverageSinceKey,
-            provider: input.provider,
-            displayCalendar: displayCalendar),
-            let end = Self.day(
-                cache.coverageUntilKey,
-                provider: input.provider,
-                displayCalendar: displayCalendar)
+        guard let start = dates.day(cache.coverageSinceKey, provider: input.provider),
+              let end = dates.day(cache.coverageUntilKey, provider: input.provider)
         else { return nil }
         let overlapStart = max(bounds.lowerBound, start)
         let overlapEnd = min(bounds.upperBound, end)
@@ -1303,16 +1300,16 @@ struct SpendDashboardModel: Equatable, Sendable {
     private static func coverageInterval(
         input: ProviderInput,
         bounds: ClosedRange<Date>,
-        displayCalendar: Calendar) -> ClosedRange<Date>?
+        dates: DayLookup) -> ClosedRange<Date>?
     {
         let sourceCoverage: ClosedRange<Date>
         if input.snapshot.historyCoverageIsEstablished {
-            sourceCoverage = Self.sourceCoverageInterval(input: input, displayCalendar: displayCalendar)
+            sourceCoverage = Self.sourceCoverageInterval(input: input, displayCalendar: dates.calendar)
         } else {
             // A truncated scan proves nothing about days it never reached, so it covers only the
             // span it actually read. Every total over that span is marked as a lower bound.
             guard input.snapshot.historyScanIsPartial,
-                  let observed = Self.observedCoverageInterval(input: input, displayCalendar: displayCalendar)
+                  let observed = Self.observedCoverageInterval(input: input, dates: dates)
             else { return nil }
             sourceCoverage = observed
         }
@@ -1325,11 +1322,11 @@ struct SpendDashboardModel: Equatable, Sendable {
     /// The span of days a partial scan actually produced rows for, clamped to the scan window.
     private static func observedCoverageInterval(
         input: ProviderInput,
-        displayCalendar: Calendar) -> ClosedRange<Date>?
+        dates: DayLookup) -> ClosedRange<Date>?
     {
-        let scanned = Self.sourceCoverageInterval(input: input, displayCalendar: displayCalendar)
+        let scanned = Self.sourceCoverageInterval(input: input, displayCalendar: dates.calendar)
         let days = input.snapshot.daily
-            .compactMap { Self.day($0.date, provider: input.provider, displayCalendar: displayCalendar) }
+            .compactMap { dates.day($0.date, provider: input.provider) }
             .filter { scanned.contains($0) }
         guard let first = days.min(), let last = days.max() else { return nil }
         return first...last
@@ -1372,6 +1369,29 @@ struct SpendDashboardModel: Equatable, Sendable {
               let last = calendar.ordinality(of: .day, in: .era, for: interval.upperBound)
         else { return 0 }
         return last - first + 1
+    }
+
+    /// One build uses one display calendar. The same label can denote different days for UTC and local sources.
+    private final class DayLookup {
+        private struct Key: Hashable {
+            let provider: ProviderInstanceID
+            let label: String
+        }
+
+        let calendar: Calendar
+        private var resolved: [Key: Date] = [:]
+
+        init(calendar: Calendar) {
+            self.calendar = calendar
+        }
+
+        func day(_ label: String, provider: ProviderInstanceID) -> Date? {
+            let key = Key(provider: provider, label: label)
+            if let date = self.resolved[key] { return date }
+            let date = SpendDashboardModel.day(label, provider: provider, displayCalendar: self.calendar)
+            self.resolved[key] = date
+            return date
+        }
     }
 
     private static func day(
