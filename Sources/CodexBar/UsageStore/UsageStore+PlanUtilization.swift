@@ -354,19 +354,20 @@ extension UsageStore {
         for history in existingHistories {
             let canonicalWindowMinutes = history.name.canonicalWindowMinutes(history.windowMinutes)
             let key = PlanUtilizationSeriesKey(name: history.name, windowMinutes: canonicalWindowMinutes)
-            let canonicalHistory = PlanUtilizationSeriesHistory(
-                name: history.name,
-                windowMinutes: canonicalWindowMinutes,
-                entries: history.entries)
             if let existingHistory = historiesByKey[key] {
                 historiesByKey[key] = PlanUtilizationSeriesHistory(
                     name: history.name,
                     windowMinutes: canonicalWindowMinutes,
-                    entries: self.mergedPlanUtilizationEntries(existingHistory.entries + canonicalHistory.entries))
+                    entries: self.mergedPlanUtilizationEntries(existingHistory.entries + history.entries))
+                didChange = true
+            } else if canonicalWindowMinutes != history.windowMinutes {
+                historiesByKey[key] = PlanUtilizationSeriesHistory(
+                    name: history.name,
+                    windowMinutes: canonicalWindowMinutes,
+                    entries: history.entries)
                 didChange = true
             } else {
-                historiesByKey[key] = canonicalHistory
-                didChange = didChange || canonicalWindowMinutes != history.windowMinutes
+                historiesByKey[key] = history
             }
         }
 
@@ -403,10 +404,8 @@ extension UsageStore {
     private nonisolated static func mergedPlanUtilizationEntries(
         _ entries: [PlanUtilizationHistoryEntry]) -> [PlanUtilizationHistoryEntry]
     {
-        entries.reduce(into: []) { result, entry in
-            guard !result.contains(entry) else { return }
-            result.append(entry)
-        }
+        var seen = Set<PlanUtilizationHistoryEntry>(minimumCapacity: entries.count)
+        return entries.filter { seen.insert($0).inserted }
     }
 
     nonisolated static func updatedPlanUtilizationEntries(
@@ -1535,7 +1534,7 @@ extension UsageStore {
                 let key = PlanUtilizationSeriesKey(name: history.name, windowMinutes: history.windowMinutes)
                 var mergedEntries = mergedEntriesByKey[key] ?? []
                 self.assertPlanUtilizationEntriesSorted(mergedEntries)
-                for entry in history.entries.sorted(by: { $0.capturedAt < $1.capturedAt }) {
+                for entry in history.entries {
                     _ = self.updatedPlanUtilizationEntries(
                         existingEntries: &mergedEntries,
                         entry: entry,

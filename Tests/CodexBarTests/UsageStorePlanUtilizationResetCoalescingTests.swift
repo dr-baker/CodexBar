@@ -35,6 +35,57 @@ struct UsageStorePlanUtilizationResetCoalescingTests {
     }
 
     @Test
+    func `colliding windows remove exact duplicates and preserve the order of tied entries`() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = planEntry(at: start, usedPercent: 20)
+        // Missing reset dates and distantPast compare alike but represent different observations.
+        let tied = planEntry(at: start, usedPercent: 20, resetsAt: .distantPast)
+        let last = planEntry(at: start.addingTimeInterval(7200), usedPercent: 50)
+        let middle = planEntry(at: start.addingTimeInterval(3600), usedPercent: 30)
+        let existing = [
+            planSeries(name: .session, windowMinutes: 299, entries: [last, first, first]),
+            planSeries(name: .session, windowMinutes: 300, entries: [tied, first, last]),
+        ]
+
+        let updated = try #require(UsageStore._updatedPlanUtilizationHistoriesForTesting(
+            existingHistories: existing,
+            samples: [planSeries(name: .session, windowMinutes: 301, entries: [middle])]))
+
+        #expect(updated.count == 1)
+        #expect(updated.first?.windowMinutes == 300)
+        #expect(updated.first?.entries == [first, tied, middle, last])
+    }
+
+    @Test(arguments: [0, UsageStore._planUtilizationMaxSamplesForTesting - 1])
+    func `drifting reset peaks are sorted after pruning`(laterCount: Int) throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset = start.addingTimeInterval(18000)
+        let first = planEntry(at: start, usedPercent: 50, resetsAt: reset)
+        let second = planEntry(at: start, usedPercent: 50, resetsAt: reset.addingTimeInterval(120))
+        let drift = planEntry(at: start.addingTimeInterval(1), usedPercent: 10, resetsAt: reset.addingTimeInterval(10))
+        let earlier = reset.addingTimeInterval(-10)
+        let sample = planEntry(at: start.addingTimeInterval(2), usedPercent: 10, resetsAt: earlier)
+
+        let later = (0..<laterCount).map {
+            planEntry(at: start.addingTimeInterval(Double($0 + 1) * 3600), usedPercent: 40)
+        }
+        let legacy = planSeries(name: .session, windowMinutes: 300, entries: [first, second, drift] + later)
+
+        let updated = try #require(UsageStore._updatedPlanUtilizationHistoriesForTesting(
+            existingHistories: [legacy],
+            samples: [planSeries(name: .session, windowMinutes: 300, entries: [sample])]))
+
+        // An oversized legacy history drops the pre-reset peak before breaking timestamp ties.
+        let peak = planEntry(at: start, usedPercent: 50, resetsAt: earlier)
+        let retained = try #require(updated.first?.entries)
+        #expect(retained.count == min(laterCount + 2, UsageStore._planUtilizationMaxSamplesForTesting))
+        #expect(retained.first == peak)
+        if laterCount == 0 {
+            #expect(retained.last == first)
+        }
+    }
+
+    @Test
     func `same hour entry backfills missing reset metadata`() throws {
         let calendar = Calendar(identifier: .gregorian)
         let hourStart = try #require(calendar.date(from: DateComponents(
