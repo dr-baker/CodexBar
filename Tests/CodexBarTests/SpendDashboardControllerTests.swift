@@ -1030,6 +1030,9 @@ struct SpendDashboardControllerRevisionTests {
         let baselineRevision = Self.sourceRevision(
             snapshot: baseline,
             suiteName: "SpendDashboardControllerTests-completeness-revision-baseline")
+        #expect(baselineRevision == Self.sourceRevision(
+            snapshot: baseline,
+            suiteName: "SpendDashboardControllerTests-completeness-revision-identical"))
         let mutations: [(String, CostUsageTokenSnapshot)] = [
             ("history coverage", Self.completenessSnapshot(historyCoverageIsEstablished: false)),
             ("last 30 day tokens", Self.completenessSnapshot(last30DaysTokens: 1)),
@@ -1211,16 +1214,17 @@ struct SpendDashboardControllerRevisionTests {
         return controller
     }
 
-    private static func revisionStore(suiteName: String) -> (SettingsStore, UsageStore) {
-        let settings = testSettingsStore(suiteName: suiteName)
+    private static func revisionStore(
+        suiteName: String,
+        enabledProvider: UsageProvider = .claude) -> (SettingsStore, UsageStore)
+    {
+        let settings = testSettingsStore(
+            suiteName: suiteName,
+            userDefaults: InMemoryUserDefaults(),
+            config: CodexBarConfig(providers: UsageProvider.allCases.map {
+                ProviderConfig(id: $0.instanceID, enabled: $0 == enabledProvider)
+            }))
         settings.costUsageEnabled = true
-        for provider in UsageProvider.allCases {
-            guard let metadata = ProviderRegistry.shared.metadata[provider] else { continue }
-            settings.setProviderEnabled(
-                provider: provider,
-                metadata: metadata,
-                enabled: provider == .claude)
-        }
         let store = UsageStore(
             fetcher: UsageFetcher(environment: [:]),
             browserDetection: BrowserDetection(cacheTTL: 0),
@@ -1243,8 +1247,13 @@ struct SpendDashboardControllerRevisionTests {
         snapshot: CostUsageTokenSnapshot,
         suiteName: String) -> [String]
     {
-        let (settings, store) = Self.revisionStore(suiteName: suiteName)
-        return Self.configuration(snapshot: snapshot, settings: settings, store: store).sourceRevisions
+        // Compare content at a fixed revision. Independent publication counters are local to each store.
+        let (settings, store) = Self.revisionStore(suiteName: suiteName, enabledProvider: .openrouter)
+        store.installCachedTokenSnapshot(snapshot, for: .openrouter)
+        #expect(store.tokenSnapshotPublicationRevision(for: .openrouter) == 0)
+        let revisions = SpendDashboardSource.configuration(settings: settings, store: store).sourceRevisions
+        #expect(revisions.contains { $0.hasPrefix("openrouter:snapshot:") })
+        return revisions
     }
 
     private static func completenessSnapshot(

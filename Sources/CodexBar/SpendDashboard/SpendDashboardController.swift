@@ -808,10 +808,12 @@ enum SpendDashboardSource {
                     for: provider.instanceID, displayCalendar: settings.costUsageBucketCalendar)
                 return "\(provider.rawValue):snapshot:\(self.snapshotRevision(snapshot, coverageCalendar: calendar))"
             }
-            guard let snapshot = current.snapshot else {
+            guard current.snapshot != nil else {
                 return "\(provider.rawValue):empty:\(current.publicationRevision)"
             }
-            return "\(provider.rawValue):snapshot:\(current.publicationRevision):\(self.snapshotRevision(snapshot))"
+            // Every independent publication advances its revision, even across clears.
+            // Only snapshot-backed providers above can change content at the same revision.
+            return "\(provider.rawValue):snapshot:\(current.publicationRevision)"
         }
         for provider in providers where UsageStore.usesSpendDashboardIndependentTokenSnapshot(provider) {
             let trigger = store.spendDashboardTokenRefreshTrigger(for: provider)

@@ -15,7 +15,7 @@ extension UsageStore {
             self.planUtilizationHistoryLoaded = true
             return
         }
-        let historyStore = self.planUtilizationHistoryStore
+        let coordinator = self.planUtilizationPersistenceCoordinator
         self.planUtilizationHistoryLoadTask = Task { @MainActor [weak self] in
             // In-memory starts empty; mutation paths and sync menu accessors gate on
             // `planUtilizationHistoryLoaded` until the background decode publishes once.
@@ -27,7 +27,7 @@ extension UsageStore {
                 }
                 guard shouldLoad, !Task.isCancelled else { return }
             }
-            let loaded = await historyStore.loadAsync()
+            let loaded = await coordinator.load()
             guard !Task.isCancelled, let self, !self.planUtilizationHistoryLoaded else { return }
             self.planUtilizationHistory = loaded
             self.planUtilizationHistoryLoaded = true

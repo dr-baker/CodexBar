@@ -157,7 +157,7 @@ extension UsageStore {
         guard buckets != originalBuckets else { return }
         self.planUtilizationHistory[instanceID] = buckets
         self.planUtilizationHistoryRevision &+= 1
-        await self.planUtilizationPersistenceCoordinator.enqueue(self.planUtilizationHistory)
+        self.planUtilizationPersistenceCoordinator.enqueue(buckets, for: instanceID)
     }
 
     /// The claude-swap presentation that owns the Claude menu, or nil when ambient Claude usage is shown.

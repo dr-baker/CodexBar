@@ -63,7 +63,6 @@ extension UsageStore {
     func discardSpendDashboardTokenPublicationsIfCostUsageDisabled() {
         guard !self.settings.costUsageEnabled else { return }
         self.spendDashboardTokenPublications.removeAll()
-        self.spendDashboardTokenPublicationRevisions.removeAll()
         self.spendDashboardTokenIncorporatedTriggers.removeAll()
         self.spendDashboardTokenFailedTriggers.removeAll()
     }

@@ -332,7 +332,6 @@ extension UsageStore {
     func clearTokenSnapshots() {
         self.tokenSnapshotPublications.removeAll()
         self.spendDashboardTokenPublications.removeAll()
-        self.spendDashboardTokenPublicationRevisions.removeAll()
         self.spendDashboardTokenIncorporatedTriggers.removeAll()
         self.spendDashboardTokenFailedTriggers.removeAll()
     }

@@ -1,4 +1,5 @@
 import CodexBarCore
+import CryptoKit
 import Foundation
 
 struct PlanUtilizationSeriesName: RawRepresentable, Hashable, Codable, ExpressibleByStringLiteral, Sendable {
@@ -216,81 +217,108 @@ struct PlanUtilizationHistoryStore: Sendable {
         Self()
     }
 
-    /// Loads the persisted histories on a utility-priority detached task.
-    ///
-    /// The on-disk decode is synchronous I/O + JSON parsing that can take
-    /// ~150 ms for mature two-year histories and must not run on the app
-    /// startup main thread. The returned dictionary is safe to apply on the
-    /// main actor once decoding completes.
-    func loadAsync() async -> [ProviderInstanceID: PlanUtilizationHistoryBuckets] {
-        await Task.detached(priority: .utility) { self.load() }.value
+    typealias FileRevision = SHA256.Digest
+
+    struct LoadedHistory: Sendable {
+        var providers: [ProviderInstanceID: PlanUtilizationHistoryBuckets] = [:]
+        var revisions: [ProviderInstanceID: FileRevision] = [:]
     }
 
+    /// Explicit full replacement also clears omitted built-ins. Runtime updates use saveProvider.
     func save(_ providers: [ProviderInstanceID: PlanUtilizationHistoryBuckets]) {
-        guard let directoryURL = self.directoryURL else { return }
-        do {
-            try FileManager.default.createDirectory(
-                at: directoryURL,
-                withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys]
-
-            let knownInstanceIDs = Set(UsageProvider.allCases.map(\.instanceID)).union(providers.keys)
-            for instanceID in knownInstanceIDs.sorted(by: { $0.rawValue < $1.rawValue }) {
-                let fileURL = self.providerFileURL(for: instanceID)
-                let buckets = providers[instanceID] ?? PlanUtilizationHistoryBuckets()
-                let unscoped = Self.sortedHistories(buckets.unscoped)
-                let accounts = Self.sortedAccounts(buckets.accounts)
-                guard !unscoped.isEmpty || !accounts.isEmpty || !buckets.sessionEquivalentWindowPairIdentities.isEmpty
-                else {
-                    try? FileManager.default.removeItem(at: fileURL)
-                    continue
-                }
-
-                let payload = ProviderHistoryDocument(
-                    version: Self.providerSchemaVersion,
-                    preferredAccountKey: buckets.preferredAccountKey,
-                    unscoped: unscoped,
-                    accounts: accounts,
-                    sessionEquivalentWindowPairIdentities: buckets.sessionEquivalentWindowPairIdentities)
-                let data = try encoder.encode(payload)
-                if let existingData = try? Data(contentsOf: fileURL),
-                   existingData == data
-                {
-                    continue
-                }
-                try data.write(to: fileURL, options: Data.WritingOptions.atomic)
-            }
-        } catch {
-            // Best-effort persistence only.
+        let instanceIDs = Set(UsageProvider.allCases.map(\.instanceID)).union(providers.keys)
+        for instanceID in instanceIDs.sorted(by: { $0.rawValue < $1.rawValue }) {
+            _ = try? self.write(
+                providers[instanceID] ?? PlanUtilizationHistoryBuckets(),
+                for: instanceID,
+                mode: .replace)
         }
     }
 
+    /// A missing revision only permits creating a new file. Never replace a document we couldn't
+    /// decode at startup, or one restored since the last successful load or save.
+    func saveProvider(
+        _ buckets: PlanUtilizationHistoryBuckets,
+        for instanceID: ProviderInstanceID,
+        replacing revision: FileRevision?) throws -> FileRevision?
+    {
+        try self.write(buckets, for: instanceID, mode: .ifUnchanged(revision))
+    }
+
+    private enum WriteMode {
+        case replace
+        case ifUnchanged(FileRevision?)
+    }
+
+    private func write(
+        _ buckets: PlanUtilizationHistoryBuckets,
+        for instanceID: ProviderInstanceID,
+        mode: WriteMode) throws -> FileRevision?
+    {
+        guard let directoryURL = self.directoryURL else { return nil }
+        let url = directoryURL.appendingPathComponent("\(instanceID.rawValue).json")
+        let data = try Self.encodeProvider(buckets)
+        let existing: Data?
+        do {
+            existing = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            existing = nil
+        }
+        if case let .ifUnchanged(expected) = mode, existing.map({ SHA256.hash(data: $0) }) != expected {
+            throw CocoaError(.fileWriteFileExists)
+        }
+
+        if data != existing {
+            if let data {
+                try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+        return data.map { SHA256.hash(data: $0) }
+    }
+
+    private static func encodeProvider(_ buckets: PlanUtilizationHistoryBuckets) throws -> Data? {
+        let unscoped = self.sortedHistories(buckets.unscoped)
+        let accounts = self.sortedAccounts(buckets.accounts)
+        guard !unscoped.isEmpty || !accounts.isEmpty || !buckets.sessionEquivalentWindowPairIdentities.isEmpty
+        else { return nil }
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(ProviderHistoryDocument(
+            version: self.providerSchemaVersion,
+            preferredAccountKey: buckets.preferredAccountKey,
+            unscoped: unscoped,
+            accounts: accounts,
+            sessionEquivalentWindowPairIdentities: buckets.sessionEquivalentWindowPairIdentities))
+    }
+
     func load() -> [ProviderInstanceID: PlanUtilizationHistoryBuckets] {
+        self.loadHistory().providers
+    }
+
+    func loadHistory() -> LoadedHistory {
+        var output = LoadedHistory()
         guard let directoryURL = self.directoryURL,
               let fileURLs = try? FileManager.default.contentsOfDirectory(
                   at: directoryURL,
                   includingPropertiesForKeys: nil)
-        else { return [:] }
+        else { return output }
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-
-        var output: [ProviderInstanceID: PlanUtilizationHistoryBuckets] = [:]
-
         for fileURL in fileURLs where fileURL.pathExtension == "json" {
-            guard let instanceID = ProviderInstanceID(rawValue: fileURL.deletingPathExtension().lastPathComponent)
-            else { continue }
-            guard let data = try? Data(contentsOf: fileURL),
+            guard let instanceID = ProviderInstanceID(rawValue: fileURL.deletingPathExtension().lastPathComponent),
+                  let data = try? Data(contentsOf: fileURL),
                   let decoded = try? decoder.decode(ProviderHistoryDocument.self, from: data)
-            else {
-                continue
-            }
+            else { continue }
 
-            output[instanceID] = Self.decodeProvider(decoded)
+            output.providers[instanceID] = Self.decodeProvider(decoded)
+            output.revisions[instanceID] = SHA256.hash(data: data)
         }
-
         return output
     }
 
@@ -324,11 +352,6 @@ struct PlanUtilizationHistoryStore: Sendable {
         }
         let dir = root.appendingPathComponent("com.steipete.codexbar", isDirectory: true)
         return dir.appendingPathComponent("history", isDirectory: true)
-    }
-
-    private func providerFileURL(for instanceID: ProviderInstanceID) -> URL {
-        let directoryURL = self.directoryURL ?? URL(fileURLWithPath: "/dev/null", isDirectory: true)
-        return directoryURL.appendingPathComponent("\(instanceID.rawValue).json", isDirectory: false)
     }
 }
 
