@@ -7,6 +7,39 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct SpendDashboardFreshnessTests {
+    @Test(arguments: UsageProvider.allCases.filter(UsageStore.usesSpendDashboardIndependentTokenSnapshot))
+    func `independent revisions survive clears between configuration reads`(_ provider: UsageProvider) throws {
+        let fixture = try SpendDashboardFreshnessFixture(providers: [provider])
+        defer { fixture.cleanup() }
+        let store = fixture.store
+        let snapshot = fixture.snapshot(days: SpendDashboardSource.scanDays, recentCost: 2)
+        let missing = fixture.configuration
+        store._setSpendDashboardTokenSnapshotForTesting(snapshot, for: provider)
+        let initial = fixture.configuration
+        #expect(initial != missing)
+        #expect(fixture.configuration == initial)
+
+        store.clearTokenSnapshots()
+        store._setSpendDashboardTokenSnapshotForTesting(snapshot, for: provider)
+        let republished = fixture.configuration
+        #expect(republished != initial)
+
+        fixture.settings.costUsageEnabled = false
+        store.discardSpendDashboardTokenPublicationsIfCostUsageDisabled()
+        fixture.settings.costUsageEnabled = true
+        store._setSpendDashboardTokenSnapshotForTesting(snapshot, for: provider)
+        let restored = fixture.configuration
+        #expect(restored != republished)
+        #expect(restored != initial)
+
+        store.clearSpendDashboardTokenSnapshot(for: provider)
+        #expect(fixture.configuration == missing)
+        store._setSpendDashboardTokenSnapshotForTesting(nil, for: provider)
+        let empty = fixture.configuration
+        #expect(empty != missing)
+        #expect(empty != restored)
+    }
+
     @Test
     func `regular publication refreshes populated independent history exactly once`() async throws {
         let fixture = try SpendDashboardFreshnessFixture()
