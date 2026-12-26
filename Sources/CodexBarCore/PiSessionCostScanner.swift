@@ -766,14 +766,11 @@ enum PiSessionCostScanner {
             }
             guard values.isRegularFile == true else { continue }
 
-            let startedAt = self.parseSessionStartFromFilename(item.lastPathComponent)
-            let modifiedAt = values.contentModificationDate
-            if self
-                .shouldIncludeFile(
-                    startedAt: startedAt,
-                    modifiedAt: modifiedAt,
-                    startCutoffLocal: startCutoffLocal,
-                    calendar: calendar)
+            if self.shouldIncludeFile(
+                item,
+                modifiedAt: values.contentModificationDate,
+                startCutoffLocal: startCutoffLocal,
+                calendar: calendar)
             {
                 output.append(item)
             }
@@ -785,7 +782,7 @@ enum PiSessionCostScanner {
     }
 
     private static func shouldIncludeFile(
-        startedAt: Date?,
+        _ file: URL,
         modifiedAt: Date?,
         startCutoffLocal: Date,
         calendar: Calendar) -> Bool
@@ -793,7 +790,9 @@ enum PiSessionCostScanner {
         if let modifiedAt, self.localMidnight(modifiedAt, calendar: calendar) >= startCutoffLocal {
             return true
         }
-        if let startedAt, self.localMidnight(startedAt, calendar: calendar) >= startCutoffLocal {
+        if let startedAt = self.parseSessionStartFromFilename(file.lastPathComponent),
+           self.localMidnight(startedAt, calendar: calendar) >= startCutoffLocal
+        {
             return true
         }
         return false
