@@ -15,14 +15,14 @@ enum PiSessionCostCacheIO {
         let digest: SHA256.Digest
         let fingerprint: String
 
-        init?(cache: PiSessionCostCache, data: Data) {
+        init?(cache: PiSessionCostCache, digest: @autoclosure () -> SHA256.Digest) {
             // The fingerprint contains actual paths. Oversized scopes use the normal decoder.
             guard cache.version == PiSessionCostCacheIO.artifactVersion,
                   let fingerprint = cache.sessionRootsFingerprint,
                   fingerprint.utf8.count <= 64 * 1024
             else { return nil }
             self.fingerprint = fingerprint
-            self.digest = SHA256.hash(data: data)
+            self.digest = digest()
         }
     }
 
@@ -48,10 +48,17 @@ enum PiSessionCostCacheIO {
     static func loadSessionRootsFingerprint(cacheRoot: URL?) -> String? {
         let url = self.cacheFileURL(cacheRoot: cacheRoot)
         let data = try? Data(contentsOf: url)
-        if let data, let saved = self.savedScope.withLock({ $0 }), saved.digest == SHA256.hash(data: data) {
+        let digest = data.map { SHA256.hash(data: $0) }
+        if let digest, let saved = self.savedScope.withLock({ $0 }), saved.digest == digest {
             return saved.fingerprint
         }
-        return self.decode(data).sessionRootsFingerprint
+        // After a restart or an external write, validate the entire ledger once before reuse.
+        let cache = self.decode(data)
+        if let digest {
+            let scope = SavedScope(cache: cache, digest: digest)
+            self.savedScope.withLock { $0 = scope }
+        }
+        return cache.sessionRootsFingerprint
     }
 
     private static func decode(_ data: Data?) -> PiSessionCostCache {
@@ -90,7 +97,7 @@ enum PiSessionCostCacheIO {
             self.savedScope.withLock { $0 = nil }
             return
         }
-        let scope = SavedScope(cache: cache, data: data)
+        let scope = SavedScope(cache: cache, digest: SHA256.hash(data: data))
         self.savedScope.withLock { $0 = scope }
     }
 }
