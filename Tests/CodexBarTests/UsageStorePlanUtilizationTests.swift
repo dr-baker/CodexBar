@@ -1116,18 +1116,9 @@ struct UsageStorePlanUtilizationTests {
 
         let providerURL = try #require(store.planUtilizationHistoryStore.directoryURL?
             .appendingPathComponent("zai.json", isDirectory: false))
-        var persistedBuckets: PlanUtilizationHistoryBuckets?
-        for _ in 0..<20 {
-            persistedBuckets = store.planUtilizationHistoryStore.load()[.zai]
-            let weeklyEntries = persistedBuckets?.histories(for: persistedBuckets?.preferredAccountKey)
-                .first { $0.name == .weekly }?.entries.count
-            if weeklyEntries == 2 {
-                break
-            }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
+        await store.planUtilizationPersistenceCoordinator.waitForPendingWrites()
         #expect(FileManager.default.fileExists(atPath: providerURL.path))
-        let persisted = try #require(persistedBuckets)
+        let persisted = try #require(store.planUtilizationHistoryStore.load()[.zai])
         #expect(persisted.histories(for: persisted.preferredAccountKey)
             .first { $0.name == .weekly }?.entries.map(\.usedPercent) == [42, 58])
     }
@@ -1149,6 +1140,7 @@ struct UsageStorePlanUtilizationTests {
         #expect(store.supportsPlanUtilizationHistory(for: .zai) == false)
         await store.recordPlanUtilizationHistorySample(provider: .zai, snapshot: before, now: before.updatedAt)
         #expect(store.planUtilizationHistory(for: .zai).isEmpty)
+        await store.planUtilizationPersistenceCoordinator.waitForPendingWrites()
         #expect(FileManager.default.fileExists(atPath: providerURL.path) == false)
 
         store.settings.historicalTrackingEnabled = true
@@ -1167,9 +1159,7 @@ struct UsageStorePlanUtilizationTests {
         #expect(findSeries(store.planUtilizationHistory(for: .zai), name: .weekly, windowMinutes: 10080)?
             .entries.map(\.usedPercent) == [42])
 
-        for _ in 0..<20 where !FileManager.default.fileExists(atPath: providerURL.path) {
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
+        await store.planUtilizationPersistenceCoordinator.waitForPendingWrites()
         #expect(FileManager.default.fileExists(atPath: providerURL.path))
     }
 
