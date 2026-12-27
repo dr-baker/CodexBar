@@ -43,18 +43,18 @@ final class MemoryPressureMonitor {
     typealias CacheTrimHandler = @MainActor () -> MemoryPressureCacheTrimSummary
 
     private let logger = CodexBarLog.logger(LogCategories.memoryPressure)
-    private let releaseFreeMallocPages: @Sendable () -> Void
+    private let releaseMemory: @Sendable () async -> Void
     private let trimAppCaches: CacheTrimHandler
     private var source: DispatchSourceMemoryPressure?
 
     init(
         trimAppCaches: @escaping CacheTrimHandler = { MemoryPressureCacheTrimSummary() },
-        releaseFreeMallocPages: @escaping @Sendable () -> Void = {
-            MemoryPressureRelief.releaseFreeMallocPages()
+        releaseMemory: @escaping @Sendable () async -> Void = {
+            await CostUsageStoreAccess.releaseIdleScans()
         })
     {
         self.trimAppCaches = trimAppCaches
-        self.releaseFreeMallocPages = releaseFreeMallocPages
+        self.releaseMemory = releaseMemory
     }
 
     func start() {
@@ -126,6 +126,7 @@ final class MemoryPressureMonitor {
         #if DEBUG
         let cachedWebViewsBefore = OpenAIDashboardFetcher.cachedWebViewCountForTesting()
         #endif
+        CostUsageFetcher.discardPausedCodexArchive()
         OpenAIDashboardFetcher.evictIdleCachedWebViews()
         #if DEBUG
         let cachedWebViewsAfter = OpenAIDashboardFetcher.cachedWebViewCountForTesting()
@@ -141,9 +142,9 @@ final class MemoryPressureMonitor {
         if trimSummary.total > 0 {
             self.logger.info("Trimmed app caches for memory pressure", metadata: trimSummary.metadata)
         }
-        let releaseFreeMallocPages = self.releaseFreeMallocPages
+        let releaseMemory = self.releaseMemory
         Task.detached(priority: .utility) {
-            releaseFreeMallocPages()
+            await releaseMemory()
         }
     }
 }

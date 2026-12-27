@@ -1,16 +1,9 @@
 import AppKit
+import Carbon.HIToolbox
 import CodexBarCore
 
-struct PendingProviderSwitcherRebuild {
-    let menu: NSMenu
-    let provider: UsageProvider?
-}
-
-/// Skips the event-queue peek on run-loop passes where no event of the monitored kinds
-/// can possibly be pending. The menu-tracking run loop spins on every mouse move, and the
-/// session-wide event counters for keys and clicks are far cheaper to read than
-/// `NSApp.nextEvent` is to call, so gating on them removes the per-pass peek cost from
-/// hover-heavy menu interaction (mouse moves never advance these counters).
+/// Avoid AppKit peeks on hover. Session counters can lag behind queued keyboard events,
+/// so check for a waiting key before skipping a pass.
 @MainActor
 final class ProviderSwitcherEventPeekGate {
     private let eventTypes: [CGEventType]
@@ -30,7 +23,7 @@ final class ProviderSwitcherEventPeekGate {
     }
 
     /// True when an event of a monitored kind may have been posted since the last check.
-    func shouldPeek() -> Bool {
+    func shouldPeek(hasQueuedKey: () -> Bool = { false }) -> Bool {
         let counters = self.eventTypes.map(self.counterProvider)
         let countersChanged = self.lastCounters.map { counters != $0 } ?? true
         self.lastCounters = counters
@@ -42,10 +35,7 @@ final class ProviderSwitcherEventPeekGate {
         }
         // CoreGraphics does not count key autorepeat events. Keep peeking while a key is
         // held so repeated provider-navigation events are still handled.
-        if !self.heldKeyCodes.isEmpty {
-            return true
-        }
-        return self.emptyPeekBudget > 0
+        return !self.heldKeyCodes.isEmpty || self.emptyPeekBudget > 0 || hasQueuedKey()
     }
 
     func observe(_ event: NSEvent) {
@@ -91,22 +81,32 @@ final class ProviderSwitcherEventPeekGate {
 /// overrides), so the monitor never dequeues a click meant for AppKit.
 @MainActor
 final class ProviderSwitcherShortcutEventMonitor {
-    private let callback: @MainActor (NSEvent) -> Bool
     private let observer: CFRunLoopObserver
     private let trackingState = ProviderSwitcherMenuTrackingState()
-    private var isActive = false
+    private(set) var isActive = false
 
     /// A run-loop mode nothing else registers sources or timers in, so running the loop in
     /// this mode while polling the event queue cannot dispatch menu-session work re-entrantly.
     private static let peekMode = RunLoop.Mode("com.steipete.codexbar.switcher-peek")
 
-    init(
-        events: NSEvent.EventTypeMask,
-        peekGate: ProviderSwitcherEventPeekGate = ProviderSwitcherEventPeekGate(
-            eventTypes: [.keyDown, .keyUp, .scrollWheel]),
-        callback: @escaping @MainActor (NSEvent) -> Bool)
-    {
-        self.callback = callback
+    /// A physical key can already be queued while the session counters still look idle (#5219).
+    /// Search without pumping the run loop or taking the event away from AppKit.
+    private static func hasQueuedKey() -> Bool {
+        FindSpecificEventInQueue(
+            GetMainEventQueue(),
+            { event, _ in
+                guard GetEventClass(event) == kEventClassKeyboard else { return false }
+                switch Int(GetEventKind(event)) {
+                case kEventRawKeyDown, kEventRawKeyRepeat, kEventRawKeyUp: return true
+                default: return false
+                }
+            },
+            nil) != nil
+    }
+
+    init(callback: @escaping @MainActor (NSEvent) -> Bool) {
+        let events: NSEvent.EventTypeMask = [.keyDown, .keyUp, .scrollWheel]
+        let peekGate = ProviderSwitcherEventPeekGate(eventTypes: [.keyDown, .keyUp, .scrollWheel])
         let trackingState = self.trackingState
 
         self.observer = CFRunLoopObserverCreateWithHandler(
@@ -116,10 +116,9 @@ final class ProviderSwitcherShortcutEventMonitor {
             0)
         { [events, peekGate, callback, trackingState] _, _ in
             MainActor.assumeIsolated {
-                guard trackingState.isTrackingActive else { return }
-                guard peekGate.shouldPeek() else { return }
+                guard trackingState.isTrackingActive,
+                      peekGate.shouldPeek(hasQueuedKey: Self.hasQueuedKey) else { return }
                 var foundEvent = false
-                var blockedByUnhandledEvent = false
                 while let event = NSApp.nextEvent(
                     matching: events,
                     until: .distantPast,
@@ -128,19 +127,14 @@ final class ProviderSwitcherShortcutEventMonitor {
                 {
                     foundEvent = true
                     peekGate.observe(event)
-                    guard callback(event) else {
-                        blockedByUnhandledEvent = true
-                        break
-                    }
+                    guard callback(event) else { return }
                     _ = NSApp.nextEvent(
                         matching: events,
                         until: .distantPast,
                         inMode: Self.peekMode,
                         dequeue: true)
                 }
-                if !blockedByUnhandledEvent {
-                    peekGate.observeQueueEmpty(afterFindingEvent: foundEvent)
-                }
+                peekGate.observeQueueEmpty(afterFindingEvent: foundEvent)
             }
         }
     }
@@ -152,7 +146,8 @@ final class ProviderSwitcherShortcutEventMonitor {
     }
 
     func start() {
-        guard !self.isActive else { return }
+        // Synthetic menus dispatch events directly. Peeking AppKit's queue can stop Swift Testing's outer run loop.
+        guard !SettingsStore.isRunningTests, !self.isActive else { return }
         CFRunLoopAddObserver(
             RunLoop.main.getCFRunLoop(),
             self.observer,
@@ -190,24 +185,8 @@ private final class ProviderSwitcherMenuTrackingState {
 }
 
 @MainActor
-private final class ProviderSwitcherTrackingRunLoopOperation {
-    private var operation: (@MainActor () -> Void)?
-
-    init(operation: @escaping @MainActor () -> Void) {
-        self.operation = operation
-    }
-
-    func run() {
-        guard let operation = self.operation else { return }
-        self.operation = nil
-        operation()
-    }
-}
-
-@MainActor
 enum ProviderSwitcherTrackingRunLoopScheduler {
     static func schedule(_ operation: @escaping @MainActor () -> Void) {
-        let pending = ProviderSwitcherTrackingRunLoopOperation(operation: operation)
         let runLoop = CFRunLoopGetMain()
         // Main-actor tasks can starve while AppKit owns the modal menu loop. Queue in both modes so the
         // rebuild runs during tracking, with the default mode as a fallback if tracking ends first.
@@ -215,12 +194,8 @@ enum ProviderSwitcherTrackingRunLoopScheduler {
             RunLoop.Mode.eventTracking.rawValue,
             RunLoop.Mode.default.rawValue,
         ]
-        for mode in modes {
-            CFRunLoopPerformBlock(runLoop, mode as CFString) {
-                MainActor.assumeIsolated {
-                    pending.run()
-                }
-            }
+        CFRunLoopPerformBlock(runLoop, modes as CFArray) {
+            MainActor.assumeIsolated { operation() }
         }
         CFRunLoopWakeUp(runLoop)
     }
@@ -242,10 +217,7 @@ extension StatusItemController {
         // Every tracked menu observes wheel events so a manual scroll made after Refresh
         // invalidates that refresh's pending viewport restore. Unhandled wheel events remain
         // queued for AppKit's native menu scroller.
-        let eventMask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .scrollWheel]
-        let monitor = ProviderSwitcherShortcutEventMonitor(
-            events: eventMask)
-        { [weak self, weak menu] event in
+        let monitor = ProviderSwitcherShortcutEventMonitor { [weak self, weak menu] event in
             guard let self,
                   let menu,
                   self.openMenus[ObjectIdentifier(menu)] != nil
@@ -264,7 +236,6 @@ extension StatusItemController {
         self.providerSwitcherShortcutEventMonitor?.stop()
         self.providerSwitcherShortcutEventMonitor = nil
         self.providerSwitcherShortcutMenuID = nil
-        self.clearProviderSwitcherPointerInteraction()
     }
 
     @discardableResult
@@ -283,7 +254,14 @@ extension StatusItemController {
             return true
         }
         guard menu.items.first?.view is ProviderSwitcherView else { return false }
-        return self.handleProviderSwitcherTrackingEvent(event, menu: menu)
+        switch event.type {
+        case .keyDown:
+            return self.handleProviderSwitcherShortcut(event, menu: menu)
+        case .scrollWheel:
+            return self.handleOverviewScrollWheel(event, menu: menu)
+        default:
+            return false
+        }
     }
 
     func providerSwitcherContentStartIndex(in menu: NSMenu) -> Int {
@@ -296,7 +274,8 @@ extension StatusItemController {
             for: event,
             mapping: self.settings.providerSwitcherShortcuts)
         {
-            return self.selectProviderSwitcherSegment(at: index, menu: menu)
+            let switcher = menu.items.first?.view as? ProviderSwitcherView
+            return switcher?.handleKeyboardSelection(at: index) ?? false
         }
         if let direction = StatusItemMenu.providerNavigationDirection(
             for: event,
@@ -306,88 +285,5 @@ extension StatusItemController {
             return true
         }
         return false
-    }
-
-    @discardableResult
-    func handleProviderSwitcherTrackingEvent(_ event: NSEvent, menu: NSMenu) -> Bool {
-        switch event.type {
-        case .keyDown:
-            return self.handleProviderSwitcherShortcut(event, menu: menu)
-        case .leftMouseDown:
-            guard let switcher = menu.items.first?.view as? ProviderSwitcherView else { return false }
-            self.beginProviderSwitcherPointerInteraction(in: menu)
-            let handled = switcher.handleMenuTrackingMouseDown(event)
-            if !handled {
-                self.clearProviderSwitcherPointerInteraction(in: menu)
-            }
-            return handled
-        case .leftMouseUp:
-            guard self.providerSwitcherPointerInteractionMenuID == ObjectIdentifier(menu) else {
-                return false
-            }
-            guard let switcher = menu.items.first?.view as? ProviderSwitcherView else {
-                self.clearProviderSwitcherPointerInteraction(in: menu)
-                return true
-            }
-            _ = switcher.handleMenuTrackingMouseUp(event)
-            self.finishProviderSwitcherPointerInteraction(in: menu)
-            return true
-        case .scrollWheel:
-            return self.handleOverviewScrollWheel(event, menu: menu)
-        default:
-            return false
-        }
-    }
-
-    func requestProviderSwitcherMenuRebuild(_ menu: NSMenu, provider: UsageProvider?) {
-        guard self.providerSwitcherPointerInteractionMenuID == ObjectIdentifier(menu) else {
-            self.deferSwitcherMenuRebuildIfStillVisible(menu, provider: provider)
-            return
-        }
-        self.pendingProviderSwitcherPointerRebuild = PendingProviderSwitcherRebuild(
-            menu: menu,
-            provider: provider)
-    }
-
-    private func beginProviderSwitcherPointerInteraction(in menu: NSMenu) {
-        let menuID = ObjectIdentifier(menu)
-        if self.providerSwitcherPointerInteractionMenuID != menuID {
-            self.pendingProviderSwitcherPointerRebuild = nil
-        }
-        self.providerSwitcherPointerInteractionMenuID = menuID
-    }
-
-    private func finishProviderSwitcherPointerInteraction(in menu: NSMenu) {
-        let menuID = ObjectIdentifier(menu)
-        guard self.providerSwitcherPointerInteractionMenuID == menuID else { return }
-        self.providerSwitcherPointerInteractionMenuID = nil
-        guard let pending = self.pendingProviderSwitcherPointerRebuild,
-              pending.menu === menu
-        else {
-            self.pendingProviderSwitcherPointerRebuild = nil
-            return
-        }
-        self.pendingProviderSwitcherPointerRebuild = nil
-        self.deferSwitcherMenuRebuildIfStillVisible(menu, provider: pending.provider)
-    }
-
-    private func clearProviderSwitcherPointerInteraction(in menu: NSMenu? = nil) {
-        if let menu,
-           self.providerSwitcherPointerInteractionMenuID != ObjectIdentifier(menu)
-        {
-            return
-        }
-        self.providerSwitcherPointerInteractionMenuID = nil
-        self.pendingProviderSwitcherPointerRebuild = nil
-    }
-
-    @discardableResult
-    private func selectProviderSwitcherSegment(at index: Int, menu: NSMenu) -> Bool {
-        guard let switcherView = menu.items.first?.view as? ProviderSwitcherView,
-              switcherView.handleKeyboardSelection(at: index)
-        else {
-            return false
-        }
-        return true
     }
 }

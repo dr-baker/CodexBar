@@ -45,7 +45,7 @@ struct CLIUsageCacheTests {
         #expect(hit.entry.usage.identity == nil)
         // The fallback's production call scopes this private snapshot before rendering it.
         let snapshot = hit.entry.usage.scoped(to: .cursor)
-        let output = CLIRenderer.renderCardBodyLines(
+        let output = CLIRenderer.renderText(
             provider: .cursor,
             snapshot: snapshot,
             credits: nil,
@@ -54,8 +54,7 @@ struct CLIUsageCacheTests {
                 status: nil,
                 useColor: false,
                 resetStyle: .countdown),
-            includeIdentity: false,
-            now: Self.now).joined(separator: "\n")
+            now: Self.now)
         #expect(!output.contains("private-cursor"))
         if isUnified {
             #expect(snapshot.primary?.usedPercent == 80)
@@ -113,6 +112,33 @@ struct CLIUsageCacheTests {
         #expect(hit.entry.usage.primary?.usedPercent == 42)
         #expect(hit.entry.usage.extraRateWindows?.map(\.id) == ["opus"])
         #expect(hit.entry.usage.identity == nil)
+    }
+
+    @Test
+    func `a recent app cache hit cannot replay a reset quota window`() throws {
+        let session = RateWindow(usedPercent: 100, windowMinutes: 300, resetsAt: Self.now, resetDescription: nil)
+        let usage = UsageSnapshot(primary: session, secondary: Self.window(42), updatedAt: Self.fetchedAt)
+        let cache = Self.cache(.codex, usage)
+        let hit = try #require(cache.hit(for: .codex, now: Self.now))
+        #expect(hit.entry.usage.primary == nil)
+        #expect(hit.entry.usage.secondary?.usedPercent == 42)
+        #expect(hit.ageSeconds == 90)
+        let expired = Self.cache(.codex, usage.with(primary: session, secondary: nil))
+        #expect(expired.hit(for: .codex, now: Self.now) == nil)
+    }
+
+    @Test
+    func `cache uses duration only when the reset is unknown`() throws {
+        let usage = UsageSnapshot(
+            primary: .init(usedPercent: 50, windowMinutes: 1, resetsAt: nil, resetDescription: nil),
+            secondary: .init(usedPercent: 30, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
+            tertiary: .init(
+                usedPercent: 10, windowMinutes: 1, resetsAt: Self.now.addingTimeInterval(30), resetDescription: nil),
+            updatedAt: Self.fetchedAt)
+        let hit = try #require(Self.cache(.codex, usage).hit(for: .codex, now: Self.now))
+        #expect(hit.entry.usage.primary == nil)
+        #expect(hit.entry.usage.secondary?.usedPercent == 30)
+        #expect(hit.entry.usage.tertiary?.usedPercent == 10)
     }
 
     @Test

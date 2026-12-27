@@ -6,23 +6,14 @@ public enum MiniMaxAuthMode: Sendable {
     case none
 
     public static func resolve(apiToken: String?, cookieHeader: String?) -> MiniMaxAuthMode {
-        let cleanedToken = self.cleaned(apiToken)
-        let cleanedCookie = self.cleaned(cookieHeader)
-        if cleanedToken != nil {
-            return .apiToken
+        switch MiniMaxAPISettingsReader.apiKeyKind(token: apiToken) {
+        case .codingPlan, .unknown: .apiToken
+        case .standard, nil: SettingsValue.cleaned(cookieHeader) == nil ? .none : .cookie
         }
-        if cleanedCookie != nil {
-            return .cookie
-        }
-        return .none
     }
 
     public var usesAPIToken: Bool {
         self == .apiToken
-    }
-
-    public var usesCookie: Bool {
-        self == .cookie
     }
 
     public var allowsCookies: Bool {
@@ -35,14 +26,5 @@ public enum MiniMaxAuthMode: Sendable {
         case .cookie: "cookie"
         case .none: "none"
         }
-    }
-
-    private static func cleaned(_ raw: String?) -> String? {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty
-        else {
-            return nil
-        }
-        return value
     }
 }

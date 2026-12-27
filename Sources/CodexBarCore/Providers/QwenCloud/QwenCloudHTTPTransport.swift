@@ -5,31 +5,22 @@ import FoundationNetworking
 
 /// Qwen Cloud transport that applies its OneConsole redirect policy per request.
 ///
-/// Redirect behavior stays provider-local: the shared provider client blocks
-/// cross-origin redirects, while Qwen may follow credential-free login navigation.
-struct QwenCloudHTTPTransport: ProviderHTTPTransport, @unchecked Sendable {
+/// Stop sign-in redirects so the caller can distinguish an expired session from an API error.
+struct QwenCloudHTTPTransport: ProviderHTTPTransport {
     private static let sharedSession: URLSession = {
         let configuration = ProviderHTTPClient.defaultConfiguration()
-        configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
-        configuration.httpShouldSetCookies = false
         return URLSession(configuration: configuration)
     }()
 
-    private let session: URLSession
-    private let routing: OneConsoleCookieRouting
-
-    init(session: URLSession? = nil, routing: OneConsoleCookieRouting) {
-        self.session = session ?? Self.sharedSession
-        self.routing = routing
-    }
+    let routing: OneConsoleCookieRouting
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         let delegate = RedirectDelegate(routing: self.routing)
-        return try await self.session.data(for: request, delegate: delegate)
+        return try await Self.sharedSession.proxyData(for: request, delegate: delegate)
     }
 
-    private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
         private let routing: OneConsoleCookieRouting
 
         init(routing: OneConsoleCookieRouting) {
@@ -42,7 +33,9 @@ struct QwenCloudHTTPTransport: ProviderHTTPTransport, @unchecked Sendable {
             willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest) async -> URLRequest?
         {
-            guard let original = task.originalRequest else { return nil }
+            guard !response.isQwenLoginRedirect, let original = task.originalRequest,
+                  ProviderNetworkProxy.allowsRedirect(from: response.url, to: request.url)
+            else { return nil }
             return self.routing.redirectedRequest(
                 forRedirectFrom: original,
                 response: response,

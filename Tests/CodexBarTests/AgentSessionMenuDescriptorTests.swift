@@ -5,27 +5,6 @@ import Testing
 
 @MainActor
 struct AgentSessionMenuDescriptorTests {
-    @Test(arguments: [false, true])
-    func `stay awake status follows the held assertion independently of session visibility`(held: Bool) {
-        let settings = testSettingsStore(suiteName: "awake-menu-\(held)")
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings,
-            startupBehavior: .testing)
-        let descriptor = MenuDescriptor.build(
-            provider: .codex,
-            store: store,
-            settings: settings,
-            account: AccountInfo(email: nil, plan: nil),
-            updateReady: false,
-            isKeepingAwake: held)
-        #expect(descriptor.sections.flatMap(\.entries).contains { entry in
-            if case let .text(title, _) = entry { return title.hasPrefix("Stay Awake:") }
-            return false
-        } == held)
-    }
-
     @Test
     func `fresh settings omit agent sessions until explicitly enabled`() {
         let settings = testSettingsStore(suiteName: "AgentSessionMenuDescriptorTests-default-off")
@@ -40,7 +19,6 @@ struct AgentSessionMenuDescriptorTests {
             MenuDescriptor.build(
                 provider: .codex,
                 store: store,
-                settings: settings,
                 account: AccountInfo(email: nil, plan: nil),
                 updateReady: false,
                 agentSessionsEnabled: settings.agentSessionsEnabled,
@@ -286,7 +264,7 @@ struct AgentSessionMenuDescriptorTests {
 
     @Test
     func `remote refresh gate retries changed settings and rejects stale result`() throws {
-        var gate = AgentSessionRemoteRefreshGate()
+        var gate = AgentSessionRefreshGate()
         let initialGenerationCandidate = gate.begin()
         let initialGeneration = try #require(initialGenerationCandidate)
         gate.settingsDidChange()
@@ -305,7 +283,7 @@ struct AgentSessionMenuDescriptorTests {
 
     @Test
     func `remote refresh gate coalesces ordinary overlaps without retry`() throws {
-        var gate = AgentSessionRemoteRefreshGate()
+        var gate = AgentSessionRefreshGate()
         let generationCandidate = gate.begin()
         let generation = try #require(generationCandidate)
         #expect(gate.begin() == nil)
@@ -317,7 +295,7 @@ struct AgentSessionMenuDescriptorTests {
 
     @Test
     func `remote refresh gate coalesces multiple ordinary overlaps into one pass`() throws {
-        var gate = AgentSessionRemoteRefreshGate()
+        var gate = AgentSessionRefreshGate()
         let generationCandidate = gate.begin()
         let generation = try #require(generationCandidate)
         for _ in 0..<5 {
@@ -332,7 +310,7 @@ struct AgentSessionMenuDescriptorTests {
 
     @Test
     func `remote refresh gate still retries after ordinary overlap then settings change`() throws {
-        var gate = AgentSessionRemoteRefreshGate()
+        var gate = AgentSessionRefreshGate()
         let staleGenerationCandidate = gate.begin()
         let staleGeneration = try #require(staleGenerationCandidate)
         #expect(gate.begin() == nil)
@@ -406,7 +384,7 @@ struct AgentSessionMenuDescriptorTests {
 
     /// Pure state-machine pass counter: each successful `begin()`/`finish()` pair is one remote pass.
     private static func remotePassCount(for scenario: RemoteRefreshScenario) -> Int {
-        var gate = AgentSessionRemoteRefreshGate()
+        var gate = AgentSessionRefreshGate()
         var passes = 0
 
         guard let generation = gate.begin() else { return 0 }

@@ -13,7 +13,7 @@ extension StatusItemController {
         AccountMenuLayoutPlanner.plan(
             accounts: accounts,
             expandedAccountIDs: self.compactAccountExpandedIDs,
-            healthyTailExpanded: self.compactAccountExpandedHealthyTailProviders.contains(provider.instanceID),
+            healthyTailExpanded: self.menuSession.expandedHealthyTailProviders.contains(provider.instanceID),
             hiddenMetricIDs: Set(self.settings.hiddenUsageItemIDs(for: provider).compactMap(\.metricID)))
     }
 
@@ -106,8 +106,6 @@ extension StatusItemController {
     {
         let plan = rendering.plan
         let idPrefix = rendering.idPrefix
-        let cardModel = rendering.cardModel
-        let planAction = rendering.planAction
         let provider = context.currentProvider
         let accountsByID = Dictionary(uniqueKeysWithValues: rendering.accounts.map { ($0.id, $0) })
         let progressColor = UsageMenuCardView.Model.progressColor(for: provider)
@@ -116,23 +114,19 @@ extension StatusItemController {
             switch row {
             case let .card(accountID):
                 guard let account = accountsByID[accountID],
-                      let model = cardModel(account) else { continue }
+                      let model = rendering.cardModel(account) else { continue }
                 if index > 0 {
                     menu.addItem(.separator())
                 }
                 let collapseClick: (() -> Void)? = account.isActive ? nil : { [weak self, weak captureMenu] in
                     self?.toggleCompactAccountExpansion(accountID, menu: captureMenu)
                 }
-                menu.addItem(self.makeMenuCardItem(
-                    UsageMenuCardView(
-                        model: model,
-                        width: context.menuWidth,
-                        planAction: planAction?(account)),
+                menu.addItem(self.makeUsageCardItem(
+                    model,
+                    context: context,
                     id: "\(idPrefix)Card-\(accountID.opaqueID)",
-                    width: context.menuWidth,
-                    heightCacheScope: "\(idPrefix)-card-\(accountID.opaqueID)",
-                    heightCacheFingerprint: model.heightFingerprint(section: "card"),
-                    containsInteractiveControls: true,
+                    scope: "\(idPrefix)-card-\(accountID.opaqueID)",
+                    planAction: rendering.planAction?(account),
                     onClick: collapseClick))
                 previousRowWasCard = true
             case let .compact(compactRow):
@@ -141,7 +135,7 @@ extension StatusItemController {
                 }
                 let rowModel = MenuCardCompactAccountRowView.Model(
                     row: compactRow,
-                    resetTimeDisplayStyle: self.settings.resetTimeDisplayStyle,
+                    resetTimeDisplayStyle: self.settings.menuResetTimeDisplayStyle,
                     hidePersonalInfo: self.settings.hidePersonalInfo,
                     privacyOrdinal: accountsByID[compactRow.accountID].flatMap { rendering.privacyOrdinal?($0) })
                 let accountID = compactRow.accountID
@@ -158,16 +152,21 @@ extension StatusItemController {
                         self?.toggleCompactAccountExpansion(accountID, menu: captureMenu)
                     }))
                 previousRowWasCard = false
-            case let .collapsedHealthy(count):
-                let view = MenuCardCollapsedAccountsRowView(count: count, width: context.menuWidth)
+            case .collapsedHealthy, .collapseHealthy:
+                let expanded = row == .collapseHealthy
+                let count: Int = if case let .collapsedHealthy(count) = row {
+                    count
+                } else { 0 }
+                let view = MenuCardCollapsedAccountsRowView(
+                    count: count, width: context.menuWidth, isExpanded: expanded)
                 menu.addItem(self.makeMenuCardItem(
                     view,
                     id: "\(idPrefix)Collapsed",
                     width: context.menuWidth,
                     heightCacheScope: "\(idPrefix)-collapsed",
-                    heightCacheFingerprint: "collapsed-\(count)",
+                    heightCacheFingerprint: "collapsed-\(count)-\(expanded)",
                     onClick: { [weak self, weak captureMenu] in
-                        self?.expandCompactAccountHealthyTail(for: provider, menu: captureMenu)
+                        self?.toggleCompactAccountHealthyTail(for: provider, menu: captureMenu)
                     }))
                 previousRowWasCard = false
             }
@@ -175,9 +174,7 @@ extension StatusItemController {
         if !plan.rows.isEmpty {
             menu.addItem(.separator())
         }
-        if self.addStorageMenuCardSection(to: menu, provider: provider, width: context.menuWidth) {
-            menu.addItem(.separator())
-        }
+        self.addStorageMenuCardSection(to: menu, context: context)
     }
 
     /// Classic stacked layout: one full card per account. Shared fallback for
@@ -190,37 +187,19 @@ extension StatusItemController {
     {
         if cards.isEmpty, let model = self.menuCardModel(for: context.selectedProvider) {
             let renderedModel = self.menuCardRefreshMonitor.model(for: model.provider, fallback: model)
-            menu.addItem(self.makeMenuCardItem(
-                UsageMenuCardView(model: model, layoutModel: renderedModel, width: context.menuWidth),
-                id: "menuCard",
-                width: context.menuWidth,
-                heightCacheScope: context.currentProvider.rawValue,
-                heightCacheFingerprint: renderedModel.heightFingerprint(section: "card"),
-                containsInteractiveControls: true))
-            menu.addItem(.separator())
-        } else {
-            for (index, model) in cards.enumerated() {
-                menu.addItem(self.makeMenuCardItem(
-                    UsageMenuCardView(
-                        model: model,
-                        width: context.menuWidth,
-                        planAction: planAction?(index)),
-                    id: "menuCard-\(index)",
-                    width: context.menuWidth,
-                    heightCacheScope: "\(context.currentProvider.rawValue)-\(index)",
-                    heightCacheFingerprint: model.heightFingerprint(section: "card"),
-                    containsInteractiveControls: true))
-                if index < cards.count - 1 {
-                    menu.addItem(.separator())
-                }
-            }
-            if !cards.isEmpty {
-                menu.addItem(.separator())
-            }
-        }
-        if self.addStorageMenuCardSection(to: menu, provider: context.currentProvider, width: context.menuWidth) {
+            menu.addItem(self.makeUsageCardItem(model, context: context, layoutModel: renderedModel))
             menu.addItem(.separator())
         }
+        for (index, model) in cards.enumerated() {
+            menu.addItem(self.makeUsageCardItem(
+                model,
+                context: context,
+                id: "menuCard-\(index)",
+                scope: "\(context.currentProvider.rawValue)-\(index)",
+                planAction: planAction?(index)))
+            menu.addItem(.separator())
+        }
+        self.addStorageMenuCardSection(to: menu, context: context)
     }
 
     // MARK: - Projections
@@ -307,23 +286,15 @@ extension StatusItemController {
 
     private func toggleCompactAccountExpansion(_ accountID: ProviderAccountIdentity, menu: NSMenu?) {
         self.advanceMenuInteraction(for: menu)
-        if self.compactAccountExpandedIDs.contains(accountID) {
-            self.compactAccountExpandedIDs.remove(accountID)
-        } else {
+        if self.compactAccountExpandedIDs.remove(accountID) == nil {
             self.compactAccountExpandedIDs.insert(accountID)
         }
         self.invalidateMenus(refreshOpenMenus: true)
     }
 
-    private func expandCompactAccountHealthyTail(for provider: UsageProvider, menu: NSMenu?) {
+    private func toggleCompactAccountHealthyTail(for provider: UsageProvider, menu: NSMenu?) {
         self.advanceMenuInteraction(for: menu)
-        self.compactAccountExpandedHealthyTailProviders.insert(provider.instanceID)
+        self.menuSession.toggleHealthyTail(for: provider.instanceID)
         self.invalidateMenus(refreshOpenMenus: true)
-    }
-
-    /// The healthy-tail reveal is transient; explicit account-card expansion is persisted in settings.
-    func resetCompactAccountMenuExpansionStateIfIdle() {
-        guard self.openMenus.isEmpty else { return }
-        self.compactAccountExpandedHealthyTailProviders.removeAll()
     }
 }

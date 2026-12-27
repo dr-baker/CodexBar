@@ -33,7 +33,7 @@ struct WidgetCostCoverageTests {
         ])
         #expect(WidgetFallbackHero.make(for: entry)?.value == "399M")
         #expect(WidgetFormat.costAndTokens(
-            cost: summary.sessionCostUSD, tokens: summary.sessionTokens) == "— · 399M tokens")
+            cost: summary.sessionCostUSD, tokens: summary.sessionTokens, currencyCode: "USD") == "— · 399M tokens")
     }
 
     @Test(arguments: [0.0, 4.0])

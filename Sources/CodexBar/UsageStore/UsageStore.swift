@@ -78,8 +78,7 @@ extension UsageStore {
                     self.retireDisabledCredentialNotifications()
                     self.startTimer()
                     self.updateProviderRuntimes()
-                    let enabledNow = Set(self.settings.enabledProvidersOrdered(
-                        metadataByProvider: self.providerMetadata))
+                    let enabledNow = Set(self.enabledProvidersForDisplay())
                     if enabledNow != self.versionDetectionProviders {
                         self.detectVersions()
                     }
@@ -104,17 +103,7 @@ extension UsageStore {
     /// Returns false for API users or when plan cannot be determined.
     func isClaudeSubscription() -> Bool {
         // Provider-specific by design: Claude subscription plans choose its consumer dashboard account action.
-        Self.isSubscriptionPlan(self.claudeSnapshot?.loginMethod(for: .claude))
-    }
-
-    /// Determines if a login method string indicates a Claude subscription plan.
-    /// Known subscription indicators: Max, Pro, Ultra, Team (case-insensitive).
-    nonisolated static func isSubscriptionPlan(_ loginMethod: String?) -> Bool {
-        ClaudePlan.isSubscriptionLoginMethod(loginMethod)
-    }
-
-    var preferredSnapshot: UsageSnapshot? {
-        self.enabledProviders().lazy.compactMap { self.snapshots[$0] }.first
+        ClaudePlan.isSubscriptionLoginMethod(self.claudeSnapshot?.loginMethod(for: .claude))
     }
 }
 
@@ -163,6 +152,7 @@ final class UsageStore {
     var tokenAccountLiveStateProviders: Set<ProviderInstanceID> = []
     var codexAccountSnapshots: [CodexAccountUsageSnapshot] = []
     var codexSettingsRefreshingAccountIDs: Set<String> = []
+    @ObservationIgnored var codexAccountRefreshBatch: CodexAccountRefreshBatch?
     var kiloScopeSnapshots: [KiloScopeSnapshot] = []
     var claudeSwapAccountSnapshots: [ProviderAccountUsageSnapshot] = []
     var claudeSwapLastRefreshAt: Date?
@@ -230,8 +220,6 @@ final class UsageStore {
     @ObservationIgnored var lastOpenAIDashboardTargetIsolationKey: String?
     @ObservationIgnored var lastOpenAIDashboardAttemptAt: Date?
     @ObservationIgnored var lastOpenAIDashboardPageScrapeAt: Date?
-    @ObservationIgnored var lastOpenAIDashboardCookieImportAttemptAt: Date?
-    @ObservationIgnored var lastOpenAIDashboardCookieImportEmail: String?
     @ObservationIgnored var lastCodexAccountScopedRefreshGuard: CodexAccountScopedRefreshGuard?
     @ObservationIgnored var lastCodexUsagePublicationGuard: CodexAccountScopedRefreshGuard?
     @ObservationIgnored var codexWeeklyResetFollowUps:
@@ -265,6 +253,7 @@ final class UsageStore {
     @ObservationIgnored var _test_codexResetCreditsFetcherOverride: CodexResetCreditsFetcher?
     @ObservationIgnored var _test_widgetSnapshotSaveOverride: (@MainActor (WidgetSnapshot) async -> Void)?
     @ObservationIgnored var _test_providerRefreshOverride: (@MainActor (UsageProvider) async -> Void)?
+    @ObservationIgnored var _test_claudeSwapAccountListDidLoad: (@MainActor () -> Void)?
     @ObservationIgnored var _test_providerFetchOutcomeOverride: (@MainActor (
         UsageProvider) async -> ProviderFetchOutcome)?
     #if DEBUG
@@ -365,13 +354,18 @@ final class UsageStore {
     @ObservationIgnored private var providerAvailabilityCache:
         [ProviderInstanceID: ProviderAvailabilityCacheEntry] = [:]
     @ObservationIgnored var accountInfoCache: [ProviderInstanceID: AccountInfoCacheEntry] = [:]
-    @ObservationIgnored private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var timerTask: Task<Void, Never>?
     /// In-memory only; resets on every launch.
     @ObservationIgnored private(set) var lastMenuOpenAt: Date?
     /// Latest local Codex/Claude transcript activity observed by the existing session scanner.
     /// In-memory only; paths and session identities never enter the refresh policy.
     @ObservationIgnored private(set) var lastCodingActivityAt: Date?
     @ObservationIgnored var adaptiveRefreshScheduledAt: Date?
+    /// Where a launch is with the local histories, which it reads last.
+    @ObservationIgnored var launchHistories = LaunchHistories.read
+    @ObservationIgnored var launchHistoriesTask: Task<Void, Never>?
+    /// How long after the first usage numbers the app counts as fully started.
+    @ObservationIgnored var launchHistoriesDelay: Duration = .seconds(10)
     @ObservationIgnored var tokenRefreshSequenceTask: Task<Void, Never>?
     @ObservationIgnored var tokenRefreshSequenceToken: UUID?
     @ObservationIgnored var tokenRefreshSequenceProvider: ProviderInstanceID?
@@ -383,7 +377,6 @@ final class UsageStore {
     @ObservationIgnored var codexCostCatchUpToken: UUID?
     @ObservationIgnored var codexCostCatchUpScopeSignature: String?
     @ObservationIgnored var codexCostCatchUpMode: CodexCostCatchUpMode = .automatic
-    @ObservationIgnored var codexCostCatchUpStopRequested = false
     @ObservationIgnored var codexCostCatchUpPassIsRunning = false
     @ObservationIgnored var codexCostCatchUpRestartRequested = false
     @ObservationIgnored var spendDashboardCodexCostCatchUpTask: Task<Void, Never>?
@@ -411,9 +404,7 @@ final class UsageStore {
     @ObservationIgnored var startupConnectivityRetryRefreshActive = false
     @ObservationIgnored var storageRefreshTask: Task<Void, Never>?
     @ObservationIgnored var storageRefreshGeneration: UInt64 = 0
-    @ObservationIgnored var storageRefreshInFlightSignature: String?
     @ObservationIgnored var storageRefreshInFlightRequestKey: String?
-    @ObservationIgnored var lastStorageRefreshSignature: String?
     @ObservationIgnored var lastStorageRefreshRequestKey: String?
     @ObservationIgnored var lastStorageRefreshAt: Date?
     @ObservationIgnored var managedCodexAccountsForStorageOverride: [ManagedCodexAccount]?
@@ -434,9 +425,6 @@ final class UsageStore {
     @ObservationIgnored var deepseekProfileTransition: DeepSeekProfileTransition?
     @ObservationIgnored var sessionQuotaTransitionStates: [ProviderInstanceID: SessionQuotaTransitionState] = [:]
     @ObservationIgnored var codexSessionQuotaBaselineRequirement: CodexSessionQuotaBaselineRequirement?
-    var codexSessionQuotaBaselineRequired: Bool {
-        self.codexSessionQuotaBaselineRequirement != nil
-    }
 
     @ObservationIgnored var quotaWarningState: [QuotaWarningStateKey: QuotaWarningState] = [:]
     @ObservationIgnored var lastClaudeQuotaWarningAccount: String?
@@ -460,9 +448,13 @@ final class UsageStore {
     @ObservationIgnored var lastTokenFetchAt: [ProviderInstanceID: Date] = [:]
     @ObservationIgnored var lastTokenFetchScope: [ProviderInstanceID: String] = [:]
     @ObservationIgnored var tokenFetchFailureCooldowns: [ProviderInstanceID: TokenFetchFailureCooldown] = [:]
+    @ObservationIgnored var piProcessContexts: @MainActor ([String: String]) async -> [PiSessionProcessContext] = {
+        await LocalAgentSessionScanner().piSessionProcessContexts(environment: $0)
+    }
+
     @ObservationIgnored var piHistoryScopeFingerprint: String?
     @ObservationIgnored var piHistoryScopeGeneration: UInt64 = 0
-    @ObservationIgnored var piHistoryScopeRefreshTask: Task<Bool, Never>?
+    @ObservationIgnored var piHistoryScopeRefreshTask: Task<[PiSessionProcessContext]?, Never>?
     @ObservationIgnored var _test_piHistoryScopeResolver: (@Sendable ([String: String]) async throws -> String)?
     @ObservationIgnored var lastSpendDashboardTokenFetchAt: [ProviderInstanceID: Date] = [:]
     @ObservationIgnored var lastSpendDashboardTokenFetchScope: [ProviderInstanceID: String] = [:]
@@ -564,13 +556,10 @@ final class UsageStore {
         self.planUtilizationPersistenceCoordinator = PlanUtilizationHistoryPersistenceCoordinator(
             store: planHistoryStore)
         self.providerMetadata = registry.metadata
-        self
-            .failureGates = Dictionary(
-                uniqueKeysWithValues: UsageProvider.allCases
-                    .map { ($0.instanceID, ConsecutiveFailureGate()) })
-        self.tokenFailureGates = Dictionary(
-            uniqueKeysWithValues: UsageProvider.allCases
-                .map { ($0.instanceID, ConsecutiveFailureGate()) })
+        self.failureGates = Dictionary(uniqueKeysWithValues: UsageProvider.allCases.map {
+            ($0.instanceID, ConsecutiveFailureGate())
+        })
+        self.tokenFailureGates = self.failureGates
         self.providerSpecs = registry.specs(
             settings: settings,
             metadata: self.providerMetadata,
@@ -601,8 +590,8 @@ final class UsageStore {
         self.pruneUserPluginHookState()
         self.observeSettingsChanges()
         guard self.startupBehavior.automaticallyStartsBackgroundWork else { return }
+        self.launchHistories = .waiting
         self.hydrateCachedTokenSnapshots()
-        self.startSharedSpendDashboardPublication()
         self.detectVersions()
         self.updateProviderRuntimes()
         LoginShellPathCache.shared.captureOnce()
@@ -625,23 +614,16 @@ final class UsageStore {
         return .codex
     }
 
-    var isStale: Bool {
-        for provider in self.enabledProviders() where self.errors[provider] != nil {
-            return true
-        }
-        return false
-    }
-
     func enabledProviders() -> [ProviderInstanceID] {
         // Use cached enablement to avoid repeated UserDefaults lookups in animation ticks.
-        let enabled = self.settings.enabledProvidersOrdered(metadataByProvider: self.providerMetadata)
+        let enabled = self.enabledProvidersForDisplay()
         let now = Date()
         return enabled.filter { self.isEnabledProviderInstance($0, now: now) }
     }
 
     /// Enabled providers without availability filtering. Used for display (switcher, merge-icons).
     func enabledProvidersForDisplay() -> [ProviderInstanceID] {
-        self.settings.enabledProvidersOrdered(metadataByProvider: self.providerMetadata)
+        self.settings.enabledProviderOrder
     }
 
     /// Providers that should actually participate in background refresh/status/token work.
@@ -763,6 +745,7 @@ final class UsageStore {
     @discardableResult
     func runRefresh(
         enrichmentMode: RefreshEnrichmentMode = .automatic,
+        includeOverviewAccounts: Bool = false,
         startupConnectivityRetryAttempt: Int?,
         coalesceProviderRefreshesOverride: Bool? = nil,
         waitForRefreshAvailability: Bool = false) async -> Bool
@@ -793,7 +776,7 @@ final class UsageStore {
         let displayEnabledProviders = self.enabledProvidersForDisplay()
         let enabledProviderSet = Set(displayEnabledProviders)
         let refreshProviders = self.enabledProvidersForBackgroundWork()
-        let availableRefreshProviders = Set(self.enabledProviders())
+        let checkStatus = self.settings.statusChecksEnabled
         let refreshStartedAt = Date()
 
         let completedRefresh = await ProviderRefreshContext.$current.withValue(refreshPhase) {
@@ -807,23 +790,28 @@ final class UsageStore {
             self.clearDisabledProviderState(enabledProviders: enabledProviderSet)
             self.clearUnavailableProviderState(
                 displayEnabledProviders: enabledProviderSet,
-                availableProviders: availableRefreshProviders)
-            self.scheduleStorageFootprintRefresh(for: displayEnabledProviders.compactMap(\.firstPartyProvider))
+                availableProviders: Set(refreshProviders))
+            if self.launchHistories != .waiting || enrichmentMode != .automatic {
+                self.scheduleStorageFootprintRefresh(for: displayEnabledProviders.compactMap(\.firstPartyProvider))
+            }
 
             await withTaskGroup(of: Void.self) { group in
+                let statusRefresh = ProviderStatusRefresh()
                 for instanceID in refreshProviders {
                     guard let provider = instanceID.firstPartyProvider else {
                         group.addTask { await self.refreshUserPlugin(instanceID) }
                         continue
                     }
                     group.addTask {
-                        await self.refreshProvider(
+                        let coalesce = coalesceProviderRefreshesOverride ??
+                            (ProviderInteractionContext.current == .background)
+                        await self.refreshProviderIncludingOverviewAccounts(
                             provider,
-                            coalesceIfRefreshing: coalesceProviderRefreshesOverride ??
-                                (ProviderInteractionContext.current == .background))
+                            coalesceIfRefreshing: coalesce,
+                            includeOverviewAccounts: includeOverviewAccounts)
                     }
-                    if availableRefreshProviders.contains(provider.instanceID) {
-                        group.addTask { await self.refreshProviderStatus(provider) }
+                    if checkStatus {
+                        group.addTask { await self.refreshProviderStatus(provider, refresh: statusRefresh) }
                     }
                 }
                 if enrichmentMode == .forcedForeground {
@@ -834,13 +822,10 @@ final class UsageStore {
 
             if enrichmentMode == .automatic {
                 self.scheduleCreditsRefreshIfNeeded(minimumSnapshotUpdatedAt: refreshStartedAt)
-            }
-
-            if enrichmentMode == .forcedForeground {
-                await self.refreshTokenUsageSequenceNow(force: true)
-            } else if enrichmentMode == .automatic {
                 // Token-cost usage can be slow; run it outside regular/menu-open refreshes so we don't block UI.
                 self.scheduleTokenRefresh()
+            } else if enrichmentMode == .forcedForeground {
+                await self.refreshTokenUsageNow(force: true)
             }
 
             // OpenAI web scrape depends on the current Codex account email (which can change after login/account
@@ -890,7 +875,7 @@ final class UsageStore {
 
     /// For demo/testing: drop the snapshot so the loading animation plays, then restore the last snapshot.
     func replayLoadingAnimation(duration: TimeInterval = 3) {
-        let current = self.preferredSnapshot
+        let current = self.enabledProviders().lazy.compactMap { self.snapshots[$0] }.first
         self.snapshots.removeAll()
         self.debugForceAnimation = true
         Task { @MainActor in
@@ -951,7 +936,7 @@ final class UsageStore {
             return
         }
 
-        guard let wait = Self.effectiveAutomaticRefreshInterval(
+        guard let wait = BackgroundWorkPowerPolicy.automaticInterval(
             frequency.seconds,
             lowPowerModeEnabled: self.settings.backgroundWorkLowPowerModeEnabled)
         else { return }
@@ -978,6 +963,7 @@ final class UsageStore {
     deinit {
         self.codexWeeklyResetFollowUps.values.forEach { $0.task.cancel() }
         self.timerTask?.cancel()
+        self.launchHistoriesTask?.cancel()
         self.tokenRefreshSequenceTask?.cancel()
         self.codexCostCatchUpTask?.cancel()
         self.forcedRefreshEnrichmentTask?.cancel()
@@ -1027,13 +1013,11 @@ extension UsageStore {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(filename)
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
-            _ = await MainActor.run { NSWorkspace.shared.open(url) }
+            NSWorkspace.shared.open(url)
             return url
         } catch {
-            await MainActor.run {
-                self.knownLimitsAvailabilityByProvider.removeValue(forKey: provider.instanceID)
-                self.errors[provider.instanceID] = "Failed to save log: \(error.localizedDescription)"
-            }
+            self.knownLimitsAvailabilityByProvider.removeValue(forKey: provider.instanceID)
+            self.errors[provider.instanceID] = "Failed to save log: \(error.localizedDescription)"
             return nil
         }
     }
@@ -1043,16 +1027,12 @@ extension UsageStore {
             return cached
         }
 
-        let claudeWebExtrasEnabled = self.settings.claudeWebExtrasEnabled
-        let claudeUsageDataSource = self.settings.claudeUsageDataSource
-        let claudeCookieSource = self.settings.claudeCookieSource
-        let claudeCookieHeader = self.settings.claudeCookieHeader
+        if let line = self.configuredAPIKeyDebugLine(for: provider) {
+            self.probeLogs[provider.instanceID] = line
+            return line
+        }
         let claudeDebugConfiguration: ClaudeDebugLogConfiguration? = if provider == .claude {
-            await self.makeClaudeDebugConfiguration(
-                fallbackUsageDataSource: claudeUsageDataSource,
-                fallbackWebExtrasEnabled: claudeWebExtrasEnabled,
-                fallbackCookieSource: claudeCookieSource,
-                fallbackCookieHeader: claudeCookieHeader)
+            self.makeClaudeDebugConfiguration()
         } else {
             nil
         }
@@ -1066,9 +1046,6 @@ extension UsageStore {
         let notionCookieHeader = self.settings.notionCookieHeader
         let notionWorkspaceID = self.settings.notionWorkspaceID
         let processEnvironment = self.environmentBase
-        let apiKeyDebugContext = self.apiKeyDebugContext(
-            provider: provider,
-            processEnvironment: processEnvironment)
         let deepSeekHasEnvToken = DeepSeekSettingsReader.apiKey(environment: processEnvironment) != nil
         let deepSeekHasTokenAccount = self.settings.selectedTokenAccount(for: .deepseek) != nil
         let deepSeekEnvironment = ProviderRegistry.makeEnvironment(
@@ -1078,207 +1055,108 @@ extension UsageStore {
             tokenOverride: nil)
         let codexFetcher = self.codexFetcher
         let browserDetection = self.browserDetection
-        let claudeDebugExecutionContext = self.currentClaudeDebugExecutionContext()
-        let text = await Task.detached(priority: .utility) { () -> String in
-            // Provider-specific by design: implemented logs capture app-only settings and execution contexts.
-            let buildText = {
-                if let apiKeyDebugContext {
-                    return Self.apiKeyDebugLine(apiKeyDebugContext)
+        // An unstructured utility task inherits interaction, refresh and credential task locals.
+        let buildText: @Sendable () async -> String = {
+            switch provider {
+            case .codex:
+                return await codexFetcher.debugRawRateLimits()
+            case .claude:
+                guard let claudeDebugConfiguration else {
+                    return "Claude debug log configuration unavailable"
                 }
-                switch provider {
-                case .codex:
-                    return await codexFetcher.debugRawRateLimits()
-                case .claude:
-                    guard let claudeDebugConfiguration else {
-                        return "Claude debug log configuration unavailable"
-                    }
-                    return await claudeDebugExecutionContext.apply {
-                        await Self.debugClaudeLog(
-                            browserDetection: browserDetection,
-                            configuration: claudeDebugConfiguration)
-                    }
-                case .zai:
-                    let resolution = ProviderTokenResolver.resolution(for: .zai)
-                    let hasAny = resolution != nil
-                    let source = resolution?.source.rawValue ?? "none"
-                    return "Z_AI_API_KEY=\(hasAny ? "present" : "missing") source=\(source)"
-                case .synthetic:
-                    let resolution = ProviderTokenResolver.resolution(for: .synthetic)
-                    let hasAny = resolution != nil
-                    let source = resolution?.source.rawValue ?? "none"
-                    return "SYNTHETIC_API_KEY=\(hasAny ? "present" : "missing") source=\(source)"
-                case .cursor:
-                    return await Self.debugCursorLog(
-                        browserDetection: browserDetection,
-                        cursorCookieSource: cursorCookieSource,
-                        cursorCookieHeader: cursorCookieHeader)
-                case .minimax:
-                    let tokenResolution = ProviderTokenResolver.resolution(for: .minimax)
-                    let cookieResolution = ProviderTokenResolver.resolution(for: .minimax, kind: .secondary)
-                    let tokenSource = tokenResolution?.source.rawValue ?? "none"
-                    let cookieSource = cookieResolution?.source.rawValue ?? "none"
-                    return "MINIMAX_API_KEY=\(tokenResolution == nil ? "missing" : "present") " +
-                        "source=\(tokenSource) MINIMAX_COOKIE=\(cookieResolution == nil ? "missing" : "present") " +
-                        "source=\(cookieSource)"
-                case .alibaba:
-                    let resolution = ProviderTokenResolver.resolution(for: .alibaba)
-                    let hasAny = resolution != nil
-                    let source = resolution?.source.rawValue ?? "none"
-                    return "ALIBABA_CODING_PLAN_API_KEY=\(hasAny ? "present" : "missing") source=\(source)"
-                case .augment:
-                    return await Self.debugAugmentLog()
-                case .amp:
-                    return await Self.debugAmpLog(
-                        browserDetection: browserDetection,
-                        ampCookieSource: ampCookieSource,
-                        ampCookieHeader: ampCookieHeader)
-                case .ollama:
-                    return await Self.debugOllamaLog(
-                        browserDetection: browserDetection,
-                        ollamaCookieSource: ollamaCookieSource,
-                        ollamaCookieHeader: ollamaCookieHeader)
-                case .notion:
-                    return await Self.debugNotionLog(
-                        browserDetection: browserDetection,
-                        notionCookieSource: notionCookieSource,
-                        notionCookieHeader: notionCookieHeader,
-                        notionWorkspaceID: notionWorkspaceID)
-                case .warp:
-                    let resolution = ProviderTokenResolver.resolution(for: .warp)
-                    let hasAny = resolution != nil
-                    let source = resolution?.source.rawValue ?? "none"
-                    return "WARP_API_KEY=\(hasAny ? "present" : "missing") source=\(source)"
-                case .deepseek:
-                    return Self.apiKeyDebugLine(
-                        label: "DEEPSEEK_API_KEY",
-                        resolution: ProviderTokenResolver.resolution(for: .deepseek, environment: deepSeekEnvironment),
-                        configToken: nil,
-                        hasEnvToken: deepSeekHasEnvToken,
-                        hasTokenAccount: deepSeekHasTokenAccount)
-                default:
-                    return ProviderDescriptorRegistry.descriptor(for: provider).metadata.debugLogUnavailableMessage
-                        ?? "Debug log not yet implemented"
-                }
+                return await Self.debugClaudeLog(
+                    browserDetection: browserDetection,
+                    configuration: claudeDebugConfiguration)
+            case .zai:
+                return Self.apiKeyDebugLine(
+                    label: "Z_AI_API_KEY",
+                    resolution: ProviderTokenResolver.resolution(for: provider))
+            case .synthetic:
+                return Self.apiKeyDebugLine(
+                    label: "SYNTHETIC_API_KEY",
+                    resolution: ProviderTokenResolver.resolution(for: provider))
+            case .cursor:
+                return await Self.debugCursorLog(
+                    browserDetection: browserDetection,
+                    cursorCookieSource: cursorCookieSource,
+                    cursorCookieHeader: cursorCookieHeader)
+            case .minimax:
+                let tokenResolution = ProviderTokenResolver.resolution(for: .minimax)
+                let cookieResolution = ProviderTokenResolver.resolution(for: .minimax, kind: .secondary)
+                let tokenSource = tokenResolution?.source.rawValue ?? "none"
+                let cookieSource = cookieResolution?.source.rawValue ?? "none"
+                return "MINIMAX_API_KEY=\(tokenResolution == nil ? "missing" : "present") " +
+                    "source=\(tokenSource) MINIMAX_COOKIE=\(cookieResolution == nil ? "missing" : "present") " +
+                    "source=\(cookieSource)"
+            case .alibaba:
+                return Self.apiKeyDebugLine(
+                    label: "ALIBABA_CODING_PLAN_API_KEY",
+                    resolution: ProviderTokenResolver.resolution(for: provider))
+            case .augment:
+                return await Self.debugAugmentLog()
+            case .amp:
+                return await Self.debugAmpLog(
+                    browserDetection: browserDetection,
+                    ampCookieSource: ampCookieSource,
+                    ampCookieHeader: ampCookieHeader)
+            case .ollama:
+                return await Self.debugOllamaLog(
+                    browserDetection: browserDetection,
+                    ollamaCookieSource: ollamaCookieSource,
+                    ollamaCookieHeader: ollamaCookieHeader)
+            case .notion:
+                return await Self.debugNotionLog(
+                    browserDetection: browserDetection,
+                    notionCookieSource: notionCookieSource,
+                    notionCookieHeader: notionCookieHeader,
+                    notionWorkspaceID: notionWorkspaceID)
+            case .warp:
+                return Self.apiKeyDebugLine(
+                    label: "WARP_API_KEY",
+                    resolution: ProviderTokenResolver.resolution(for: provider))
+            case .deepseek:
+                return Self.apiKeyDebugLine(
+                    label: "DEEPSEEK_API_KEY",
+                    resolution: ProviderTokenResolver.resolution(for: .deepseek, environment: deepSeekEnvironment),
+                    configToken: nil,
+                    hasEnvToken: deepSeekHasEnvToken,
+                    hasTokenAccount: deepSeekHasTokenAccount)
+            default:
+                return ProviderDescriptorRegistry.descriptor(for: provider).metadata.debugLogUnavailableMessage
+                    ?? "Debug log not yet implemented"
             }
-            return await claudeDebugExecutionContext.apply {
-                await buildText()
-            }
-        }.value
+        }
+        let text = await Task(priority: .utility, operation: buildText).value
         self.probeLogs[provider.instanceID] = text
         return text
     }
 
-    private func makeClaudeDebugConfiguration(
-        fallbackUsageDataSource: ClaudeUsageDataSource,
-        fallbackWebExtrasEnabled: Bool,
-        fallbackCookieSource: ProviderCookieSource,
-        fallbackCookieHeader: String) async -> ClaudeDebugLogConfiguration
-    {
-        await MainActor.run {
-            let provider: UsageProvider = .claude
-            let sourceMode = self.sourceMode(for: provider)
-            let snapshot = ProviderRegistry.makeSettingsSnapshot(
-                provider: provider,
-                settings: self.settings,
-                tokenOverride: nil)
-            let environment = ProviderRegistry.makeEnvironment(
-                base: self.environmentBase,
-                provider: provider,
-                settings: self.settings,
-                tokenOverride: nil)
-            let claudeSettings = snapshot.claude ?? ProviderSettingsSnapshot.ClaudeProviderSettings(
-                usageDataSource: fallbackUsageDataSource,
-                webExtrasEnabled: fallbackWebExtrasEnabled,
-                cookieSource: fallbackCookieSource,
-                manualCookieHeader: fallbackCookieHeader)
-            return ClaudeDebugLogConfiguration(
-                runtime: CodexBarCore.ProviderRuntime.app,
-                sourceMode: sourceMode,
-                environment: environment,
-                webExtrasEnabled: claudeSettings.webExtrasEnabled,
-                usageDataSource: claudeSettings.usageDataSource,
-                cookieSource: claudeSettings.cookieSource,
-                cookieHeader: claudeSettings.manualCookieHeader ?? "",
-                keepCLISessionsAlive: snapshot.debugKeepCLISessionsAlive)
-        }
-    }
-
-    private struct ClaudeDebugExecutionContext {
-        let interaction: ProviderInteraction
-        let refreshPhase: ProviderRefreshPhase
-        #if DEBUG
-        let keychainServiceOverride: String?
-        let credentialsURLOverride: URL?
-        let testingOverrides: ClaudeOAuthCredentialsStore.TestingOverridesSnapshot
-        let keychainDeniedUntilStoreOverride: ClaudeOAuthKeychainAccessGate.DeniedUntilStore?
-        let keychainPromptModeOverride: ClaudeOAuthKeychainPromptMode?
-        let keychainReadStrategyOverride: ClaudeOAuthKeychainReadStrategy?
-        let cliPathOverride: String?
-        let statusFetchOverride: ClaudeStatusProbe.FetchOverride?
-        #endif
-
-        func apply<T>(_ operation: () async -> T) async -> T {
-            await ProviderInteractionContext.$current.withValue(self.interaction) {
-                await ProviderRefreshContext.$current.withValue(self.refreshPhase) {
-                    #if DEBUG
-                    return await KeychainCacheStore.withServiceOverrideForTesting(self.keychainServiceOverride) {
-                        await ClaudeOAuthCredentialsStore
-                            .withCredentialsURLOverrideForTesting(self.credentialsURLOverride) {
-                                await ClaudeOAuthCredentialsStore
-                                    .withTestingOverridesSnapshotForTask(self.testingOverrides) {
-                                        await ClaudeOAuthKeychainAccessGate
-                                            .withDeniedUntilStoreOverrideForTesting(self
-                                                .keychainDeniedUntilStoreOverride)
-                                            {
-                                                await ClaudeOAuthKeychainPromptPreference
-                                                    .withTaskOverrideForTesting(self.keychainPromptModeOverride) {
-                                                        await ClaudeOAuthKeychainReadStrategyPreference
-                                                            .withTaskOverrideForTesting(self
-                                                                .keychainReadStrategyOverride)
-                                                            {
-                                                                await ClaudeCLIResolver
-                                                                    .withResolvedBinaryPathOverrideForTesting(self
-                                                                        .cliPathOverride)
-                                                                    {
-                                                                        await ClaudeStatusProbe
-                                                                            .withFetchOverrideForTesting(self
-                                                                                .statusFetchOverride)
-                                                                            {
-                                                                                await operation()
-                                                                            }
-                                                                    }
-                                                            }
-                                                    }
-                                            }
-                                    }
-                            }
-                    }
-                    #else
-                    return await operation()
-                    #endif
-                }
-            }
-        }
-    }
-
-    private func currentClaudeDebugExecutionContext() -> ClaudeDebugExecutionContext {
-        #if DEBUG
-        ClaudeDebugExecutionContext(
-            interaction: ProviderInteractionContext.current,
-            refreshPhase: ProviderRefreshContext.current,
-            keychainServiceOverride: KeychainCacheStore.currentServiceOverrideForTesting,
-            credentialsURLOverride: ClaudeOAuthCredentialsStore.currentCredentialsURLOverrideForTesting,
-            testingOverrides: ClaudeOAuthCredentialsStore.currentTestingOverridesSnapshotForTask,
-            keychainDeniedUntilStoreOverride: ClaudeOAuthKeychainAccessGate.currentDeniedUntilStoreOverrideForTesting,
-            keychainPromptModeOverride: ClaudeOAuthKeychainPromptPreference.currentTaskOverrideForTesting,
-            keychainReadStrategyOverride: ClaudeOAuthKeychainReadStrategyPreference.currentTaskOverrideForTesting,
-            cliPathOverride: ClaudeCLIResolver.currentResolvedBinaryPathOverrideForTesting,
-            statusFetchOverride: ClaudeStatusProbe.currentFetchOverrideForTesting)
-        #else
-        ClaudeDebugExecutionContext(
-            interaction: ProviderInteractionContext.current,
-            refreshPhase: ProviderRefreshContext.current)
-        #endif
+    private func makeClaudeDebugConfiguration() -> ClaudeDebugLogConfiguration {
+        let provider: UsageProvider = .claude
+        let sourceMode = self.sourceMode(for: provider)
+        let snapshot = ProviderRegistry.makeSettingsSnapshot(
+            provider: provider,
+            settings: self.settings,
+            tokenOverride: nil)
+        let environment = ProviderRegistry.makeEnvironment(
+            base: self.environmentBase,
+            provider: provider,
+            settings: self.settings,
+            tokenOverride: nil)
+        let claudeSettings = snapshot.claude ?? ProviderSettingsSnapshot.ClaudeProviderSettings(
+            usageDataSource: self.settings.claudeUsageDataSource,
+            webExtrasEnabled: self.settings.claudeWebExtrasEnabled,
+            cookieSource: self.settings.claudeCookieSource,
+            manualCookieHeader: self.settings.claudeCookieHeader)
+        return ClaudeDebugLogConfiguration(
+            runtime: CodexBarCore.ProviderRuntime.app,
+            sourceMode: sourceMode,
+            environment: environment,
+            webExtrasEnabled: claudeSettings.webExtrasEnabled,
+            usageDataSource: claudeSettings.usageDataSource,
+            cookieSource: claudeSettings.cookieSource,
+            cookieHeader: claudeSettings.manualCookieHeader ?? "",
+            keepCLISessionsAlive: snapshot.debugKeepCLISessionsAlive)
     }
 
     private static func debugCursorLog(
@@ -1376,38 +1254,41 @@ extension UsageStore {
     }
 
     func detectVersions() {
-        let enabled = Set(self.settings.enabledProvidersOrdered(metadataByProvider: self.providerMetadata))
+        let enabled = Set(self.enabledProvidersForDisplay())
         self.versionDetectionProviders = enabled
         let implementations = Self.versionDetectionImplementations(
             enabled: Set(enabled.compactMap(\.firstPartyProvider)))
         // Provider-specific by design: only Claude's version probe is background-gated and needs recovery handling.
         let probesClaude = implementations.contains { $0.id == .claude }
         let browserDetection = self.browserDetection
+        let claudeVersionState = ProviderVersionDetector.claudeState
         self.versionDetectionTask = Task { @MainActor [weak self] in
             let detection = await Task.detached { () -> (
                 resolved: [UsageProvider: String],
                 claudeBinaryResolvable: Bool) in
-                var resolved: [UsageProvider: String] = [:]
-                await withTaskGroup(of: (UsageProvider, String?).self) { group in
-                    for implementation in implementations {
-                        let context = ProviderVersionContext(
-                            provider: implementation.id,
-                            browserDetection: browserDetection)
-                        group.addTask {
-                            await (implementation.id, implementation.detectVersion(context: context))
+                await ProviderVersionDetector.$claudeState.withValue(claudeVersionState) {
+                    var resolved: [UsageProvider: String] = [:]
+                    await withTaskGroup(of: (UsageProvider, String?).self) { group in
+                        for implementation in implementations {
+                            let context = ProviderVersionContext(
+                                provider: implementation.id,
+                                browserDetection: browserDetection)
+                            group.addTask {
+                                await (implementation.id, implementation.detectVersion(context: context))
+                            }
+                        }
+                        for await (provider, version) in group {
+                            guard let version, !version.isEmpty else { continue }
+                            resolved[provider] = version
                         }
                     }
-                    for await (provider, version) in group {
-                        guard let version, !version.isEmpty else { continue }
-                        resolved[provider] = version
-                    }
+                    // Provider-specific by design: disabled providers must not be probed (#2267), so the
+                    // Claude binary resolves only when Claude was in this run and its probe returned nil.
+                    let claudeBinaryResolvable = probesClaude
+                        && resolved[.claude] == nil
+                        && ProviderVersionDetector.claudeBinaryResolvable()
+                    return (resolved, claudeBinaryResolvable)
                 }
-                // Provider-specific by design: disabled providers must not be probed (#2267), so the
-                // Claude binary resolves only when Claude was in this run and its probe returned nil.
-                let claudeBinaryResolvable = probesClaude
-                    && resolved[.claude] == nil
-                    && ProviderVersionDetector.claudeBinaryResolvable()
-                return (resolved, claudeBinaryResolvable)
             }.value
             guard let self else { return }
             let resolved = detection.resolved
@@ -1415,11 +1296,7 @@ extension UsageStore {
             let claudeID = UsageProvider.claude.instanceID
             // A gated or failed Claude probe preserves a user-initiated recovery while the binary still resolves.
             // A missing/uninstalled binary clears the version so stale data does not survive CLI removal.
-            if probesClaude,
-               resolved[.claude] == nil,
-               detection.claudeBinaryResolvable,
-               let recoveredClaudeVersion = self.versions[claudeID]
-            {
+            if detection.claudeBinaryResolvable, let recoveredClaudeVersion = self.versions[claudeID] {
                 versions[claudeID] = recoveredClaudeVersion
             }
             self.versions = versions
@@ -1444,13 +1321,17 @@ extension UsageStore {
         }
 
         if Self.tokenCostRequiresProviderSnapshot(provider) {
-            if self.tokenSnapshotPublicationForCurrentProviderConfig(for: provider) != nil {
+            let current = self.tokenSnapshotPublicationForCurrentProviderConfig(for: provider) != nil
+            if !current, self.tokenSnapshotPublications[provider.instanceID] != nil {
+                self.clearTokenSnapshot(for: provider)
+            }
+            if self.tokenErrors[provider.instanceID] != nil {
                 self.tokenErrors[provider.instanceID] = nil
+            }
+            if current {
                 self.tokenFailureGates[provider.instanceID]?.recordSuccess()
                 self.persistWidgetSnapshot(reason: "token-usage")
             } else {
-                self.clearTokenSnapshot(for: provider)
-                self.tokenErrors[provider.instanceID] = nil
                 self.tokenFailureGates[provider.instanceID]?.reset()
             }
             return
@@ -1469,7 +1350,7 @@ extension UsageStore {
             return
         }
 
-        guard await self.refreshPiHistoryScope(for: provider),
+        guard let piContexts = await self.piContextsForTokenRefresh(for: provider),
               !self.tokenRefreshInFlight.contains(provider.instanceID) else { return }
 
         let now = Date()
@@ -1499,7 +1380,10 @@ extension UsageStore {
         self.lastTokenFetchAt[provider.instanceID] = now
         self.lastTokenFetchScope[provider.instanceID] = costScopeSignature
         self.tokenRefreshInFlight.insert(provider.instanceID)
-        defer { self.tokenRefreshInFlight.remove(provider.instanceID) }
+        defer {
+            self.tokenRefreshInFlight.remove(provider.instanceID)
+            self.scheduleMemoryPressureRelief()
+        }
 
         if let override = self._test_tokenUsageRefreshOverride {
             await override(provider, force)
@@ -1531,7 +1415,8 @@ extension UsageStore {
                 codexHomePath: costScope.codexHomePath,
                 historyDays: historyDays,
                 cursorCookieHeaderOverride: cursorCookieHeaderOverride,
-                includePiSessions: self.shouldIncludePiSessionsInTokenSnapshot(for: provider))
+                includePiSessions: self.shouldIncludePiSessionsInTokenSnapshot(for: provider),
+                piSessionProcessContexts: piContexts)
             try self.commitTokenUsageResult(result, context: refreshContext)
         } catch {
             guard self.tokenRefreshPublicationDisposition(
@@ -1596,6 +1481,7 @@ extension UsageStore {
 
     func noteMenuOpened(at date: Date = Date()) {
         self.lastMenuOpenAt = date
+        self.startHistories()
         self.advanceAdaptiveTimerIfEarlier(at: date)
     }
 }

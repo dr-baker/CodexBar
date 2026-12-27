@@ -90,7 +90,10 @@ extension UsageStore {
         let priority: TaskPriority = mode == .accelerated ? .utility : .background
         self.spendDashboardCodexCostCatchUpTask = Task(priority: priority) { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.finishSpendDashboardCodexCostCatchUp(context: context) }
+            defer {
+                self.scheduleMemoryPressureRelief()
+                self.finishSpendDashboardCodexCostCatchUp(context: context)
+            }
             await self.runSpendDashboardCodexCostCatchUp(context: context)
         }
     }
@@ -152,6 +155,7 @@ extension UsageStore {
         publish(statuses.values.contains(where: \.pending) ? .indexing : .complete)
 
         var didChangeCache = false
+        var rotation = context.accounts
         func checkContinuation() throws {
             guard self.spendDashboardCodexCostCatchUpContextIsCurrent(context) else { throw CancellationError() }
             if self.spendDashboardCodexCostCatchUpStopRequested {
@@ -169,7 +173,7 @@ extension UsageStore {
             do {
                 try checkContinuation()
 
-                guard let account = context.accounts.first(where: {
+                guard let index = rotation.firstIndex(where: {
                     statuses[$0.cacheIdentity]?.pending == true
                         && !stalledCacheIdentities.contains($0.cacheIdentity)
                 }) else {
@@ -180,6 +184,8 @@ extension UsageStore {
                     return
                 }
 
+                let account = rotation.remove(at: index)
+                rotation.append(account)
                 let decision = self.codexCostCatchUpDecision(
                     mode: self.spendDashboardCodexCostCatchUpMode,
                     previousActiveDuration: previousActiveDuration,
@@ -225,12 +231,15 @@ extension UsageStore {
                     } else {
                         stalledCacheIdentities.insert(account.cacheIdentity)
                     }
-                } else {
-                    stalledCacheIdentities.remove(account.cacheIdentity)
                 }
 
                 guard self.spendDashboardCodexCostCatchUpContextIsCurrent(context) else { return }
                 let isPending = statuses.values.contains(where: \.pending)
+                if nextStatus.pending, let updated = nextStatus.staleSnapshotUpdatedAt,
+                   let previous = previousStatus?.staleSnapshotUpdatedAt, updated > previous
+                {
+                    self.spendDashboardCodexCostCatchUpRevision &+= 1
+                }
                 publish(isPending ? .indexing : .complete)
                 try checkContinuation()
             } catch is CancellationError {

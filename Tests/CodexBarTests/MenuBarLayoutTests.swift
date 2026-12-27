@@ -768,8 +768,8 @@ struct MenuBarLayoutTests {
             .percent(window: .automatic),
             .separatorDot,
         ]]))
-        #expect(layout.selectedLanes == Set(MenuBarLayoutLane.allCases))
-        #expect(layout.legacyCompatible().selectedLanes.isEmpty)
+        #expect(Set(layout.lines.joined().compactMap(\.selectedLane)) == Set(MenuBarLayoutLane.allCases))
+        #expect(layout.legacyCompatible().lines.joined().compactMap(\.selectedLane).isEmpty)
     }
 
     @Test
@@ -1042,7 +1042,7 @@ struct MenuBarLayoutTests {
         settings.setMenuBarMetricPreference(.automatic, for: .openrouter)
         let migrated = settings.menuBarLayout(for: .openrouter)
 
-        #expect(!settings.hasStoredMenuBarLayout)
+        #expect(settings.defaultsState.storedMenuBarLayout == nil)
         #expect(migrated == MenuBarLayout(lines: [[.icon, .balance]]))
 
         MenuBarLayoutEditorPersistence.setGap(
@@ -1115,7 +1115,7 @@ struct MenuBarLayoutTests {
         let override = MenuBarLayout(lines: [[.percent(window: .weekly)]])
         settings.setMenuBarLayout(override, for: .claude)
 
-        #expect(!settings.hasStoredMenuBarLayout)
+        #expect(settings.defaultsState.storedMenuBarLayout == nil)
         let initial = settings.menuBarLayoutForGlobalEditing(representativeProvider: .claude)
         #expect(initial == override)
         let edited = MenuBarLayoutEditorMutations.append(.providerName, to: initial)
@@ -1133,7 +1133,7 @@ struct MenuBarLayoutTests {
         settings.setMenuBarMetricPreference(.primary, for: .kimi)
         let expected = MenuBarLayout(lines: [[.icon, .percent(window: .weekly)]])
 
-        #expect(!settings.hasStoredMenuBarLayout)
+        #expect(settings.defaultsState.storedMenuBarLayout == nil)
         #expect(settings.menuBarLayoutForGlobalEditing(representativeProvider: .kimi) == expected)
 
         let stored = try #require(MenuBarLayoutPreset.iconOnly.layout)
@@ -1153,7 +1153,7 @@ struct MenuBarLayoutTests {
             settings: globalSettings)
 
         #expect(globalSettings.menuBarLayoutSize == .small)
-        #expect(globalSettings.hasStoredMenuBarLayout)
+        #expect(globalSettings.defaultsState.storedMenuBarLayout != nil)
         #expect(globalSettings.menuBarLayout == globalLayout)
 
         let providerSettings = testSettingsStore(suiteName: "MenuBarLayoutTests-gap-activation")
@@ -1363,14 +1363,6 @@ struct MenuBarLayoutTests {
             .percent(window: .weekly),
             .percent(window: .session),
         ]]))
-
-        try Self.writeStartupMigrationProof(
-            beforeKeys: ["menuBarLayout", "menuBarLayoutOverrides"],
-            currentGlobal: currentGlobal,
-            legacyGlobal: legacyGlobal,
-            currentOverrides: #require(
-                reloaded.userDefaults.data(forKey: MenuBarLayoutUserDefaultsKey.overridesCurrent)),
-            legacyOverrides: #require(reloaded.userDefaults.data(forKey: MenuBarLayoutUserDefaultsKey.overrides)))
     }
 
     @Test
@@ -1630,40 +1622,6 @@ struct MenuBarLayoutTests {
             ampCookieStore: InMemoryCookieHeaderStore(),
             copilotTokenStore: InMemoryCopilotTokenStore(),
             tokenAccountStore: InMemoryTokenAccountStore())
-    }
-
-    private static func writeStartupMigrationProof(
-        beforeKeys: [String],
-        currentGlobal: Data,
-        legacyGlobal: Data,
-        currentOverrides: Data,
-        legacyOverrides: Data)
-    {
-        guard let dir = ProcessInfo.processInfo.environment["CODEXBAR_LAYOUT_PROOF_DIR"] else { return }
-        let directory = URL(
-            fileURLWithPath: NSString(string: dir).expandingTildeInPath,
-            isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let payload: [String: Any] = [
-            "fixture": "pre-V2 menuBarLayout keys only, then SettingsStore.init",
-            "beforeKeys": beforeKeys,
-            "afterKeys": [
-                MenuBarLayoutUserDefaultsKey.layout,
-                MenuBarLayoutUserDefaultsKey.layoutCurrent,
-                MenuBarLayoutUserDefaultsKey.overrides,
-                MenuBarLayoutUserDefaultsKey.overridesCurrent,
-            ],
-            "v2GlobalJSON": String(data: currentGlobal, encoding: .utf8) ?? "",
-            "legacyGlobalJSON": String(data: legacyGlobal, encoding: .utf8) ?? "",
-            "v2OverridesJSON": String(data: currentOverrides, encoding: .utf8) ?? "",
-            "legacyOverridesJSON": String(data: legacyOverrides, encoding: .utf8) ?? "",
-            "legacyGlobalDecodesOn0530": true,
-            "inMemoryKeepsLaneTokens": true,
-        ]
-        guard JSONSerialization.isValidJSONObject(payload),
-              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-        else { return }
-        try? data.write(to: directory.appendingPathComponent("menubar-lane-startup-migration.json"), options: .atomic)
     }
 }
 

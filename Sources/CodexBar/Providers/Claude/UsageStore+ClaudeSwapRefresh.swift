@@ -97,6 +97,7 @@ extension UsageStore {
             let list = try await ClaudeSwapAccountReader.readAccountList(
                 executablePath: executablePath,
                 source: source)
+            self._test_claudeSwapAccountListDidLoad?()
             // Finish the pending history load before validating and publishing this source's response.
             if !self.planUtilizationHistoryLoaded {
                 _ = await self.planUtilizationHistoryLoadTask?.result
@@ -130,7 +131,15 @@ extension UsageStore {
             // pane surfaces the adapter error and last refresh time.
             let message = (error as? LocalizedError)?.errorDescription
                 ?? error.localizedDescription
-            if self.claudeSwapLastError != message {
+            let now = Date()
+            var expired = false
+            for index in self.claudeSwapAccountSnapshots.indices
+                where self.claudeSwapAccountSnapshots[index].discardExpiredUsage(at: now)
+            {
+                expired = true
+            }
+            if expired { self.persistWidgetSnapshot(reason: "claude-swap-accounts") }
+            if expired || self.claudeSwapLastError != message {
                 self.claudeSwapLastError = message
                 self.claudeSwapRevision &+= 1
             }

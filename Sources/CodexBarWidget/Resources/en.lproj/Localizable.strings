@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Fuel Pack";
 "Gemini Models" = "Gemini Models";
+"Included API" = "Included API";
 "Inference" = "Inference";
 "Key allowance" = "Key allowance";
 "Kilo Pass" = "Kilo Pass";
@@ -126,7 +127,6 @@
 "Refill" = "Refill";
 "Remaining budget compared with an ideal steady burn rate." = "Remaining budget compared with an ideal steady burn rate.";
 "Requests" = "Requests";
-"Reset: %@" = "Reset: %@";
 "Resets %@" = "Resets %@";
 "Resets in" = "Resets in";
 "Resets in %@" = "Resets in %@";
@@ -165,6 +165,7 @@
 "Total" = "Total";
 "Two quota burn-down charts in one tile." = "Two quota burn-down charts in one tile.";
 "Unavailable account" = "Unavailable account";
+"Unlimited" = "Unlimited";
 "Usage" = "Usage";
 "Usage history chart with recent totals." = "Usage history chart with recent totals.";
 "Usage limit" = "Usage limit";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Weekly (7-day)";
 "Weekly Window" = "Weekly Window";
 "Weekly quota" = "Weekly quota";
-"Weekly tokens" = "Weekly tokens";
 "Window" = "Window";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "after reset";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "budget spent";
 "conserving" = "conserving";

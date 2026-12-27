@@ -224,7 +224,10 @@ struct MistralUsageParserTests {
         #expect(snapshot.currency == "EUR")
     }
 
-    @Test(arguments: ["{}", #"{"currency":"   ","currency_symbol":"  "}"#])
+    @Test(arguments: [
+        #"{"completion":{"models":{}}}"#,
+        #"{"currency":"   ","currency_symbol":"  ","completion":{"models":{}}}"#,
+    ])
     func `missing currency stays explicitly unknown`(json: String) throws {
         let snapshot = try MistralUsageFetcher.parseResponse(data: Data(json.utf8), updatedAt: Date())
 
@@ -1012,37 +1015,17 @@ struct MistralUsageSnapshotConversionTests {
 }
 
 struct MistralStrategyTests {
-    private struct StubClaudeFetcher: ClaudeUsageFetching {
-        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-            throw ClaudeUsageError.parseFailed("stub")
-        }
-
-        func debugRawProbe(model _: String) async -> String {
-            "stub"
-        }
-
-        func detectVersion() -> String? {
-            nil
-        }
-    }
-
     private func makeContext(
         sourceMode: ProviderSourceMode = .auto,
         settings: ProviderSettingsSnapshot? = nil,
         env: [String: String] = [:]) -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
             settings: settings,
-            fetcher: UsageFetcher(environment: env),
-            claudeFetcher: StubClaudeFetcher(),
             browserDetection: browserDetection)
     }
 
@@ -1086,7 +1069,7 @@ struct MistralStrategyTests {
     }
 
     @Test
-    func `strategy never falls back (single strategy provider)`() {
+    func `web keeps its error without a configured key`() {
         let strategy = MistralWebFetchStrategy()
         let context = self.makeContext()
         let shouldFallback = strategy.shouldFallback(
@@ -1103,7 +1086,7 @@ struct MistralStrategyTests {
         #expect(descriptor.metadata.cliName == "mistral")
         #expect(descriptor.metadata.defaultEnabled == false)
         #expect(descriptor.cli.name == "mistral")
-        #expect(descriptor.fetchPlan.sourceModes == [.auto, .web])
+        #expect(descriptor.fetchPlan.sourceModes == [.auto, .web, .api])
         #expect(descriptor.branding.iconResourceName == "ProviderIcon-mistral")
         #expect(descriptor.tokenCost.supportsTokenCost)
     }

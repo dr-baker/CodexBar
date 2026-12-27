@@ -6,6 +6,81 @@ import Testing
 @Suite(.serialized)
 struct CodexBarConfigMigratorTests {
     @Test
+    func `first launch preserves legacy order toggles and cookie precedence in saved bytes`() throws {
+        let store = testConfigStore(suiteName: "legacy-order-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent()) }
+        let defaults = InMemoryUserDefaults(values: [
+            "providerOrder": ["claude", "unknown", "claude", "codex"],
+            "providerToggles": ["claude": false, "codex": true],
+            "codexCookieSource": "manual",
+            "openAIWebAccessEnabled": false,
+        ])
+        var expected = CodexBarConfig.makeDefault().normalized()
+        var claude = try #require(expected.providerConfig(for: .claude))
+        claude.enabled = false
+        claude.claudeResetCreditsVisibilityMigrated = true
+        var codex = try #require(expected.providerConfig(for: .codex))
+        codex.enabled = true
+        codex.cookieSource = .manual
+        expected.providers = [claude, codex] + expected.providers.filter { $0.id != .claude && $0.id != .codex }
+
+        let stores = Self.legacyStores(secrets: CountingLegacySecretStore(), accountStore: CountingTokenAccountStore())
+        _ = try Self.migrate(configStore: store, defaults: defaults, stores: stores)
+        #expect(try Data(contentsOf: store.fileURL) == store.encodedData(for: expected))
+    }
+
+    @Test
+    func `startup migration preserves a concurrent secret rotation without clearing legacy stores`() throws {
+        let store = testConfigStore(suiteName: "migration-race-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent()) }
+        let original = CodexBarConfig.makeDefault()
+        try store.save(original)
+        var rotated = original
+        var provider = try #require(rotated.providerConfig(for: .fireworks))
+        provider.pluginSecrets = ["TOKEN": "synthetic-rotated"]
+        rotated.setProviderConfig(provider)
+        let secrets = CountingLegacySecretStore(token: "synthetic-legacy")
+        secrets.beforeNextLoad = { try store.save(rotated) }
+        let result = try CodexBarConfigMigrator.loadOrMigrate(
+            configStore: store,
+            userDefaults: InMemoryUserDefaults(),
+            keychainAccessDisabled: false,
+            stores: Self.legacyStores(secrets: secrets, accountStore: CountingTokenAccountStore()))
+        #expect(try store.load()?.providerConfig(for: .fireworks)?.pluginSecrets?["TOKEN"] == "synthetic-rotated")
+        #expect(result.config.providerConfig(for: .fireworks)?.pluginSecrets?["TOKEN"] == "synthetic-rotated")
+        #expect(secrets.clearAttempts == 0)
+    }
+
+    @Test
+    func `completed legacy migrations erase retired Antigravity accounts in each config file`() throws {
+        let defaults = InMemoryUserDefaults(values: [CodexBarConfigMigrator.legacyMigrationCompletedKey: true])
+        let stores = Self.legacyStores(secrets: CountingLegacySecretStore(), accountStore: CountingTokenAccountStore())
+        let account = ProviderTokenAccount(
+            id: UUID(), label: "Retired", token: "synthetic-retired", addedAt: 0, lastUsed: nil)
+        var claude = ProviderConfig(id: .claude)
+        claude.claudeResetCreditsVisibilityMigrated = true
+        let raw = CodexBarConfig(providers: [
+            ProviderConfig(
+                id: .antigravity,
+                source: .oauth,
+                tokenAccounts: ProviderTokenAccountData(version: 1, accounts: [account], activeIndex: 0)),
+            claude,
+        ])
+        for _ in 0..<2 {
+            let store = testConfigStore(suiteName: "antigravity-retirement-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent()) }
+            try FileManager.default.createDirectory(
+                at: store.fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            try raw.encodedData().write(to: store.fileURL)
+            _ = try Self.migrate(configStore: store, defaults: defaults, stores: stores)
+            let saved = try CodexBarConfig.decode(from: Data(contentsOf: store.fileURL))
+            #expect(saved.providerConfig(for: .antigravity)?.source == .auto)
+            #expect(saved.providerConfig(for: .antigravity)?.tokenAccounts == nil)
+        }
+    }
+
+    @Test
     func `shared legacy migration preserves provider fields and configured values`() throws {
         let defaults = InMemoryUserDefaults(values: [
             "minimaxAPIRegion": "cn",
@@ -227,11 +302,9 @@ struct CodexBarConfigMigratorTests {
 
     @Test(arguments: [false, true])
     @MainActor
-    func `settings applies stored keychain policy before legacy migration`(disabled: Bool) throws {
+    func `settings applies stored keychain policy before legacy migration`(disabled: Bool) {
         let suite = "CodexBarConfigMigratorTests-keychain-startup-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
-        defaults.set(disabled, forKey: "debugDisableKeychainAccess")
+        let defaults = InMemoryUserDefaults(values: ["debugDisableKeychainAccess": disabled])
 
         let previousOverride = KeychainAccessGate.currentOverrideForTesting
         defer {
@@ -271,9 +344,7 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy Moonshot key is bound to its selected region`() throws {
         let suite = "CodexBarConfigMigratorTests-moonshot-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
         var config = CodexBarConfig.makeDefault()
         config.setProviderConfig(ProviderConfig(
@@ -290,16 +361,14 @@ struct CodexBarConfigMigratorTests {
                 secrets: CountingLegacySecretStore(),
                 accountStore: CountingTokenAccountStore()))
 
-        #expect(migrated.providerConfig(for: .moonshot)?.apiKeyRegion == MoonshotRegion.china.rawValue)
+        #expect(migrated.config.providerConfig(for: .moonshot)?.apiKeyRegion == MoonshotRegion.china.rawValue)
         #expect(try configStore.load()?.providerConfig(for: .moonshot)?.apiKeyRegion == MoonshotRegion.china.rawValue)
     }
 
     @Test
     func `legacy secret migration completion flag skips repeated scans`() throws {
         let suite = "CodexBarConfigMigratorTests-skip-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let secrets = CountingLegacySecretStore()
         let accountStore = CountingTokenAccountStore()
@@ -323,9 +392,7 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy migration completion waits for successful cleanup`() throws {
         let suite = "CodexBarConfigMigratorTests-cleanup-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let secrets = CountingLegacySecretStore(token: "legacy-token", throwOnStore: true)
         let accountStore = CountingTokenAccountStore()
@@ -349,9 +416,7 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy stores are kept when migrated config save fails`() throws {
         let suite = "CodexBarConfigMigratorTests-save-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("codexbar-tests", isDirectory: true)
@@ -385,9 +450,7 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `all legacy load failures defer cleanup and retry on the next launch`() throws {
         let suite = "CodexBarConfigMigratorTests-load-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let secrets = CountingLegacySecretStore(throwOnLoad: true)
         let accountStore = CountingTokenAccountStore(throwOnLoad: true)
@@ -423,9 +486,7 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `mixed legacy load results persist successes without clearing until retry succeeds`() throws {
         let suite = "CodexBarConfigMigratorTests-mixed-load-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
 
         let readableSecrets = CountingLegacySecretStore(token: "legacy-token")
         let unreadableSecrets = CountingLegacySecretStore(throwOnLoad: true)
@@ -442,7 +503,7 @@ struct CodexBarConfigMigratorTests {
             keychainAccessDisabled: false,
             stores: stores)
 
-        #expect(first.providerConfig(for: .zai)?.apiKey == "legacy-token")
+        #expect(first.config.providerConfig(for: .zai)?.apiKey == "legacy-token")
         #expect(try configStore.load()?.providerConfig(for: .zai)?.apiKey == "legacy-token")
         #expect(readableSecrets.clearAttempts == 0)
         #expect(unreadableSecrets.clearAttempts == 0)
@@ -469,8 +530,7 @@ struct CodexBarConfigMigratorTests {
         hidesToken: Bool) throws
     {
         let suite = "CodexBarConfigMigratorTests-deferred-keychain-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set("fixture-cookie=manual", forKey: "kimiManualCookieHeader")
         let configStore = testConfigStore(suiteName: suite)
         let secrets = CountingLegacySecretStore(token: "legacy-fixture-token")
@@ -483,7 +543,7 @@ struct CodexBarConfigMigratorTests {
             keychainAccessDisabled: true,
             stores: stores)
 
-        #expect(deferred.providerConfig(for: .kimi)?.cookieHeader != nil)
+        #expect(deferred.config.providerConfig(for: .kimi)?.cookieHeader != nil)
         #expect(try configStore.load()?.providerConfig(for: .kimi)?.cookieHeader != nil)
         #expect(!defaults.bool(forKey: Self.legacyMigrationCompletedKey))
         #expect(secrets.clearAttempts == 0)
@@ -507,7 +567,7 @@ struct CodexBarConfigMigratorTests {
             configStore: configStore,
             userDefaults: defaults,
             keychainAccessDisabled: false,
-            stores: stores)
+            stores: stores).config
     }
 
     private static func legacyStores(
@@ -534,7 +594,8 @@ struct CodexBarConfigMigratorTests {
 }
 
 private final class CountingLegacySecretStore: ZaiTokenStoring, SyntheticTokenStoring, CookieHeaderStoring,
-    MiniMaxCookieStoring, MiniMaxAPITokenStoring, KimiTokenStoring, CopilotTokenStoring,
+    MiniMaxCookieStoring, MiniMaxAPITokenStoring, KimiTokenStoring,
+    CopilotTokenStoring,
     @unchecked Sendable
 {
     private let lock = NSLock()
@@ -542,6 +603,7 @@ private final class CountingLegacySecretStore: ZaiTokenStoring, SyntheticTokenSt
     var throwOnLoad: Bool
     var throwOnStore: Bool
     var hideTokenOnLoad = false
+    var beforeNextLoad: (() throws -> Void)?
     private(set) var loadCount = 0
     private(set) var clearAttempts = 0
     private(set) var keychainAccessOverridesAtLoad: [Bool?] = []
@@ -555,6 +617,9 @@ private final class CountingLegacySecretStore: ZaiTokenStoring, SyntheticTokenSt
     func loadToken() throws -> String? {
         self.lock.lock()
         defer { self.lock.unlock() }
+        let beforeLoad = self.beforeNextLoad
+        self.beforeNextLoad = nil
+        try beforeLoad?()
         self.loadCount += 1
         self.keychainAccessOverridesAtLoad.append(KeychainAccessGate.currentOverrideForTesting)
         if self.throwOnLoad {
@@ -610,12 +675,6 @@ private final class CountingTokenAccountStore: ProviderTokenAccountStoring, @unc
             throw TestStoreError.loadFailed
         }
         return [:]
-    }
-
-    func storeAccounts(_: [UsageProvider: ProviderTokenAccountData]) throws {}
-
-    func ensureFileExists() throws -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("codexbar-empty-accounts.json")
     }
 }
 

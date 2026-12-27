@@ -12,20 +12,20 @@ public enum MiMoSettingsError: LocalizedError, Sendable, Equatable {
         switch self {
         case let .missingCookie(details):
             [
-                "No Xiaomi MiMo browser session found. Log in at platform.xiaomimimo.com first.",
+                "No Xiaomi MiMo browser session found. Log in at mimo.mi.com first.",
                 details,
             ]
                 .compactMap(\.self)
                 .joined(separator: " ")
         case .invalidCookie:
-            "Xiaomi MiMo requires the api-platform_serviceToken and userId cookies."
+            "Xiaomi MiMo requires the mimo-mi-st_serviceToken and userId cookies."
         case let .invalidEndpointOverride(key):
             "Xiaomi MiMo endpoint override \(key) must use HTTPS or a bare host."
         }
     }
 }
 
-public enum MiMoUsageError: LocalizedError, Sendable {
+public enum MiMoUsageError: LocalizedError, Sendable, ProviderAuthenticationFailure {
     case invalidCredentials
     case loginRequired
     case parseFailed(String)
@@ -43,6 +43,13 @@ public enum MiMoUsageError: LocalizedError, Sendable {
             "Xiaomi MiMo request failed: \(message)"
         }
     }
+
+    package var isAuthenticationFailure: Bool {
+        switch self {
+        case .loginRequired, .invalidCredentials: true
+        default: false
+        }
+    }
 }
 
 public enum MiMoSettingsReader {
@@ -54,14 +61,14 @@ public enum MiMoSettingsReader {
         {
             return url
         }
-        return URL(string: "https://platform.xiaomimimo.com/api/v1")!
+        return URL(string: "https://mimo.mi.com/api/v1")!
     }
 
     public static func validateEndpointOverrides(
         environment: [String: String] = ProcessInfo.processInfo.environment) throws
     {
-        guard let override = self.cleaned(environment[self.apiURLKey]) else { return }
-        guard ProviderEndpointOverrideValidator.normalizedHTTPSURL(from: override) == nil else { return }
+        guard let override = self.cleaned(environment[self.apiURLKey]),
+              ProviderEndpointOverrideValidator.normalizedHTTPSURL(from: override) == nil else { return }
         throw MiMoSettingsError.invalidEndpointOverride(self.apiURLKey)
     }
 
@@ -85,16 +92,11 @@ public enum MiMoUsageFetcher {
         }
         try MiMoSettingsReader.validateEndpointOverrides(environment: environment)
 
-        let balanceURL = MiMoSettingsReader.apiURL(environment: environment).appendingPathComponent("balance")
-        let tokenDetailURL = MiMoSettingsReader.apiURL(environment: environment)
-            .appendingPathComponent("tokenPlan/detail")
-        let tokenUsageURL = MiMoSettingsReader.apiURL(environment: environment)
-            .appendingPathComponent("tokenPlan/usage")
-
+        let base = MiMoSettingsReader.apiURL(environment: environment)
         let payloads = try await self.fetchPayloads(
-            balanceURL: balanceURL,
-            tokenDetailURL: tokenDetailURL,
-            tokenUsageURL: tokenUsageURL,
+            balanceURL: base.appendingPathComponent("balance"),
+            tokenDetailURL: base.appendingPathComponent("tokenPlan/detail"),
+            tokenUsageURL: base.appendingPathComponent("tokenPlan/usage"),
             cookie: normalizedCookie,
             transport: transport)
 
@@ -172,8 +174,8 @@ public enum MiMoUsageFetcher {
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         request.setValue("UTC+01:00", forHTTPHeaderField: "x-timeZone")
-        request.setValue("https://platform.xiaomimimo.com", forHTTPHeaderField: "Origin")
-        request.setValue("https://platform.xiaomimimo.com/#/console/balance", forHTTPHeaderField: "Referer")
+        request.setValue("https://mimo.mi.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://mimo.mi.com/platform/console/balance", forHTTPHeaderField: "Referer")
         request.setValue(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
@@ -183,19 +185,16 @@ public enum MiMoUsageFetcher {
 
         switch response.statusCode {
         case 200:
-            break
+            guard response.response.mimeType?.lowercased() != "text/html" else { throw MiMoUsageError.loginRequired }
+            return response.data
         // Expired browser sessions can redirect API requests to the login flow.
-        case 300..<400:
-            throw MiMoUsageError.loginRequired
-        case 401:
+        case 300..<400, 401:
             throw MiMoUsageError.loginRequired
         case 403:
             throw MiMoUsageError.invalidCredentials
         default:
             throw MiMoUsageError.networkError("HTTP \(response.statusCode)")
         }
-
-        return response.data
     }
 
     static func parseCombinedSnapshot(
@@ -205,36 +204,31 @@ public enum MiMoUsageFetcher {
         now: Date = Date()) throws -> MiMoUsageSnapshot
     {
         let balanceSnapshot = try self.parseUsageSnapshot(from: balanceData, now: now)
-        let planDetail: (planCode: String?, periodEnd: Date?, expired: Bool) = {
-            guard let data = tokenDetailData, let result = try? self.parseTokenPlanDetail(from: data) else {
-                return (planCode: nil, periodEnd: nil, expired: false)
-            }
-            return result
-        }()
-        let planUsage: (used: Int, limit: Int, percent: Double) = {
-            guard let data = tokenUsageData, let result = try? self.parseTokenPlanUsage(from: data) else {
-                return (used: 0, limit: 0, percent: 0)
-            }
-            return result
-        }()
+        let planDetail = tokenDetailData.flatMap { try? self.parseTokenPlanDetail(from: $0) }
+        let planUsage = tokenUsageData.flatMap { try? self.parseTokenPlanUsage(from: $0) }
 
         return MiMoUsageSnapshot(
             balance: balanceSnapshot.balance,
             currency: balanceSnapshot.currency,
             cashBalance: balanceSnapshot.cashBalance,
             giftBalance: balanceSnapshot.giftBalance,
-            planCode: planDetail.planCode,
-            planPeriodEnd: planDetail.periodEnd,
-            planExpired: planDetail.expired,
-            tokenUsed: planUsage.used,
-            tokenLimit: planUsage.limit,
-            tokenPercent: planUsage.percent,
+            planCode: planDetail?.planCode,
+            planPeriodEnd: planDetail?.periodEnd,
+            planExpired: planDetail?.expired ?? false,
+            tokenUsed: planUsage?.used ?? 0,
+            tokenLimit: planUsage?.limit ?? 0,
+            tokenPercent: planUsage?.percent ?? 0,
             updatedAt: now)
     }
 
     static func parseUsageSnapshot(from data: Data, now: Date = Date()) throws -> MiMoUsageSnapshot {
-        let decoder = JSONDecoder()
-        let response = try decoder.decode(BalanceResponse.self, from: data)
+        guard let response = try? JSONDecoder().decode(BalanceResponse.self, from: data) else {
+            let first = String(data: data, encoding: .utf8)?.first { !$0.isWhitespace && $0 != "\u{FEFF}" }
+            if first == "<" {
+                throw MiMoUsageError.loginRequired
+            }
+            throw MiMoUsageError.parseFailed("Invalid balance response")
+        }
 
         guard response.code == 0 else {
             let message = response.message?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -282,13 +276,10 @@ public enum MiMoUsageFetcher {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
 
-        let periodEnd: Date? = if let dateStr = payload.currentPeriodEnd {
-            formatter.date(from: dateStr)
-        } else {
-            nil
-        }
-
-        return (planCode: payload.planCode, periodEnd: periodEnd, expired: payload.expired)
+        return (
+            planCode: payload.planCode,
+            periodEnd: payload.currentPeriodEnd.flatMap(formatter.date(from:)),
+            expired: payload.expired)
     }
 
     static func parseTokenPlanUsage(from data: Data) throws -> (used: Int, limit: Int, percent: Double) {
@@ -320,7 +311,6 @@ public enum MiMoUsageFetcher {
 
     private struct TokenPlanDetailResponse: Decodable {
         let code: Int
-        let message: String?
         let data: TokenPlanDetailPayload?
     }
 
@@ -332,7 +322,6 @@ public enum MiMoUsageFetcher {
 
     private struct TokenPlanUsageResponse: Decodable {
         let code: Int
-        let message: String?
         let data: TokenPlanUsagePayload?
     }
 
@@ -341,12 +330,10 @@ public enum MiMoUsageFetcher {
     }
 
     private struct MonthUsage: Decodable {
-        let percent: Double
         let items: [UsageItem]
     }
 
     private struct UsageItem: Decodable {
-        let name: String
         let used: Int
         let limit: Int
         let percent: Double

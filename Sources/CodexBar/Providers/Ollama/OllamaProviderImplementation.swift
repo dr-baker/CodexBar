@@ -5,27 +5,15 @@ struct OllamaProviderImplementation: ProviderImplementation {
     let id: UsageProvider = .ollama
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.ollamaUsageDataSource
-        _ = settings.ollamaAPIToken
-        _ = settings.ollamaCookieSource
-        _ = settings.ollamaCookieHeader
-    }
-
-    @MainActor
     func sourceMode(context: ProviderSourceModeContext) -> ProviderSourceMode {
         context.settings.ollamaUsageDataSource
     }
 
     @MainActor
     func isAvailable(context: ProviderAvailabilityContext) -> Bool {
-        if OllamaAPISettingsReader.apiKey(environment: context.environment) != nil {
-            return true
-        }
-        if !context.settings.ollamaAPIToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        return context.settings.ollamaCookieSource != .off
+        OllamaAPISettingsReader.apiKey(environment: context.environment) != nil
+            || !context.settings[providerConfig: .ollama, field: .apiKey].isEmpty
+            || context.settings.ollamaCookieSource != .off
     }
 
     @MainActor
@@ -111,7 +99,7 @@ struct OllamaProviderImplementation: ProviderImplementation {
                 subtitle: "Stored in ~/.codexbar/config.json. Get your key from Ollama settings.",
                 kind: .secure,
                 placeholder: "ollama-...",
-                binding: context.binding(\.ollamaAPIToken),
+                binding: context.providerConfigBinding(.apiKey),
                 actions: [
                     ProviderSettingsActionDescriptor.openURL(
                         id: "ollama-open-api-keys",

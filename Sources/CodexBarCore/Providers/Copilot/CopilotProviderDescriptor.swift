@@ -37,8 +37,6 @@ public enum CopilotProviderDescriptor {
                 toggleTitle: "Show Copilot usage",
                 cliName: "copilot",
                 defaultEnabled: false,
-                isPrimaryProvider: false,
-                usesAccountFallback: false,
                 sharePlanLabels: [
                     "free": "Free",
                     "individual": "Individual",
@@ -67,14 +65,11 @@ public enum CopilotProviderDescriptor {
                 inferredMonthlyDuration: .windowDurationMissing),
             presentation: ProviderUsagePresentation(
                 iconWindowResolver: { context in
-                    guard let id = context.secondaryOverrideWindowID,
-                          let extra = context.snapshot.extraRateWindows?.first(where: { $0.id == id })?.window
-                    else {
-                        return ProviderUsageWindowPair(
-                            primary: context.snapshot.primary,
-                            secondary: context.snapshot.secondary)
+                    let extra = context.secondaryOverrideWindowID.flatMap { id in
+                        context.snapshot.extraRateWindows?.first { $0.id == id }?.window
                     }
-                    return ProviderUsageWindowPair(primary: context.snapshot.primary, secondary: extra)
+                    return ProviderUsageWindowPair(
+                        primary: context.snapshot.primary, secondary: extra ?? context.snapshot.secondary)
                 },
                 automaticSelectionPrioritizesExhaustedWindow: false,
                 menuBarWindowResolver: { context in
@@ -144,7 +139,7 @@ struct CopilotAPIFetchStrategy: ProviderFetchStrategy {
     }
 
     func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        guard let token = Self.resolveToken(context: context), !token.isEmpty else {
+        guard let token = Self.resolveToken(context: context) else {
             throw URLError(.userAuthenticationRequired)
         }
         let fetcher = CopilotUsageFetcher(
@@ -156,10 +151,6 @@ struct CopilotAPIFetchStrategy: ProviderFetchStrategy {
         return self.makeResult(
             usage: snap,
             sourceLabel: "api")
-    }
-
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
     }
 
     private static func resolveToken(context: ProviderFetchContext) -> String? {
@@ -215,19 +206,15 @@ struct CopilotAPIFetchStrategy: ProviderFetchStrategy {
         settings: ProviderSettingsSnapshot.CopilotProviderSettings) async throws -> String
     {
         let identity = try await CopilotUsageFetcher.fetchGitHubIdentity(token: token)
-        let tokenIdentifier = CopilotBudgetWebFetcher.normalizedGitHubAccountIdentifier(for: identity)
-        if let selectedIdentifier = Self.normalizedBudgetAccountIdentifier(settings.selectedAccountExternalIdentifier),
-           selectedIdentifier != tokenIdentifier.lowercased(),
-           selectedIdentifier != identity.login.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tokenIdentifier = CopilotAccountIdentity.externalIdentifier(for: identity)
+        if let selectedIdentifier = CopilotAccountIdentity
+            .normalizedExternalIdentifier(settings.selectedAccountExternalIdentifier),
+            selectedIdentifier != tokenIdentifier.lowercased(),
+            selectedIdentifier != identity.login.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         {
             CodexBarLog.logger(LogCategories.providers).warning(
                 "Ignoring stale Copilot account identifier")
         }
         return tokenIdentifier
-    }
-
-    private static func normalizedBudgetAccountIdentifier(_ identifier: String?) -> String? {
-        let trimmed = identifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed.lowercased()
     }
 }

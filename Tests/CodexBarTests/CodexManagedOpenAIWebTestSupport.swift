@@ -15,12 +15,10 @@ extension CodexManagedOpenAIWebTests {
             email: "managed@example.com",
             plan: "pro",
             accountId: "acct-managed")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             providerAccountID: "acct-managed",
             managedHomePath: managedHome.path,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -108,9 +106,7 @@ extension CodexManagedOpenAIWebTests {
             augmentCookieStore: InMemoryCookieHeaderStore(),
             ampCookieStore: InMemoryCookieHeaderStore(),
             copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore(fileURL: root.appendingPathComponent("accounts.json")),
-            antigravityOAuthCredentialsStore: AntigravityOAuthCredentialsStore(
-                fileURL: root.appendingPathComponent("antigravity.json")),
+            tokenAccountStore: InMemoryTokenAccountStore(),
             keychainAccessPolicy: SettingsStoreKeychainAccessPolicy(
                 setDisabled: { _ in }, isExplicitlyDisabled: { false }),
             performInitialProviderDetection: false)
@@ -149,51 +145,26 @@ extension CodexManagedOpenAIWebTests {
     }
 
     static func fakeJWT(email: String, plan: String, accountId: String? = nil) -> String {
-        let header = (try? JSONSerialization.data(withJSONObject: ["alg": "none"])) ?? Data()
-        var authClaims: [String: Any] = [
-            "chatgpt_plan_type": plan,
-        ]
-        if let accountId {
-            authClaims["chatgpt_account_id"] = accountId
-        }
-        let payload = (try? JSONSerialization.data(withJSONObject: [
-            "email": email,
-            "chatgpt_plan_type": plan,
-            "https://api.openai.com/auth": authClaims,
-        ])) ?? Data()
-
-        func base64URL(_ data: Data) -> String {
-            data.base64EncodedString()
-                .replacingOccurrences(of: "=", with: "")
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-        }
-
-        return "\(base64URL(header)).\(base64URL(payload))."
+        CodexAccountScopedRefreshTests.fakeJWT(email: email, plan: plan, accountId: accountId)
     }
 }
 
 actor CoalescingManagedOpenAIDashboardLoader {
+    private var earlyResults: [Result<OpenAIDashboardSnapshot, Error>] = []
     private var continuations: [CheckedContinuation<Result<OpenAIDashboardSnapshot, Error>, Never>] = []
-    private var startWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     private var started: Int = 0
 
     func awaitResult() async throws -> OpenAIDashboardSnapshot {
         self.started += 1
-        self.resumeReadyStartWaiters()
+        if !self.earlyResults.isEmpty { return try self.earlyResults.removeFirst().get() }
         let result = await withCheckedContinuation { continuation in
             self.continuations.append(continuation)
         }
         return try result.get()
     }
 
-    func waitUntilStarted(count: Int = 1) async {
-        if self.started >= count {
-            return
-        }
-        await withCheckedContinuation { continuation in
-            self.startWaiters.append((count: count, continuation: continuation))
-        }
+    func waitUntilStarted(count: Int = 1, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await expectEventually(sourceLocation: sourceLocation) { self.started >= count }
     }
 
     func startedCount() -> Int {
@@ -205,20 +176,11 @@ actor CoalescingManagedOpenAIDashboardLoader {
     }
 
     func resumeNext(with result: Result<OpenAIDashboardSnapshot, Error>) {
-        guard !self.continuations.isEmpty else { return }
+        guard !self.continuations.isEmpty else {
+            self.earlyResults.append(result)
+            return
+        }
         let continuation = self.continuations.removeFirst()
         continuation.resume(returning: result)
-    }
-
-    private func resumeReadyStartWaiters() {
-        var remaining: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-        for waiter in self.startWaiters {
-            if self.started >= waiter.count {
-                waiter.continuation.resume()
-            } else {
-                remaining.append(waiter)
-            }
-        }
-        self.startWaiters = remaining
     }
 }

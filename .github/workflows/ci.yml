@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SWIFT_VERSION: 6.3.3
-  SWIFTLY_VERSION: 1.1.3
+  SWIFT_VERSION: 6.4.4
+  SWIFTLY_VERSION: 1.2.0
   SWIFTLY_SIGNING_FINGERPRINT: E813C892820A6FA13755B268F167DF1ACF9CE069
 
 jobs:
@@ -179,20 +179,23 @@ jobs:
         timeout-minutes: 75
         run: |
           touch "$RUNNER_TEMP/codexbar-tests-started"
-          echo "Hosted tests run the complete inventory with two verified direct workers."
+          echo "Hosted tests run the complete inventory with four verified direct workers."
           CODEXBAR_TEST_GROUP_SIZE=8 \
             CODEXBAR_TEST_SUITE_TIMEOUT=120 \
             CODEXBAR_TEST_RETRY_NON_TIMEOUT_FAILURES=0 \
-            ./Scripts/test.sh --direct-workers 2
+            ./Scripts/test.sh --direct-workers 4 --swift-command ./Scripts/ci_swift.sh
 
       - name: Provider plugin engine A/B goldens
-        run: ./Scripts/test-plugin-engines.sh
+        run: ./Scripts/test-plugin-engines.sh ./Scripts/ci_swift.sh
 
       - name: Verify checkout before publishing compiled cache
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: git diff --exit-code HEAD --
 
       - name: Save successful main build for subsequent checkouts
+        # GNU tar's default format truncates SwiftPM product and dependency mtimes to seconds.
+        env:
+          TAR_OPTIONS: --format=posix
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiled-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -220,7 +223,7 @@ jobs:
             printf '| Field | Value |\n'
             printf '| --- | --- |\n'
             printf '| Coverage | Full discovered inventory |\n'
-            printf '| Workers | `2` direct workers on one runner |\n'
+            printf '| Workers | `4` direct workers on one runner |\n'
             printf '| Runner | `%s` |\n' "${RUNNER_NAME:-unknown}"
             printf '| Xcode | `%s` |\n' "${xcode_version:-unknown}"
             printf '| Compiled cache | `%s` |\n' "${COMPILED_CACHE_KEY:-miss}"
@@ -316,14 +319,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      SWIFT_VERSION: 6.3.3
-      SWIFT_STATIC_LINUX_SDK: swift-6.3.3-RELEASE_static-linux-0.1.0
+      SWIFT_VERSION: 6.4.4
+      SWIFT_STATIC_LINUX_SDK: swift-6.4.4-RELEASE_static-linux-0.1.0
       SWIFT_STATIC_LINUX_SDK_TRIPLE: x86_64-swift-linux-musl
       SWIFT_STATIC_LINUX_SDK_ARCH: x86_64
-      SWIFT_STATIC_LINUX_SDK_URL: https://download.swift.org/swift-6.3.3-release/static-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
-      SWIFT_STATIC_LINUX_SDK_CHECKSUM: 87c3eaf908e67c0e13a84367119e12273cec1d2cd3d81f7d74bb36722d6b607b
-      SQLITE_AMALGAMATION_VERSION: "3530400"
-      SQLITE_AMALGAMATION_SHA3_256: 628a44cfe82c66aed1ccbbe85a562d2e33ebe64b3288981ed76285612227934e
+      SWIFT_STATIC_LINUX_SDK_URL: https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+      SWIFT_STATIC_LINUX_SDK_CHECKSUM: 3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c
+      SQLITE_AMALGAMATION_VERSION: "3550000"
+      SQLITE_AMALGAMATION_SHA3_256: d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -495,6 +498,7 @@ jobs:
           BIN="$BIN_DIR/CodexBarCLI"
           file "$BIN"
           bash Scripts/check-linux-cli-codex-cost-smoke.sh "$BIN"
+          python3 Scripts/check-linux-plugin-http-smoke.py "$BIN"
 
   build-linux-cli:
     needs: changes

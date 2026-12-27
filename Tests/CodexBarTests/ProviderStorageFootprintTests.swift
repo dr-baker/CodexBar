@@ -323,27 +323,6 @@ struct ProviderStorageFootprintTests {
 
     @Test
     @MainActor
-    func `storage detail view exposes copyable exact paths`() {
-        let root = "/Users/test/.claude"
-        let footprint = ProviderStorageFootprint(
-            provider: .claude,
-            totalBytes: 110,
-            paths: [root],
-            missingPaths: [],
-            unreadablePaths: [],
-            components: [
-                .init(path: "\(root)/projects", totalBytes: 100),
-                .init(path: "\(root)/file-history", totalBytes: 10),
-            ],
-            updatedAt: Date(timeIntervalSince1970: 0))
-        let detailView = StorageBreakdownMenuView(footprint: footprint, width: 310)
-
-        #expect(detailView.copyablePaths.contains("\(root)/projects"))
-        #expect(detailView.copyablePaths.contains("\(root)/file-history"))
-    }
-
-    @Test
-    @MainActor
     func `manual storage refresh updates deleted provider data`() async throws {
         let home = try Self.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -353,14 +332,7 @@ struct ProviderStorageFootprintTests {
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         try Data(repeating: 1, count: 32).write(to: sessions.appendingPathComponent("session.jsonl"))
 
-        let suite = "ProviderStorageFootprintTests-storage-refresh-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "ProviderStorageFootprintTests-storage-refresh")
         if let codexMetadata = ProviderDefaults.metadata[.codex] {
             settings.setProviderEnabled(provider: .codex, metadata: codexMetadata, enabled: true)
         }
@@ -373,11 +345,13 @@ struct ProviderStorageFootprintTests {
         settings.backgroundWorkLowPowerModePreference = .on
         store.managedCodexAccountsForStorageOverride = []
 
-        await store.refreshStorageFootprintsForOverviewNow()
+        store.scheduleStorageFootprintRefreshForOverview(force: true)
+        await store.storageRefreshTask?.value
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 32)
 
         try FileManager.default.removeItem(at: sessions)
-        await store.refreshStorageFootprintsForOverviewNow()
+        store.scheduleStorageFootprintRefreshForOverview(force: true)
+        await store.storageRefreshTask?.value
 
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 0)
         #expect(store.storageFootprintText(for: .codex) == "No local data found")
@@ -394,14 +368,7 @@ struct ProviderStorageFootprintTests {
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         try Data(repeating: 1, count: 32).write(to: sessions.appendingPathComponent("session.jsonl"))
 
-        let suite = "ProviderStorageFootprintTests-identity-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "ProviderStorageFootprintTests-identity")
         if let codexMetadata = ProviderDefaults.metadata[.codex] {
             settings.setProviderEnabled(provider: .codex, metadata: codexMetadata, enabled: true)
         }
@@ -413,7 +380,8 @@ struct ProviderStorageFootprintTests {
         settings.providerStorageFootprintsEnabled = true
         store.managedCodexAccountsForStorageOverride = []
 
-        await store.refreshStorageFootprintsNow(for: [.codex])
+        store.scheduleStorageFootprintRefresh(for: [.codex], force: true)
+        await store.storageRefreshTask?.value
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 32)
 
         // A second scan over identical on-disk data must not re-assign the observable property.
@@ -425,8 +393,8 @@ struct ProviderStorageFootprintTests {
         } onChange: {
             didRepublish.set()
         }
-        await store.refreshStorageFootprintsNow(for: [.codex])
-        try? await Task.sleep(for: .milliseconds(50))
+        store.scheduleStorageFootprintRefresh(for: [.codex], force: true)
+        await store.storageRefreshTask?.value
 
         #expect(didRepublish.get() == false)
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 32)
@@ -442,14 +410,7 @@ struct ProviderStorageFootprintTests {
         try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
         try Data(repeating: 1, count: 16).write(to: codexHome.appendingPathComponent("session.jsonl"))
 
-        let suite = "ProviderStorageFootprintTests-storage-opt-in-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "ProviderStorageFootprintTests-storage-opt-in")
         if let codexMetadata = ProviderDefaults.metadata[.codex] {
             settings.setProviderEnabled(provider: .codex, metadata: codexMetadata, enabled: true)
         }
@@ -460,15 +421,18 @@ struct ProviderStorageFootprintTests {
             environmentBase: ["CODEX_HOME": codexHome.path])
         store.managedCodexAccountsForStorageOverride = []
 
-        await store.refreshStorageFootprintsForOverviewNow()
+        store.scheduleStorageFootprintRefreshForOverview(force: true)
+        await store.storageRefreshTask?.value
         #expect(store.storageFootprint(for: .codex) == nil)
 
         settings.providerStorageFootprintsEnabled = true
-        await store.refreshStorageFootprintsForOverviewNow()
+        store.scheduleStorageFootprintRefreshForOverview(force: true)
+        await store.storageRefreshTask?.value
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 16)
 
         settings.providerStorageFootprintsEnabled = false
-        await store.refreshStorageFootprintsForOverviewNow()
+        store.scheduleStorageFootprintRefreshForOverview(force: true)
+        await store.storageRefreshTask?.value
         #expect(store.storageFootprint(for: .codex) == nil)
         #expect(store.providerStorageFootprints.isEmpty)
     }
@@ -482,14 +446,7 @@ struct ProviderStorageFootprintTests {
         let codexHome = home.appendingPathComponent(".codex", isDirectory: true)
         try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
 
-        let suite = "ProviderStorageFootprintTests-storage-in-flight-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "ProviderStorageFootprintTests-storage-in-flight")
         let store = UsageStore(
             fetcher: UsageFetcher(),
             browserDetection: BrowserDetection(cacheTTL: 0),
@@ -497,14 +454,12 @@ struct ProviderStorageFootprintTests {
             environmentBase: ["CODEX_HOME": codexHome.path])
         settings.providerStorageFootprintsEnabled = true
         store.storageRefreshGeneration = 41
-        store.storageRefreshInFlightSignature = "codex=\(codexHome.path)"
         store.storageRefreshTask = Task.detached {
             try? await Task.sleep(for: .seconds(30))
         }
         defer {
             store.storageRefreshTask?.cancel()
             store.storageRefreshTask = nil
-            store.storageRefreshInFlightSignature = nil
         }
 
         store.scheduleStorageFootprintRefresh(for: [.codex], force: true)
@@ -527,14 +482,7 @@ struct ProviderStorageFootprintTests {
         try Data(repeating: 1, count: 16).write(to: firstManagedHome.appendingPathComponent("session.jsonl"))
         try Data(repeating: 2, count: 32).write(to: secondManagedHome.appendingPathComponent("session.jsonl"))
 
-        let suite = "ProviderStorageFootprintTests-managed-refresh-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "ProviderStorageFootprintTests-managed-refresh")
         if let codexMetadata = ProviderDefaults.metadata[.codex] {
             settings.setProviderEnabled(provider: .codex, metadata: codexMetadata, enabled: true)
         }
@@ -549,18 +497,14 @@ struct ProviderStorageFootprintTests {
         ]
 
         store.scheduleStorageFootprintRefresh(for: [.codex])
-        for _ in 0..<100 where store.isStorageRefreshInFlight {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await store.storageRefreshTask?.value
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 16)
 
         store.managedCodexAccountsForStorageOverride = [
             Self.managedCodexAccount(homePath: secondManagedHome.path),
         ]
         store.scheduleStorageFootprintRefresh(for: [.codex])
-        for _ in 0..<100 where store.isStorageRefreshInFlight {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await store.storageRefreshTask?.value
 
         #expect(store.storageFootprint(for: .codex)?.totalBytes == 32)
     }

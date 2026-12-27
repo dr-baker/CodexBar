@@ -52,7 +52,7 @@ struct SpendDashboardPublicationTests {
         let initial = SpendDashboardSource.configuration(settings: settings, store: store)
         store.startSharedSpendDashboardPublication()
         defer { store.stopSharedSpendDashboardPublication() }
-        await Self.waitUntil {
+        await expectEventually(timeout: .seconds(30)) {
             store.spendDashboardPublication.configuration?.sourceRevisions == initial.sourceRevisions
         }
 
@@ -60,7 +60,7 @@ struct SpendDashboardPublicationTests {
             Self.input(id: "codex", provider: .codex, cost: 1).snapshot,
             provider: .codex)
         let afterRegularCodexPublication = SpendDashboardSource.configuration(settings: settings, store: store)
-        await Self.waitUntil {
+        await expectEventually(timeout: .seconds(30)) {
             store.spendDashboardPublication.configuration?.sourceRevisions ==
                 afterRegularCodexPublication.sourceRevisions
         }
@@ -71,7 +71,7 @@ struct SpendDashboardPublicationTests {
 
         settings.costUsageBucketTimeZoneIdentifier = "Pacific/Kiritimati"
         let rebucketed = SpendDashboardSource.configuration(settings: settings, store: store)
-        await Self.waitUntil {
+        await expectEventually(timeout: .seconds(30)) {
             store.spendDashboardPublication.configuration?.menuOwnershipFingerprint ==
                 rebucketed.menuOwnershipFingerprint
         }
@@ -108,7 +108,7 @@ struct SpendDashboardPublicationTests {
         store.startSharedSpendDashboardPublication()
         defer { store.stopSharedSpendDashboardPublication() }
         let seeded = SpendDashboardSource.configuration(settings: settings, store: store)
-        await Self.waitUntil {
+        await expectEventually(timeout: .seconds(30)) {
             store.spendDashboardPublication.configuration == seeded
         }
 
@@ -121,7 +121,7 @@ struct SpendDashboardPublicationTests {
 
         let synchronized = SpendDashboardSource.configuration(settings: settings, store: store)
         #expect(synchronized != seeded)
-        await Self.waitUntil {
+        await expectEventually(timeout: .seconds(30)) {
             store.spendDashboardPublication.configuration == synchronized &&
                 store.spendDashboardPublication.inputs.contains { $0.id == "claude" }
         }
@@ -157,6 +157,12 @@ struct SpendDashboardPublicationTests {
             settings: settings,
             startupBehavior: .testing,
             environmentBase: environment)
+        // Only the catch-up worker is under test. The shared controller otherwise opens a live account ledger.
+        let request = await SpendDashboardSource.makeRequest(settings: settings, store: store, mode: .captureOnly)
+        store.sharedSpendDashboardControllerStorage = SpendDashboardController(
+            userDefaults: InMemoryUserDefaults(),
+            requestBuilder: { _ in request },
+            loader: { _ in .init(inputs: [], failedSourceIDs: []) })
         var statusLoadCount = 0
         store._test_spendDashboardCodexCostCatchUpStatusOverride = { _ in
             statusLoadCount += 1
@@ -176,7 +182,7 @@ struct SpendDashboardPublicationTests {
         }
 
         store.startSharedSpendDashboardPublication()
-        await Self.waitUntil {
+        await expectEventually(timeout: .seconds(30)) {
             statusLoadCount > 0 && store.spendDashboardCodexCostCatchUpTask != nil
         }
         store.stopSharedSpendDashboardPublication()
@@ -217,7 +223,7 @@ struct SpendDashboardPublicationTests {
             loader: { _ in fixture.result })
 
         controller.update(configuration: fixture.request.configuration)
-        await Self.waitUntil { !controller.isRefreshing }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing }
 
         let publication = controller.publication
         let sources = Dictionary(uniqueKeysWithValues: publication.sources.map { ($0.id, $0) })
@@ -268,7 +274,7 @@ struct SpendDashboardPublicationTests {
             loader: { _ in result })
 
         controller.update(configuration: configuration)
-        await Self.waitUntil { !controller.isRefreshing }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing }
 
         let sourceIDs = Set(controller.publication.sources.map(\.id))
         #expect(sourceIDs == [expectedID])
@@ -296,9 +302,9 @@ struct SpendDashboardPublicationTests {
             loader: { request in await script.nextResult(request: request) })
 
         controller.update(configuration: initialConfiguration)
-        await Self.waitUntil { !controller.isRefreshing }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing }
         controller.update(configuration: replacementConfiguration)
-        await Self.waitUntil { !controller.isRefreshing && controller.generation == 2 }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing && controller.generation == 2 }
 
         let source = try #require(controller.publication.sources.first { $0.id == "claude" })
         #expect(source.state == .staleLastKnown)
@@ -326,21 +332,23 @@ struct SpendDashboardPublicationTests {
             loader: { _ in result })
 
         controller.update(configuration: configuration)
-        await Self.waitUntil { !controller.isRefreshing }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing }
 
         let unreadable = try #require(controller.publication.sources.first { $0.id == "codex:unreadable" })
         #expect(unreadable.state == .unavailable)
     }
 
-    @Test
-    func `confirmed empty subscription completes the subtotal without adding spend`() {
+    @Test(arguments: [false, true])
+    func `confirmed empty and unpriced subscriptions retain distinct subtotal coverage`(unpriced: Bool) {
+        var inputs = [Self.input(id: "openai", provider: .openai, cost: 7)]
+        if unpriced { inputs.append(Self.input(id: "claude", provider: .claude, cost: nil)) }
         let publication = SpendDashboardPublication(
             revision: 1,
             generation: 1,
             configuration: nil,
             loadedAt: Self.now,
             isRefreshing: false,
-            inputs: [Self.input(id: "openai", provider: .openai, cost: 7)],
+            inputs: inputs,
             sources: [
                 SpendSourcePublication(
                     id: "openai",
@@ -353,7 +361,7 @@ struct SpendDashboardPublicationTests {
                     provider: .claude,
                     displayName: "Claude",
                     role: .subscription,
-                    state: .confirmedEmpty),
+                    state: unpriced ? .available : .confirmedEmpty),
             ])
         let scope: Set<UsageProvider> = [.openai, .claude]
         let model = publication.model(
@@ -368,52 +376,9 @@ struct SpendDashboardPublicationTests {
             knownCostProviderCount: publication.knownCostSubscriptionCount(model: model, providerScope: scope),
             knownTokenProviderCount: publication.knownTokenSubscriptionCount(model: model, providerScope: scope))
 
-        #expect(summary.providerCoverageText == "1 of 2 subscriptions have spend")
-        #expect(!summary.isPartial)
-        #expect(summary.primarySpendText == "$7.00")
-    }
-
-    @Test
-    func `available unpriced source keeps cost subtotal partial`() {
-        let publication = SpendDashboardPublication(
-            revision: 1,
-            generation: 1,
-            configuration: nil,
-            loadedAt: Self.now,
-            isRefreshing: false,
-            inputs: [
-                Self.input(id: "openai", provider: .openai, cost: 7),
-                Self.input(id: "claude", provider: .claude, cost: nil),
-            ],
-            sources: [
-                SpendSourcePublication(
-                    id: "openai",
-                    provider: .openai,
-                    displayName: "OpenAI",
-                    role: .subscription,
-                    state: .available),
-                SpendSourcePublication(
-                    id: "claude",
-                    provider: .claude,
-                    displayName: "Claude",
-                    role: .subscription,
-                    state: .available),
-            ])
-        let scope: Set<UsageProvider> = [.openai, .claude]
-        let model = publication.model(
-            requestedDays: 30,
-            now: Self.now,
-            calendar: Self.calendar,
-            preferredCurrencyCode: "USD",
-            providerScope: scope)
-        let summary = OverviewSpendSummary(
-            model: model,
-            providerCount: publication.subscriptionCount(providerScope: scope),
-            knownCostProviderCount: publication.knownCostSubscriptionCount(model: model, providerScope: scope),
-            knownTokenProviderCount: publication.knownTokenSubscriptionCount(model: model, providerScope: scope))
-
-        #expect(summary.isPartial)
-        #expect(summary.primarySpendText == "~$7.00")
+        if !unpriced { #expect(summary.providerCoverageText == "1 of 2 subscriptions have spend") }
+        #expect(summary.isPartial == unpriced)
+        #expect(summary.primarySpendText == (unpriced ? "~$7.00" : "$7.00"))
     }
 
     @Test
@@ -680,7 +645,7 @@ struct SpendDashboardPublicationTests {
             })
 
         controller.update(configuration: configuration)
-        await Self.waitUntil { !controller.isRefreshing }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing }
 
         #expect(controller.publication.sources.map(\.id) == [SpendDashboardModel.openCodexSourceID])
     }
@@ -715,7 +680,7 @@ struct SpendDashboardPublicationTests {
             })
 
         controller.update(configuration: fixture.request.configuration)
-        await Self.waitUntil { !controller.isRefreshing }
+        await expectEventually(timeout: .seconds(30)) { !controller.isRefreshing }
         let callsBeforeProjection = await calls.count
 
         let model = controller.publication.model(
@@ -810,19 +775,6 @@ struct SpendDashboardPublicationTests {
                         modelBreakdowns: nil),
                 ],
                 updatedAt: self.now))
-    }
-
-    private static func waitUntil(_ condition: @MainActor () -> Bool) async {
-        // Loaded macOS CI can stall MainActor startup long enough for a seeded confirmed-empty
-        // snapshot to age out; wait well past that boundary before treating publication as absent.
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline {
-            if condition() {
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        Issue.record("Timed out waiting for Spend Dashboard publication")
     }
 
     private static func writeCodexAuthFile(homeURL: URL) throws {

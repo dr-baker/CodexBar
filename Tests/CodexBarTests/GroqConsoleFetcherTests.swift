@@ -1,6 +1,6 @@
-import CodexBarCore
 import Foundation
 import Testing
+@testable import CodexBarCore
 
 struct GroqConsoleFetcherTests {
     /// A JWT whose payload carries the Groq organization claim. Signature is a
@@ -12,6 +12,24 @@ struct GroqConsoleFetcherTests {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
         return "header.\(encoded).signature"
+    }
+
+    @Test
+    func `stytch refresh accepts the session JWT delivered only as a cookie`() async throws {
+        let transport = ProviderHTTPTransportHandler { request in
+            let cookie = "stytch_intermediate_session_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure, " +
+                "stytch_session=opaque; Path=/; Secure, stytch_session_jwt=cookie.jwt.value; Path=/; Secure"
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Set-Cookie": cookie]))
+            return (Data(#"{"data":{"session_jwt":""}}"#.utf8), response)
+        }
+        let jwt = try await GroqConsoleStytch.refreshSessionJWT(
+            sessionToken: "fixture-session", environment: [:], transport: transport)
+        #expect(jwt == "cookie.jwt.value")
     }
 
     @Test
@@ -56,8 +74,8 @@ struct GroqConsoleFetcherTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
 
-        let snapshot = try GroqConsoleFetcher._makeSnapshotForTesting(
-            activityJSON: Data(json.utf8),
+        let snapshot = try GroqConsoleFetcher.parseActivity(
+            Data(json.utf8),
             historyDays: 30,
             updatedAt: Date(timeIntervalSince1970: 1_783_987_200),
             calendar: calendar)
@@ -79,6 +97,25 @@ struct GroqConsoleFetcherTests {
         let projected = snapshot.toCostUsageTokenSnapshot()
         #expect(projected.last30DaysRequests == 6)
         #expect(abs((projected.last30DaysCostUSD ?? 0) - 0.035) < 1e-9)
+
+        let today = GroqConsoleUsageSnapshot(daily: snapshot.daily, updatedAt: snapshot.updatedAt, historyDays: 1)
+        let usage = today.toUsageSnapshot()
+        #expect(usage.detailRow(label: "Requests")?.value == "1")
+        #expect(usage.detailRow(label: "Tokens")?.value == "15")
+        #expect(usage.detailRow(label: "Spend")?.value == UsageFormatter.usdString(0.005))
+        #expect(usage.detailRow(label: "Cached input")?.value == "20")
+        #expect(usage.providerCost?.used == snapshot.windowCostUSD)
+        #expect(usage.details.last?.rows.map(\.value) == ["155 tokens", "60 tokens"])
+    }
+
+    @Test
+    func `refresh failure uses only the same session's direct JWT`() async throws {
+        let session = try #require(GroqConsoleSession.environmentSession([
+            "GROQ_SESSION_TOKEN": " opaque ", "GROQ_SESSION_JWT": " direct.jwt.value ",
+        ]))
+        let transport = ProviderHTTPTransportHandler { _ in throw URLError(.timedOut) }
+        let jwt = try await GroqConsoleSession.resolveJWT(for: session, environment: [:], transport: transport)
+        #expect(jwt == "direct.jwt.value")
     }
 
     @Test
@@ -87,6 +124,29 @@ struct GroqConsoleFetcherTests {
         let session = GroqConsoleSession.session(fromCookieHeader: header)
         #expect(session?.sessionToken == "opaque123")
         #expect(session?.directJWT == "jwt.abc.def")
+    }
+
+    @Test
+    func `stytch session jwt prefers body then falls back to set-cookie`() throws {
+        let url = try #require(URL(string: "https://api.stytchb2b.groq.com/sdk/v1/b2b/sessions/authenticate"))
+        func response(body: String, setCookie: String?) throws -> ProviderHTTPResponse {
+            let headers = setCookie.map { ["Set-Cookie": $0] }
+            let http = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers))
+            return ProviderHTTPResponse(data: Data(body.utf8), response: http)
+        }
+        // Stytch sends three Set-Cookie headers; Foundation joins them with ", ".
+        let cookie = "stytch_intermediate_session_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure, " +
+            "stytch_session=opaque; Path=/; Expires=Thu, 03 Dec 2026 01:37:52 GMT; Secure, " +
+            "stytch_session_jwt=cookie.jwt.value; Path=/; Expires=Thu, 03 Dec 2026 01:37:52 GMT; Secure"
+
+        let fromBody = try response(body: #"{"data":{"session_jwt":"body.jwt.value"}}"#, setCookie: cookie)
+        #expect(GroqConsoleStytch.sessionJWT(from: fromBody, url: url) == "body.jwt.value")
+
+        let fromCookie = try response(body: #"{"data":{"session_jwt":""}}"#, setCookie: cookie)
+        #expect(GroqConsoleStytch.sessionJWT(from: fromCookie, url: url) == "cookie.jwt.value")
+
+        let neither = try response(body: #"{"data":{"session_jwt":""}}"#, setCookie: nil)
+        #expect(GroqConsoleStytch.sessionJWT(from: neither, url: url) == nil)
     }
 
     @Test

@@ -6,24 +6,18 @@ import Testing
 @Suite(.serialized, CodexCredentialFixtures())
 struct CodexProfileHomeAccountTests {
     @MainActor
-    private static func makeSettings(suite: String) throws -> SettingsStore {
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defaults.set(true, forKey: "providerDetectionCompleted")
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    private static func makeSettings(suite: String) -> SettingsStore {
+        let settings = testSettingsStore(suiteName: suite) { defaults in
+            defaults.set(true, forKey: "providerDetectionCompleted")
+        }
         settings.providerDetectionCompleted = true
         return settings
     }
 
-    @Test
+    @Test(arguments: [false, true])
     @MainActor
-    func `settings store discovers configured codex profile homes`() throws {
-        let suite = "CodexProfileHomeAccountTests-discovery"
-        let settings = try Self.makeSettings(suite: suite)
+    func `settings store discovers configured codex profile homes`(accessOnly: Bool) throws {
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-discovery")
         let missingLiveHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -34,7 +28,8 @@ struct CodexProfileHomeAccountTests {
             homeURL: profileHome,
             email: "Profile@Example.com",
             plan: "pro",
-            accountID: "acct_profile")
+            accountID: "acct_profile",
+            accessOnly: accessOnly)
         settings._test_codexReconciliationEnvironment = ["CODEX_HOME": missingLiveHome.path]
         settings.updateProviderConfig(provider: .codex) { entry in
             entry.codexProfileHomePaths = [profileHome.path, profileHome.path]
@@ -67,8 +62,7 @@ struct CodexProfileHomeAccountTests {
     @Test
     @MainActor
     func `provider registry scopes selected codex profile home`() throws {
-        let suite = "CodexProfileHomeAccountTests-routing"
-        let settings = try Self.makeSettings(suite: suite)
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-routing")
         let profileHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -103,7 +97,7 @@ struct CodexProfileHomeAccountTests {
         let profileASnapshot = Self.costSnapshot(cost: 12, tokens: 1200, model: "fictional-profile-a")
         fixture.store._setTokenSnapshotForTesting(profileASnapshot, provider: .codex)
         let originalModel = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .codex)
+            .store.menuCardModel(for: .codex, context: .settings)
 
         #expect(originalModel.tokenUsage?.sessionLine.contains("$12") == true)
         #expect(originalModel.inlineUsageDashboard?.points.isEmpty == false)
@@ -112,7 +106,7 @@ struct CodexProfileHomeAccountTests {
         fixture.settings.selectDisplayedCodexVisibleAccount(fixture.secondAccount)
 
         let switchedModel = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .codex)
+            .store.menuCardModel(for: .codex, context: .settings)
 
         #expect(fixture.store.tokenSnapshotPublications[.codex]?.snapshot == profileASnapshot)
         #expect(fixture.store.tokenSnapshotPublicationForCurrentProviderConfig(for: .codex) == nil)
@@ -162,11 +156,12 @@ struct CodexProfileHomeAccountTests {
         fixture.store._setTokenSnapshotForTesting(profileASnapshot, provider: .codex)
         fixture.store.lastCodexAccountScopedRefreshGuard = fixture.store
             .currentCodexAccountScopedRefreshGuard(preferCurrentSnapshot: false)
-        let gate = CodexProfileHomeCostScanGate()
+        let gate = TestGate()
         fixture.store._test_tokenUsageSnapshotLoaderOverride = { provider, _, _, homePath, _ in
             #expect(provider == .codex)
             #expect(homePath == fixture.secondHome.path)
-            return await gate.load()
+            await gate.wait()
+            return profileBSnapshot
         }
 
         fixture.settings.selectDisplayedCodexVisibleAccount(fixture.secondAccount)
@@ -174,19 +169,19 @@ struct CodexProfileHomeAccountTests {
         let refresh = Task { @MainActor in
             await fixture.store.refreshTokenUsageNow(for: .codex, force: true)
         }
-        await gate.waitUntilStarted()
+        await gate.waitForArrival()
 
         let loadingModel = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .codex)
+            .store.menuCardModel(for: .codex, context: .settings)
         #expect(fixture.store.isTokenRefreshInFlight(for: .codex))
         #expect(loadingModel.tokenUsage == nil)
         #expect(loadingModel.inlineUsageDashboard == nil)
 
-        await gate.complete(with: profileBSnapshot)
+        gate.open()
         await refresh.value
 
         let completedModel = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .codex)
+            .store.menuCardModel(for: .codex, context: .settings)
         #expect(fixture.store.tokenSnapshot(for: .codex) == profileBSnapshot)
         #expect(completedModel.tokenUsage?.sessionLine.contains("$34") == true)
         #expect(completedModel.tokenUsage?.sessionLine.contains("$12") == false)
@@ -217,7 +212,7 @@ struct CodexProfileHomeAccountTests {
             updatedAt: now)
         fixture.store._setTokenSnapshotForTesting(snapshot, provider: .codex)
         let model = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .codex)
+            .store.menuCardModel(for: .codex, context: .settings)
         #expect(model.inlineUsageDashboard?.points.map(\.id) == ["2026-08-25"])
         #expect(model.inlineUsageDashboard?.points.map(\.value) == [3])
     }
@@ -239,7 +234,7 @@ struct CodexProfileHomeAccountTests {
         fixture.store.prepareCodexAccountScopedRefreshIfNeeded()
 
         let model = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .codex)
+            .store.menuCardModel(for: .codex, context: .settings)
         #expect(fixture.store.tokenSnapshot(for: .codex) == ambientSnapshot)
         #expect(model.tokenUsage?.sessionLine.contains("$56") == true)
         let points = try #require(model.inlineUsageDashboard?.points)
@@ -250,9 +245,8 @@ struct CodexProfileHomeAccountTests {
 
     @Test
     @MainActor
-    func `removed profile home falls back without routing stale path`() throws {
-        let suite = "CodexProfileHomeAccountTests-stale-routing"
-        let settings = try Self.makeSettings(suite: suite)
+    func `removed profile home falls back without routing stale path`() {
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-stale-routing")
         let missingLiveHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -292,8 +286,7 @@ struct CodexProfileHomeAccountTests {
     @Test
     @MainActor
     func `external config removal immediately invalidates profile routing caches`() throws {
-        let suite = "CodexProfileHomeAccountTests-external-removal"
-        let settings = try Self.makeSettings(suite: suite)
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-external-removal")
         let missingLiveHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -342,8 +335,8 @@ struct CodexProfileHomeAccountTests {
 
     @Test
     @MainActor
-    func `relative profile homes are ignored by app routing`() throws {
-        let settings = try Self.makeSettings(suite: "CodexProfileHomeAccountTests-relative")
+    func `relative profile homes are ignored by app routing`() {
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-relative")
         settings.updateProviderConfig(provider: .codex) { entry in
             entry.codexProfileHomePaths = ["relative-codex-home", "~someone/.codex"]
             entry.codexActiveSource = .profileHome(path: "relative-codex-home")
@@ -364,8 +357,7 @@ struct CodexProfileHomeAccountTests {
     @Test
     @MainActor
     func `unreadable configured profile home remains selected and routed`() throws {
-        let suite = "CodexProfileHomeAccountTests-unreadable-routing"
-        let settings = try Self.makeSettings(suite: suite)
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-unreadable-routing")
         let missingLiveHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -399,9 +391,8 @@ struct CodexProfileHomeAccountTests {
 
     @Test
     @MainActor
-    func `profile without verified email refuses open A I cookie import`() async throws {
-        let suite = "CodexProfileHomeAccountTests-missing-web-email"
-        let settings = try Self.makeSettings(suite: suite)
+    func `profile without verified email refuses open A I cookie import`() async {
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-missing-web-email")
         let missingLiveHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -434,7 +425,7 @@ struct CodexProfileHomeAccountTests {
                 matchesCodexEmail: false)
         }
 
-        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: nil, force: true)
+        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: nil)
 
         #expect(imported == nil)
         #expect(importAttempts == 0)
@@ -444,9 +435,8 @@ struct CodexProfileHomeAccountTests {
 
     @Test
     @MainActor
-    func `profile home matching live home resolves to visible live account`() throws {
-        let suite = "CodexProfileHomeAccountTests-live-duplicate"
-        let settings = try Self.makeSettings(suite: suite)
+    func `profile home matching live home resolves to visible live account`() {
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-live-duplicate")
         let liveHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -474,9 +464,8 @@ struct CodexProfileHomeAccountTests {
 
     @Test
     @MainActor
-    func `profile home matching managed home resolves to visible managed account`() throws {
-        let suite = "CodexProfileHomeAccountTests-managed-duplicate"
-        let settings = try Self.makeSettings(suite: suite)
+    func `profile home matching managed home resolves to visible managed account`() {
+        let settings = Self.makeSettings(suite: "CodexProfileHomeAccountTests-managed-duplicate")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -526,7 +515,7 @@ struct CodexProfileHomeAccountTests {
         suite: String,
         localLedgerEnabled: Bool = false) throws -> ProfileHomeCostFixture
     {
-        let settings = try Self.makeSettings(suite: suite)
+        let settings = Self.makeSettings(suite: suite)
         settings.costUsageEnabled = true
         settings.costSummaryDisplayStyle = .both
         settings.codexLocalSessionCostLedgerEnabled = localLedgerEnabled
@@ -606,14 +595,15 @@ struct CodexProfileHomeAccountTests {
         homeURL: URL,
         email: String,
         plan: String,
-        accountID: String? = nil) throws
+        accountID: String? = nil,
+        accessOnly: Bool = false) throws
     {
         try FileManager.default.createDirectory(at: homeURL, withIntermediateDirectories: true)
         var tokens: [String: Any] = [
             "accessToken": "access-token",
-            "refreshToken": "refresh-token",
             "idToken": Self.fakeJWT(email: email, plan: plan, accountID: accountID),
         ]
+        if !accessOnly { tokens["refreshToken"] = "refresh-token" }
         if let accountID {
             tokens["account_id"] = accountID
         }
@@ -643,32 +633,5 @@ struct CodexProfileHomeAccountTests {
         }
 
         return "\(base64URL(header)).\(base64URL(payload))."
-    }
-}
-
-private actor CodexProfileHomeCostScanGate {
-    private var started = false
-    private var startedContinuation: CheckedContinuation<Void, Never>?
-    private var snapshotContinuation: CheckedContinuation<CostUsageTokenSnapshot, Never>?
-
-    func load() async -> CostUsageTokenSnapshot {
-        self.started = true
-        self.startedContinuation?.resume()
-        self.startedContinuation = nil
-        return await withCheckedContinuation { continuation in
-            self.snapshotContinuation = continuation
-        }
-    }
-
-    func waitUntilStarted() async {
-        guard !self.started else { return }
-        await withCheckedContinuation { continuation in
-            self.startedContinuation = continuation
-        }
-    }
-
-    func complete(with snapshot: CostUsageTokenSnapshot) {
-        self.snapshotContinuation?.resume(returning: snapshot)
-        self.snapshotContinuation = nil
     }
 }

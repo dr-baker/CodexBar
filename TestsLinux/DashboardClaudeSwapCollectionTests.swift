@@ -21,8 +21,7 @@ struct DashboardClaudeSwapCollectionTests {
             providerDeadline: nil,
             providerOperations: operations,
             includeAllCodexAccounts: expanded,
-            includeAllAccounts: expanded,
-            persistCLISessions: false)
+            includeAllAccounts: expanded)
         let usage = try JSONDecoder().decode(
             OAuthUsageResponse.self, from: Data(#"{"five_hour":{"utilization":25}}"#.utf8))
         let output = try await CodexBarCLI.serveUsageOutput(
@@ -52,17 +51,15 @@ struct DashboardClaudeSwapCollectionTests {
                         accountUuid: "fixture-account")
                 }
                 // Install hooks inside the detached worker; all credential and HTTP access stays synthetic.
-                return await ClaudeUsageFetcher.$hasCachedCredentialsOverride.withValue(true) {
-                    await ClaudeUsageFetcher.$loadOAuthCredentialsOverride.withValue(loadCredentials) {
-                        await ClaudeUsageFetcher.$fetchOAuthUsageOverride.withValue(fetchUsage) {
-                            await ClaudeUsageFetcher.$fetchOAuthProfileOverride.withValue(fetchProfile) {
-                                await CodexBarCLI.fetchUsageOutputs(
-                                    provider: provider,
-                                    status: nil,
-                                    tokenContext: tokenContext,
-                                    command: command,
-                                    publishPartial: publish)
-                            }
+                return await ClaudeUsageFetcher.$loadOAuthCredentialsOverride.withValue(loadCredentials) {
+                    await ClaudeUsageFetcher.$fetchOAuthUsageOverride.withValue(fetchUsage) {
+                        await ClaudeUsageFetcher.$fetchOAuthProfileOverride.withValue(fetchProfile) {
+                            await CodexBarCLI.fetchUsageOutputs(
+                                provider: provider,
+                                status: nil,
+                                tokenContext: tokenContext,
+                                command: command,
+                                publishPartial: publish)
                         }
                     }
                 }

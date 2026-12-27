@@ -51,13 +51,19 @@ enum MenuBarPercentWindowPreference: Hashable, Identifiable, Sendable {
             }
         }
         let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
-        if case let .extra(id) = self { return descriptor.menuBarMetrics.namedExtras[id].map(L) ?? L("Usage") }
+        if case let .extra(id) = self {
+            return MenuBarLayoutNamedExtra.title(
+                id: id, provider: provider, reportedTitle: snapshot?.extraRateWindows?.first { $0.id == id }?.title)
+                ?? L("Usage")
+        }
         guard self != .automatic else { return L("menu_bar_layout_token_auto") }
         if self == .monthlyPlan { return MenuBarMetricPreference.monthlyPlan.label }
         if self == .tertiary {
             return MenuBarLayoutLaneLabels(provider: provider, snapshot: snapshot).label(for: .tertiary)
         }
         let primary = PercentWindow.forSemanticWindow(descriptor.presentation.primarySemanticWindow)
+        let metric: ProviderMenuBarMetric = self.percentWindow == primary ? .primary : .secondary
+        if let label = descriptor.menuBarMetrics.pickerLabels[metric] { return L(label) }
         let presentation = descriptor.presentation
         let labels = MenuBarLayoutLaneLabels(provider: provider, snapshot: snapshot)
         return self.percentWindow == primary

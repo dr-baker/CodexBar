@@ -34,23 +34,36 @@ extension StatusItemController {
         case let .extra(id): snapshot?.extraRateWindows?.first { $0.id == id && $0.usageKnown }?.window
         case .automatic, .monthlyPlan: nil
         }
-        let availableSelection = selected.flatMap {
-            $0.usedPercent.isFinite && !$0.isSyntheticPlaceholder ? $0 : nil
-        }
+        if let selected, selected.usedPercent.isFinite, !selected.isSyntheticPlaceholder { return selected }
         let windows = ([snapshot?.primary, snapshot?.secondary, snapshot?.tertiary].compactMap(\.self) +
             (snapshot?.extraRateWindows ?? []).filter(\.usageKnown).map(\.window))
             .filter { $0.usedPercent.isFinite && !$0.isSyntheticPlaceholder }
         let weekly = windows.filter { $0.windowMinutes == 7 * 24 * 60 }
             .max { $0.usedPercent < $1.usedPercent }
-        return availableSelection ?? weekly ?? windows.first
+        return weekly ?? windows.first
     }
 
     nonisolated static func switcherWeeklyMetricPercent(
         for provider: UsageProvider,
         snapshot: UsageSnapshot?,
         showUsed: Bool,
-        preference: MenuBarMetricPreference = .automatic) -> Double?
+        preference: MenuBarMetricPreference = .automatic,
+        percentWindowPreference: MenuBarPercentWindowPreference? = nil) -> Double?
     {
+        guard !IconRemainingResolver.usesNeutralGlyph(provider: provider, snapshot: snapshot) else { return nil }
+        let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
+        // Shared layouts can carry another provider's named allowance.
+        if case let .extra(id) = percentWindowPreference,
+           descriptor.menuBarMetrics.namedExtras[id] != nil || MenuBarLayoutNamedExtra.isDynamicAntigravityQuota(
+               id: id, provider: provider)
+        {
+            guard let named = MenuBarLayoutNamedExtra.projectedWindows(provider: provider, snapshot: snapshot)
+                .first(where: { $0.id == id }),
+                named.usageKnown, named.window.usedPercent.isFinite, !named.window.isSyntheticPlaceholder
+            else { return nil }
+            let used = min(100, max(0, named.window.usedPercent))
+            return showUsed ? used : 100 - used
+        }
         let metric = preference == .automatic || preference == .monthlyPlan
             ? MenuBarMetricWindowResolver.rateWindow(
                 preference: preference,
@@ -58,7 +71,7 @@ extension StatusItemController {
                 snapshot: snapshot,
                 supportsAverage: false)
             : nil
-        let presentation = ProviderDescriptorRegistry.descriptor(for: provider).presentation
+        let presentation = descriptor.presentation
         let window: RateWindow? = if preference == .monthlyPlan {
             metric
         } else if provider == .mistral {

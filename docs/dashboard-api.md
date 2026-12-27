@@ -34,6 +34,10 @@ On the default loopback bind, `/usage` and `/cost` are unchanged and unauthentic
 
 The browser keeps the last successfully merged snapshot in localStorage under `codexbar.lastSnapshot` and paints that data immediately on the next load, preserving the identity detail served by the configured mode. It then fetches the config-only shell and streams concurrent per-provider snapshot updates into the page as they finish. Signing out clears both the token and cached snapshot.
 
+After the page has been visible, hiding the tab pauses automatic snapshot and cost polling and the freshness clock.
+Returning to the tab runs one overdue refresh or keeps the scheduled refresh if it is still in the future.
+Embedded panes that always report themselves hidden continue polling.
+
 Usage labels and bar widths follow the app's **Usage bars fill** preference through `host.usageBarsShowUsed`: `true`
 shows used percentages; `false` shows remaining percentages. On macOS the server reads the preference for each request,
 so changes apply without restarting `serve`. The default is remaining when no preference exists, including on Linux;
@@ -54,10 +58,10 @@ The UI does not change the transport threat model: `codexbar serve` is plain HTT
 
 - `codexbar dashboard` reads enabled providers from CodexBar config, emits them in stable order, and carries configured
   ordering through each row's `display.sortKey`.
-- Identity defaults to full account emails. Pass `--identity redacted` to hide email local parts. Provider failures stay
-  in their rows without discarding healthy rows.
+- Without `--all-accounts`, identity defaults to full account emails. Pass `--identity redacted` to hide email local parts.
+  Provider failures stay in their rows without discarding healthy rows.
 - `codexbar serve` differs on one point: without `--identity` it follows the app's "Hide personal information" setting
-  per request, so the web UI matches the menu UI. `codexbar dashboard` always defaults to full identity.
+  per request for ordinary snapshots. Both transports hide identity by default with `--all-accounts`.
 - A valid full, partial, empty, or all-error snapshot exits `0`. Command-wide setup or encoding failure writes a
   diagnostic to stderr and exits non-zero without writing a substitute document to stdout.
 - Stdout contains exactly one JSON document plus a trailing newline. `--pretty` changes formatting only;
@@ -69,10 +73,11 @@ The UI does not change the transport threat model: `codexbar serve` is plain HTT
 
 ## Optional live multi-account snapshots
 
-`codexbar serve --all-accounts` fetches visible Codex accounts/profile homes and configured token accounts into
-`providers[].accounts[]`. Without this flag, managed Codex entries still come from saved metadata and usage as
-specified below. One-shot `codexbar dashboard` keeps that saved-account behavior. Claude-swap remains authoritative
-when enabled, including empty results and whole-adapter failures; unused Claude token accounts are not fetched.
+`codexbar dashboard --all-accounts` and `codexbar serve --all-accounts` fetch visible Codex accounts/profile homes
+and configured token accounts into `providers[].accounts[]`. Without this flag, managed Codex entries still come
+from saved metadata and usage. Use `codexbar dashboard --all-accounts --no-cost` for live usage without cost scans.
+Claude-swap remains authoritative when enabled, including empty results and whole-adapter failures.
+Unused Claude token accounts are not fetched.
 
 Expanded snapshots default to no identity, neutral numbered account labels, and generic account/provider/adapter
 errors, independently of the app privacy setting. This includes the selected provider row. `--identity full`
@@ -95,7 +100,7 @@ Unreadable inventory or missing configured token accounts produces the generic `
 while retaining available rows. A represented failure or timeout is not missing inventory. Whole-adapter failure
 omits `accounts`; a successful empty adapter response keeps `accounts: []`, with no token-account fallback.
 
-The flag is startup-only, with separate response-cache keys and provider-operation fingerprints. Ordinary snapshots
+For `serve`, the flag is startup-only, with separate response-cache keys and provider-operation fingerprints. Ordinary snapshots
 keep their existing identity policy. `/usage` retains its existing Codex enumeration; `/cost`, authentication and
 transport behavior are unchanged. No account creation, selection or credential-storage policy is added.
 
@@ -226,8 +231,30 @@ Snapshot requests share the serve cache and coordination machinery used by `/usa
 ### Snapshot query parameters
 
 - `provider=<id>` returns a snapshot containing only the selected provider row. Provider names are validated like `/usage`; unknown providers return `400` with the normal JSON error shape.
+- With `serve --user-plugins <redacted|full>`, shell and full snapshots also list enabled local plugins. Use the returned opaque ID with `provider=<id>`; raw manifest IDs are never exported. IDs remain stable during the server process, including configuration reordering, and change when it restarts.
 - `detail=full` is the default and returns the complete snapshot. `detail=shell` returns schema-v1 host metadata plus config-derived provider rows containing only `id`, `name`, `enabled`, and `display`; it performs no provider fetches or cost scans. Other detail values return `400`.
 - `detail=shell&provider=<id>` is supported and returns the config-only shell for that provider.
+
+### Optional local plugin disclosure
+
+Local plugin sharing is **off by default**, independently of `--identity` and the app privacy setting.
+`--user-plugins redacted` explicitly shares usage, reset times, balances, and numerical details with authenticated
+clients. Names and labels become numbered placeholders; raw manifest IDs, detail IDs, free-form text, and account
+identity are omitted. Metrics can still reveal activity, so this is an opt-in disclosure, not an anonymity guarantee.
+
+`--user-plugins full` additionally shares manifest names, quota labels, and formatted detail text, which may identify
+private accounts or projects. Configured secret values and secure environment overrides are masked in this text.
+`--identity full` alone never enables plugin sharing, and `--identity redacted` does not override an explicit
+`--user-plugins full`. The separate switch keeps local plugin disclosure an independent startup choice.
+
+Both modes reuse existing plugin approval, fetch deadlines, and response caching. Enabling sharing does not approve
+a plugin or open an approval prompt. Unapproved plugins return generic row-local errors; browser-cookie plugins
+still require the Mac app. Shell responses fetch no usage and contain only `id`, `name`, `enabled`, and `display`.
+
+Full responses may include `pluginDetails`: sections with a `title` and `rows`, each with a `label` and optional
+numeric `amount`. Full-label mode also includes formatted `value` strings. Reset-only extra windows retain their
+reset time but encode unknown `usedPercent` and `remainingPercent` as `null`; the browser shows a dash without a
+quota bar. A known zero remains a measured zero.
 
 ### Stale responses and background refresh
 
@@ -260,7 +287,7 @@ The snapshot is a stable display contract, not a raw dump of provider internals.
       },
       "identity": {
         "accountEmail": "user@example.com",
-        "plan": "Pro 20x"
+        "plan": "Pro"
       },
       "windows": [
         {

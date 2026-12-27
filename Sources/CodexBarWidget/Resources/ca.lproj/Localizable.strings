@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Paquet de combustible";
 "Gemini Models" = "Models Gemini";
+"Included API" = "Quota d’API inclosa";
 "Inference" = "Inferència";
 "Key allowance" = "Bonificació d'ús per a aquesta clau API";
 "Kilo Pass" = "Kilo Pass";
@@ -126,7 +127,6 @@
 "Refill" = "Omplir";
 "Remaining budget compared with an ideal steady burn rate." = "Pressupost restant en comparació amb una taxa de combustió constant ideal.";
 "Requests" = "Sol·licituds";
-"Reset: %@" = "Restableix: %@";
 "Resets %@" = "Es reinicia %@";
 "Resets in" = "Es reinicia";
 "Resets in %@" = "Es reinicia en %@";
@@ -165,6 +165,7 @@
 "Total" = "Total";
 "Two quota burn-down charts in one tile." = "Dos gràfics de desgast de quotes en una fitxa.";
 "Unavailable account" = "Compte: No disponible";
+"Unlimited" = "Sense límit";
 "Usage" = "Ús";
 "Usage history chart with recent totals." = "Gràfic d'historial d'ús amb totals recents.";
 "Usage limit" = "Límit d'ús";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Setmanal (7 dies)";
 "Weekly Window" = "Finestra setmanal";
 "Weekly quota" = "Quota setmanal";
-"Weekly tokens" = "tokens setmanal";
 "Window" = "Finestra d'ús";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "després del reinici";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "pressupost de quota esgotat";
 "conserving" = "conservant la quota";

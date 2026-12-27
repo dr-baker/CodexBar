@@ -208,22 +208,14 @@ struct StatusMenuHostedSubmenuRefreshTests {
         controller.menuDidClose(submenu)
         #expect(controller.openMenus[submenuKey] == nil)
 
-        for _ in 0..<40 where controller.menuVersions[parentKey] != oldParentVersion {
-            await Task.yield()
-        }
-        #expect(controller.menuVersions[parentKey] == oldParentVersion)
+        await expectEventually { controller.menuVersions[parentKey] == oldParentVersion }
 
         controller.menuDidClose(menu)
-        for _ in 0..<40 where controller.menuVersions[parentKey] != controller.menuContentVersion {
-            await Task.yield()
-        }
+        await controller.closedMenuRebuildTasks[parentKey]?.value
         if controller.menuVersions[parentKey] != controller.menuContentVersion {
             controller.menuWillOpen(menu)
         }
-        for _ in 0..<40 where controller.menuVersions[parentKey] != controller.menuContentVersion {
-            await Task.yield()
-        }
-        #expect(controller.menuVersions[parentKey] == controller.menuContentVersion)
+        await expectEventually { controller.menuVersions[parentKey] == controller.menuContentVersion }
     }
 
     @Test
@@ -269,13 +261,8 @@ struct StatusMenuHostedSubmenuRefreshTests {
         store._setTokenSnapshotForTesting(Self.makeTokenSnapshot(), provider: .claude)
         controller.invalidateMenus(refreshOpenMenus: true)
 
-        for _ in 0..<40 {
-            if controller.menuContentVersion != openedVersion,
-               submenu.items.first?.view != nil
-            {
-                break
-            }
-            await Task.yield()
+        await expectEventually {
+            controller.menuContentVersion != openedVersion && submenu.items.first?.view != nil
         }
 
         #expect(controller.menuContentVersion != openedVersion)
@@ -714,11 +701,7 @@ struct StatusMenuHostedSubmenuRefreshTests {
     }
 
     private static func enableOnly(_ settings: SettingsStore, provider enabledProvider: UsageProvider) {
-        let registry = ProviderRegistry.shared
-        for provider in UsageProvider.allCases {
-            guard let metadata = registry.metadata[provider] else { continue }
-            settings.setProviderEnabled(provider: provider, metadata: metadata, enabled: provider == enabledProvider)
-        }
+        enableTestProviders([enabledProvider], settings: settings)
     }
 
     private static func seedClaudeSnapshots(in store: UsageStore) {

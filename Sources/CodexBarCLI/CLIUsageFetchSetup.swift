@@ -15,7 +15,7 @@ struct CLIUsageFetchSetup {
     {
         let sourceMode = CodexBarCLI.decodeSourceMode(from: values)
         if values.options["source"]?.last != nil, sourceMode == nil {
-            throw CLIArgumentError("--source must be auto|web|cli|oauth|api.")
+            throw CLIArgumentError("--source must be auto|web|cli|oauth|api|statusline.")
         }
         let webTimeout = try CodexBarCLI.decodeWebTimeout(from: values) ?? 60
         let selection = try CodexBarCLI.decodeTokenAccountSelection(from: values)
@@ -42,7 +42,6 @@ struct CLIUsageFetchSetup {
             format: format,
             includeCredits: format == .json || !values.flags.contains("noCredits"),
             sourceModeOverride: sourceMode,
-            antigravityPlanDebug: values.flags.contains("antigravityPlanDebug"),
             augmentDebug: values.flags.contains("augmentDebug"),
             webDebugDumpHTML: values.flags.contains("webDebugDumpHtml"),
             webTimeout: webTimeout,
@@ -56,7 +55,7 @@ struct CLIUsageFetchSetup {
             claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection),
             browserDetection: browserDetection,
             providerRuntime: appAutoVerifier ? .app : .cli,
-            cardsLayout: cardsLayout)
+            cardLayout: cardsLayout ? (values.flags.contains("brief") ? .brief : .grid) : nil)
     }
 
     func tokenContext(config: CodexBarConfig, output: CLIOutputPreferences) -> TokenAccountCLIContext {

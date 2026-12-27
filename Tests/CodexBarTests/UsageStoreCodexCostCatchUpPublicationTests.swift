@@ -105,6 +105,8 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         #expect(published.historyCoverageIsEstablished)
         #expect(!published.historyScanIsPartial)
         #expect(store.codexCostCatchUpActivity?.phase == .complete)
+        // The last pass decodes the ledger once more. Without automatic refreshes nothing else releases it.
+        #expect(store.memoryPressureReliefTask != nil)
     }
 
     @Test
@@ -217,6 +219,69 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         #expect(next.historyCoverageIsEstablished)
     }
 
+    @Test
+    func `finished file rows update a partial card while older discovery still prevents final coverage`() async throws {
+        let store = try Self.makeStore(suite: "finished-files")
+        let now = Date()
+        let partial = Self.snapshot(tokens: 13, now: now.addingTimeInterval(-60), complete: false)
+        store.publishTokenSnapshot(partial, for: .codex)
+        store._test_widgetSnapshotSaveOverride = { _ in }
+        var advanced = false
+        store._test_codexCostCatchUpActiveDuration = 2
+        store._test_codexCostCatchUpStatusOverride = { _ in
+            .init(
+                pending: true,
+                progressKey: advanced ? "history" : "first",
+                completedFiles: advanced ? 359 : 1,
+                totalFiles: 359)
+        }
+        store._test_cachedCodexTokenSnapshotLoaderOverride = { _, _, _ in
+            guard advanced else { return nil }
+            return (Self.snapshot(tokens: 52, now: now, complete: false), now, nil)
+        }
+        store._test_codexCostCatchUpAdvanceOverride = { _, _, _ in
+            advanced = true
+            return .init(pending: true, progressKey: "history", completedFiles: 359, totalFiles: 359)
+        }
+        store._test_codexCostCatchUpSleepOverride = { delay in
+            if delay > 0 { throw CancellationError() }
+        }
+        store.startCodexCostCatchUpIfNeeded()
+        await store.codexCostCatchUpTask?.value
+        await store.widgetSnapshotPersistTask?.value
+        let current = try #require(store.tokenSnapshot(for: .codex))
+        #expect(current.last30DaysTokens == 52)
+        #expect(!current.historyIsFullyScanned)
+        #expect(store.lastTokenFetchAt[.codex] == nil)
+    }
+
+    @Test
+    func `a ledger completed before the worker starts replaces the first partial estimate`() async throws {
+        let store = try Self.makeStore(suite: "finished-before-start")
+        let now = Date()
+        let partial = Self.snapshot(tokens: 13, now: now.addingTimeInterval(-60), complete: false)
+        store.publishTokenSnapshot(partial, for: .codex)
+        store._test_widgetSnapshotSaveOverride = { _ in }
+        store._test_codexCostCatchUpStatusOverride = { _ in
+            .init(pending: false, progressKey: "done", completedFiles: 359, totalFiles: 359)
+        }
+        store._test_cachedCodexTokenSnapshotLoaderOverride = { _, _, _ in
+            (Self.snapshot(tokens: 52, now: now), now, nil)
+        }
+        store._test_codexCostCatchUpAdvanceOverride = { _, _, _ in
+            Issue.record("An already completed ledger must not trigger another scan")
+            return .init(pending: false, progressKey: "unexpected")
+        }
+
+        store.startCodexCostCatchUpIfNeeded()
+        await store.codexCostCatchUpTask?.value
+        await store.widgetSnapshotPersistTask?.value
+        let current = try #require(store.tokenSnapshot(for: .codex))
+        #expect(current.last30DaysTokens == 52)
+        #expect(current.historyIsFullyScanned)
+        #expect(store.codexCostCatchUpActivity?.phase == .complete)
+    }
+
     @Test(arguments: ["missing", "pending", "incomplete"])
     func `unavailable completed history preserves prior publication and freshness`(kind: String) async throws {
         let store = try Self.makeStore(suite: "unavailable-\(kind)")
@@ -276,7 +341,7 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         #expect(store.codexCostCatchUpActivity?.pauseReason == nil)
     }
 
-    @Test(arguments: ["stop", "window", "disabled"])
+    @Test(arguments: ["window", "disabled"])
     func `obsolete completion cannot publish after its context changes`(change: String) async throws {
         let store = try Self.makeStore(suite: "context-\(change)")
         let now = Date()
@@ -284,7 +349,6 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         Self.stubCompletion(on: store)
         store._test_cachedCodexTokenSnapshotLoaderOverride = { _, _, _ in
             switch change {
-            case "stop": store.stopCodexCostCatchUp()
             case "window": store.settings.costUsageHistoryDays = 7
             default: store.settings.costUsageEnabled = false
             }
@@ -372,13 +436,14 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
             cacheRoot: env.cacheRoot,
             codexTraceDatabaseURL: env.root.appendingPathComponent("missing.sqlite"))
         options.refreshMinIntervalSeconds = 0
-        let expected = try await CostUsageFetcher.loadTokenSnapshot(
+        let expected = try await CostUsageFetcher.loadTokenResult(
             provider: .codex,
             environment: [:],
             now: now,
             allowPricingRefresh: false,
             includePiSessions: false,
-            scannerOptions: options)
+            scannerOptions: options,
+            reportContext: .regular).snapshot
         #expect(expected.last30DaysTokens == 100)
         #expect(expected.historyCoverageIsEstablished)
         let piCacheURL = PiSessionCostCacheIO.cacheFileURL(cacheRoot: env.cacheRoot)
@@ -429,9 +494,9 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         returnsToOriginalRoot: Bool) async throws
     {
         let store = try Self.makeStore(suite: "pi-root-change-\(returnsToOriginalRoot)")
-        let gate = PiCatchUpCachedReadGate()
+        let gate = TestGate()
         defer {
-            gate.release()
+            gate.open()
             store.cancelCodexCostCatchUp()
         }
         let piMetadata = try #require(ProviderRegistry.shared.metadata[.pi])
@@ -450,13 +515,13 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         store._test_tokenUsageRefreshOverride = { _, _ in }
         store._test_widgetSnapshotSaveOverride = { _ in }
         store._test_cachedCodexTokenSnapshotLoaderOverride = { _, _, _ in
-            await gate.enter()
+            await gate.wait()
             return (Self.snapshot(tokens: 200, now: oldTime), oldTime, nil)
         }
 
         store.startCodexCostCatchUpIfNeeded(mode: .accelerated)
         let catchUp = try #require(store.codexCostCatchUpTask)
-        await gate.waitForStart()
+        await gate.waitForArrival()
         await root.set("root-B")
         #expect(await store.refreshPiHistoryScope(for: .codex))
         if returnsToOriginalRoot {
@@ -467,7 +532,7 @@ struct UsageStoreCodexCostCatchUpPublicationTests {
         #expect(store.tokenSnapshotPublicationRevision(for: .codex) == originalPublicationRevision)
         #expect(store.tokenSnapshotPublicationForCurrentProviderConfig(for: .codex) == nil)
         store.tokenErrors[.codex] = "Error belonging to the current Pi scope"
-        gate.release()
+        gate.open()
         await catchUp.value
 
         #expect(store.piHistoryScopeFingerprint == (returnsToOriginalRoot ? "root-A" : "root-B"))
@@ -615,31 +680,177 @@ private actor PiCatchUpScopeValue {
     }
 }
 
-@MainActor
-private final class PiCatchUpCachedReadGate {
-    private var started = false
-    private var released = false
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
-    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func enter() async {
-        self.started = true
-        let waiters = self.startWaiters
-        self.startWaiters.removeAll()
-        waiters.forEach { $0.resume() }
-        guard !self.released else { return }
-        await withCheckedContinuation { self.releaseWaiters.append($0) }
+extension UsageStoreCodexCostCatchUpPublicationTests {
+    @Test
+    func `appends keep each day's floor while other days replay`() throws {
+        let now = Date()
+        let yesterday = try #require(Calendar.current.date(byAdding: .day, value: -1, to: now))
+        let range = CostUsageScanner.CostUsageDayRange(since: yesterday, until: now)
+        func report(_ old: Int, _ today: Int) -> CostUsageDailyReport {
+            let entries = Self.snapshot(tokens: old, now: yesterday).daily + Self.snapshot(tokens: today, now: now)
+                .daily
+            return CostUsageDailyReport(data: entries, summary: nil)
+        }
+        let prior = try #require(CostUsageCodexPreviousReport(
+            report: report(100, 50),
+            cache: CostUsageCache(),
+            reportSinceKey: range.sinceKey,
+            reportUntilKey: range.untilKey))
+        let advanced = prior.advancing(with: report(10, 75), range: range, updatedAt: 42)
+        #expect(advanced.data.map(\.totalTokens) == [100, 75])
+        #expect(advanced.summary?.totalTokens == 175)
+        #expect(advanced.isPartial == true)
+        #expect(advanced.advancing(with: report(5, 60), range: range, updatedAt: 43) == advanced)
     }
 
-    func waitForStart() async {
-        guard !self.started else { return }
-        await withCheckedContinuation { self.startWaiters.append($0) }
-    }
+    @Test
+    func `live appends advance before older migration work and remain partial`() async throws {
+        let env = try CostUsageTestEnvironment()
+        defer { env.cleanup() }
+        let now = try env.makeLocalNoon(year: 2026, month: 12, day: 21)
+        let iso = env.isoString(for: now)
+        let today = try env.seedCodexSessionFile(day: now, filename: "live.jsonl", contents: """
+        {"type":"session_meta","timestamp":"\(iso)","payload":{"session_id":"live"}}
+        {"type":"turn_context","timestamp":"\(iso)","payload":{"model":"openai/gpt-5.2-codex"}}
+        \(Self.tokenRecord(iso: iso, input: 100))
 
-    func release() {
-        self.released = true
-        let waiters = self.releaseWaiters
-        self.releaseWaiters.removeAll()
-        waiters.forEach { $0.resume() }
+        """)
+        let old = try env.makeLocalNoon(year: 2026, month: 8, day: 1)
+        let history = try (0..<2).map { index in
+            try env.seedCodexSessionFile(
+                day: old,
+                filename: "old-\(index).jsonl",
+                contents: "{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"old-\(index)\"}}\n")
+        }
+        var options = CostUsageScanner.Options(
+            codexSessionsRoot: env.codexSessionsRoot,
+            cacheRoot: env.cacheRoot,
+            codexTraceDatabaseURL: env.root.appendingPathComponent("missing.sqlite"))
+        options.refreshMinIntervalSeconds = 0
+        _ = CostUsageScanner.loadDailyReport(provider: .codex, since: old, until: now, now: now, options: options)
+        var cache = CostUsageStoreAccess.read(cacheRoot: env.cacheRoot, home: env.codexStoreHome)
+        let since = now.addingTimeInterval(-89 * 86400)
+        let range = CostUsageScanner.CostUsageDayRange(since: since, until: now)
+        let prior = CostUsageScanner.buildCodexReportFromCache(
+            cache: cache,
+            range: range,
+            modelsDevCacheRoot: env.cacheRoot)
+        #expect(prior.summary?.totalTokens == 100)
+        #expect(cache.files.count == history.count + 1)
+        cache.codexPreviousReport = CostUsageCodexPreviousReport(
+            report: prior,
+            cache: cache,
+            reportSinceKey: range.sinceKey,
+            reportUntilKey: range.untilKey)
+        cache.codexScanCatchUpPending = true
+        cache.codexScanInventoryPaths = nil
+        cache.codexScanCompletedFiles = 1
+        let roots = try #require(cache.roots).keys.sorted()
+        for file in history {
+            try Self.append(String(repeating: " ", count: 8192), to: file)
+            cache.files[file.path]?.codexScanComplete = false
+        }
+        try Self.append(Self.tokenRecord(iso: iso, input: 200), to: today)
+        options.maxCodexScanBytesPerRefresh = 1024
+        cache.codexActiveLookbackState = .init(
+            scanSinceKey: "0001-12-30",
+            rootPaths: roots,
+            completedRootPaths: roots,
+            pendingFilePaths: history.map(\.path) + [today.path],
+            legacyRecursivePendingRootPaths: [],
+            completedCurrentWindowRootPaths: roots,
+            completedCurrentWindowFlatRootPaths: roots,
+            cacheWideMigrationQueueActive: true)
+        cache.scanSinceKey = "0001-12-30"
+        options.cacheRoot = env.root.appendingPathComponent("upgrade")
+        let hash = "0b6b97f655230b83" // 0.88.0
+        let predecessor = CostUsageStore(
+            cacheRoot: options.cacheRoot,
+            home: env.codexStoreHome,
+            schemaVersion: CostUsageStore.combinedSchemaVersion(
+                base: CostUsageStore.baseSchemaVersion,
+                parserHash: hash),
+            parserHash: hash)
+        _ = predecessor.syncSaveCodexCache(
+            cache,
+            calendar: options.calendar,
+            requestedScanWindow: (range.scanSinceKey, range.scanUntilKey))
+        let refreshed = try await CostUsageFetcher.loadTokenSnapshot(
+            provider: .codex,
+            environment: [:],
+            now: now.addingTimeInterval(60),
+            forceRefresh: true,
+            historyDays: 90,
+            allowPricingRefresh: false,
+            includePiSessions: false,
+            scannerOptions: options)
+        let saved = CostUsageStoreAccess.read(cacheRoot: options.cacheRoot, home: env.codexStoreHome)
+        #expect(saved.codexScanCatchUpPending == true)
+        #expect(saved.files[today.path]?.parsedBytes == CostUsageScanner.codexFileMetadata(fileURL: today).size)
+        #expect(history.contains { file in
+            (saved.files[file.path]?.parsedBytes ?? 0) > (cache.files[file.path]?.parsedBytes ?? 0)
+        })
+        #expect(refreshed.sessionTokens == 200)
+        #expect((refreshed.sessionCostUSD ?? 0) > 0)
+        #expect(refreshed.sessionCostUSD == (prior.summary?.totalCostUSD ?? 0) * 2)
+        #expect(refreshed.historyScanIsPartial)
+        #expect(!refreshed.historyCoverageIsEstablished)
+        let fetcher = CostUsageFetcher(scannerOptions: options)
+        let store = try Self.makeStore(suite: "live-backfill", costUsageFetcher: fetcher)
+        defer { store.cancelCodexCostCatchUp() }
+        store.settings.costUsageHistoryDays = 90
+        store.settings.backgroundWorkLowPowerModePreference = .off
+        store.publishTokenSnapshot(CostUsageFetcher.tokenSnapshot(from: prior, now: now, historyDays: 90), for: .codex)
+        store._test_widgetSnapshotSaveOverride = { _ in }
+        var passes = 0
+        store._test_codexCostCatchUpActiveDuration = 2
+        store._test_cachedCodexTokenSnapshotLoaderOverride = { _, _, days in
+            await fetcher.loadCachedCodexTokenSnapshotResult(
+                now: now.addingTimeInterval(120),
+                historyDays: days,
+                includePiSessions: false,
+                requireCompleteHistory: true,
+                allowPartialNativeHistory: true,
+                environment: [:])
+                .map { ($0.snapshot, $0.lastRefreshAt, $0.staleSnapshotUpdatedAt) }
+        }
+        store._test_codexCostCatchUpAdvanceOverride = { _, _, days in
+            passes += 1
+            try Self.append(Self.tokenRecord(iso: iso, input: 300), to: today)
+            return try await fetcher.advanceCodexScanCatchUp(
+                now: now.addingTimeInterval(120), historyDays: days, environment: [:]).value
+        }
+        store._test_codexCostCatchUpSleepOverride = { delay in
+            if delay > 0 { throw CancellationError() }
+        }
+        store.startCodexCostCatchUpIfNeeded()
+        await store.codexCostCatchUpTask?.value
+        #expect(passes == 1)
+        #expect(store.tokenSnapshot(for: .codex)?.sessionTokens == 300)
+        #expect(store.tokenSnapshot(for: .codex)?.historyScanIsPartial == true)
+        let tomorrow = now.addingTimeInterval(86400)
+        try Self.append(Self.tokenRecord(iso: env.isoString(for: tomorrow), input: 400), to: today)
+        func refreshTomorrow() async throws -> CostUsageTokenSnapshot {
+            try await CostUsageFetcher.loadTokenSnapshot(
+                provider: .codex,
+                environment: [:],
+                now: tomorrow,
+                forceRefresh: true,
+                historyDays: 90,
+                allowPricingRefresh: false,
+                includePiSessions: false,
+                scannerOptions: options)
+        }
+        let replay = try await refreshTomorrow()
+        #expect((replay.last30DaysTokens ?? 0) >= 300)
+        #expect(!replay.historyIsFullyScanned)
+        let published = try #require(store.tokenSnapshot(for: .codex))
+        #expect(replay.sessionTokens == nil)
+        #expect(!published.retainsCodexHistory(over: replay))
+        #expect(replay.retainsCodexHistory(over: replay))
+        let rolled = try await refreshTomorrow()
+        #expect(rolled.sessionTokens == 100)
+        #expect(rolled.last30DaysTokens == 400)
+        #expect(!rolled.historyIsFullyScanned)
     }
 }

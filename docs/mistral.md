@@ -23,12 +23,17 @@ page does not expose a Vibe allowance.
 Manual cookies must include an `ory_session_*` cookie. A `csrftoken` cookie enables fallback Vibe requests that
 require the `X-CSRFTOKEN` header.
 
-On Linux, browser import is unavailable, so the CLI reads Mistral only in Manual mode: set the provider's
-`cookieSource` to `manual` and its `cookieHeader` to the pasted header in `~/.config/codexbar/config.json`.
+On Linux, browser import is unavailable. For browser-backed billing, set the provider's `cookieSource` to
+`manual` and its `cookieHeader` to the pasted header in `~/.config/codexbar/config.json`. For allowances
+without cookies, configure an API key and use Auto or API.
 
 Automatic import follows the shared supported-browser order. Safari requires Full Disk Access.
 The shared access gate bounds Keychain prompts. Automatic import reads only unexpired cookies from
-the documented Mistral domains.
+the documented Mistral domains. If no session works, CodexBar reports blocked browsers and the
+permissions they need. A working session takes precedence over permission errors.
+
+When Mistral is enabled, the app checks for `vibe` on PATH and then in `~/.local/bin` during version detection.
+It runs `vibe --version` once per detection pass. Usage refreshes in the app do not run Vibe.
 
 ## Data Sources
 
@@ -49,6 +54,7 @@ For the console request, CodexBar forwards only the `csrftoken` and `ory_session
 ## Display
 
 - **Included API** shows the subscription allowance's used percentage, used / total / remaining amount, and reset time.
+  The menu and metric picker use the app language for this label. Widgets use their own language.
 - The optional **Monthly Plan** window shows the separate Vibe Code allowance with the same details.
 - API spend is computed from billed units (`value_paid`, falling back to `value`) and the pricing table. Each unit takes
   the price with the same event type, metric, group, API zone, and service tier; the table lists one metric under
@@ -59,7 +65,7 @@ For the console request, CodexBar forwards only the `csrftoken` and `ory_session
 - Daily usage buckets feed the inline usage dashboard.
 - The provider card can show credit balance when the credits endpoint returns it.
 - Allowance amounts derive from Mistral's reported percentage and allowance size, independently of billed API spend. Zero or malformed allowances are omitted without discarding a valid sibling allowance.
-- The Automatic menu bar selection retains API spend; Included API and Monthly Plan select their respective quota percentages.
+- The Automatic menu bar selection shows API spend when available; Included API and Monthly Plan select their respective quota percentages.
 - Token-cost history is supported through the billing web session; no local log scan is used.
 - Unrepresentable billing token totals fail parsing instead of crashing. Display-only model rankings omit an
   overflowing total while retaining valid cost data.
@@ -76,7 +82,7 @@ and keeps following the global layout:
 - **Automatic** and **Included API** show only the API allowance, preserving the existing default.
 - **Monthly Plan** shows only the Vibe allowance, falling back to Included API when the plan is missing or unknown.
 
-Automatic still shows API spend in the menu bar. Changing the metric updates widget rows from the existing snapshot,
+Automatic shows API spend in the menu bar when billing data is available. Changing the metric updates widget rows from the existing snapshot,
 without another request. After a failed refresh, widgets reselect from the last published usage snapshot and keep its
 original measurement time, including across repeated metric changes. This in-memory source is cleared when provider
 or account ownership is invalidated. Burn Down eligibility still requires a known window duration and reset.
@@ -91,6 +97,31 @@ Text output includes both Included API and the optional Monthly Plan, each with 
 available, and used / total / remaining amounts. Amounts are shown as detail, never as a reset time. This uses the
 existing snapshot; no additional requests are made. JSON output is unchanged: the Monthly Plan remains in
 `extraRateWindows` with the ID `mistral-monthly-plan`.
+
+### Allowances with an API key
+
+With `MISTRAL_API_KEY` set (or `apiKey` configured for the Mistral provider), run:
+
+```bash
+codexbar usage --provider mistral --source api
+```
+
+This works without browser cookies, including on Linux. It reads the current API and Vibe allowances from
+Mistral's [Beta Billing API](https://docs.mistral.ai/api/endpoint/beta/billing). The key must grant
+`see_org_inference_usage`. Key-based results show allowances only. Billed spend, credit balance, and token history
+require a billing web session.
+
+**Auto** tries the web session first. If it fails or cookies are off, Auto uses a configured key unless a
+saved cookie account is selected. Cancelling a refresh stops both paths. If both sources fail, CodexBar
+keeps the web recovery instructions unless Mistral rejected the key (HTTP 401 or 403). On Linux,
+Auto skips automatic browser import when a key is available and reports any billing request failure.
+
+**Web** uses only the session. **API** uses only the key and cannot be combined with a saved cookie account.
+
+Store the key with `codexbar config set-api-key --provider mistral --stdin`. A command-line `--source api`
+override applies only to that command. Persisting `"source": "api"` in Mistral's shared config also selects API
+allowances in the app and leaves saved cookie accounts inactive. Selecting a saved cookie account in the app
+returns to Web; editing an inactive saved account does not change the selected source.
 
 ## Troubleshooting
 
@@ -111,8 +142,11 @@ again. If every browser session is expired too, sign in to Mistral Admin again.
 
 ### Included allowance, credits, or Vibe plan usage are missing
 
-The billing usage request is required. Subscription allowances, credits, and Vibe usage are best-effort; if an
-optional source fails or does not expose data for the account, CodexBar keeps the main Mistral usage result.
+Subscription allowances, credits, and Vibe usage are best-effort; if an optional source fails, CodexBar keeps
+valid billing usage. If billing returns an unavailable endpoint (404/410), a server error, or an unreadable report,
+CodexBar keeps usable allowances or credits from the same browser session instead. Missing spend and token history
+stay unavailable, never zero. If no supplemental data is usable, the refresh still fails; rejected sessions retain
+normal browser recovery. Authentication and rate-limit errors do not trigger these supplemental requests.
 
 ## Related Files
 

@@ -1,9 +1,45 @@
-import CodexBarCore
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import CodexBar
+@testable import CodexBarCore
 
 struct MenuCardAntigravityTests {
+    @MainActor
+    @Test
+    func `documented CLI quota has no retired account label and renders synthetic proof`() throws {
+        let parsed = try AntigravityStatusProbe.parseQuotaSummaryResponse(
+            Data(antigravityQuotaSummaryJSON().utf8))
+        let now = Date(timeIntervalSince1970: 1_781_507_200)
+        let snapshot = try parsed.toUsageSnapshot(updatedAt: now)
+        for before in [true, false] {
+            let usage = before ? snapshot.withAccountLabel("saved-account@example.test", for: .antigravity) : snapshot
+            let model = UsageMenuCardView.Model.make(.init(
+                provider: .antigravity,
+                metadata: AntigravityProviderDescriptor.descriptor.metadata,
+                snapshot: usage,
+                credits: nil,
+                creditsError: nil,
+                dashboardError: nil,
+                tokenSnapshot: nil,
+                tokenError: nil,
+                account: AccountInfo(email: nil, plan: nil),
+                isRefreshing: false,
+                lastError: nil,
+                usageBarsShowUsed: false,
+                resetTimeDisplayStyle: .countdown,
+                tokenCostUsageEnabled: false,
+                showOptionalCreditsAndExtraUsage: true,
+                sourceLabel: before ? "oauth" : "cli",
+                hidePersonalInfo: false,
+                now: now))
+            #expect(model.metrics.count == 4)
+            #expect(model.email == (before ? "saved-account@example.test" : ""))
+            try Self.renderProof(model, filename: before ? "menu-before-synthetic.png" : "menu-after.png")
+        }
+    }
+
     @Test
     func `antigravity identity only snapshot shows limits unavailable`() throws {
         let now = Date(timeIntervalSince1970: 1_742_771_200)
@@ -136,93 +172,16 @@ struct MenuCardAntigravityTests {
     }
 
     @Test
-    func `antigravity untracked known row does not duplicate grouped summary`() throws {
+    func `antigravity grouped windows show both remaining percentages`() throws {
         let now = Date(timeIntervalSince1970: 1_735_000_000)
         let resetTime = now.addingTimeInterval(3600)
-        let antigravitySnapshot = AntigravityStatusSnapshot(
-            modelQuotas: [
-                AntigravityModelQuota(
-                    label: "Claude Thinking",
-                    modelId: "MODEL_PLACEHOLDER_M35",
-                    remainingFraction: 0.4,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-                AntigravityModelQuota(
-                    label: "Gemini 3.1 Pro (Low)",
-                    modelId: "MODEL_PLACEHOLDER_M36",
-                    remainingFraction: nil,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-                AntigravityModelQuota(
-                    label: "Gemini 3 Flash",
-                    modelId: "MODEL_PLACEHOLDER_M47",
-                    remainingFraction: 1,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-            ],
-            accountEmail: nil,
-            accountPlan: "Pro")
-        let snapshot = try antigravitySnapshot.toUsageSnapshot()
-        let metadata = try #require(ProviderDefaults.metadata[.antigravity])
-
-        let model = UsageMenuCardView.Model.make(.init(
-            provider: .antigravity,
-            metadata: metadata,
-            snapshot: snapshot,
-            credits: nil,
-            creditsError: nil,
-            dashboardError: nil,
-            tokenSnapshot: nil,
-            tokenError: nil,
-            account: AccountInfo(email: nil, plan: nil),
-            isRefreshing: false,
-            lastError: nil,
-            usageBarsShowUsed: false,
-            resetTimeDisplayStyle: .countdown,
-            tokenCostUsageEnabled: false,
-            showOptionalCreditsAndExtraUsage: true,
-            hidePersonalInfo: false,
-            now: now))
-
-        #expect(model.metrics.map(\.title) == ["Gemini Models", "Claude and GPT"])
-        #expect(!model.metrics.contains { $0.title == "Gemini 3.1 Pro (Low)" })
-    }
-
-    @Test
-    func `antigravity metrics collapse complete per model quota windows`() throws {
-        let now = Date(timeIntervalSince1970: 1_735_000_000)
-        let resetTime = now.addingTimeInterval(3600)
-        let antigravitySnapshot = AntigravityStatusSnapshot(
-            modelQuotas: [
-                AntigravityModelQuota(
-                    label: "GPT-OSS 120B (Medium)",
-                    modelId: "MODEL_PLACEHOLDER_M55",
-                    remainingFraction: 0.25,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-                AntigravityModelQuota(
-                    label: "Gemini 3 Pro (Low)",
-                    modelId: "MODEL_PLACEHOLDER_M53",
-                    remainingFraction: 0.5,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-                AntigravityModelQuota(
-                    label: "Claude Opus 4.6 (Thinking)",
-                    modelId: "MODEL_PLACEHOLDER_M50",
-                    remainingFraction: 0.75,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-                AntigravityModelQuota(
-                    label: "Gemini 3 Pro (High)",
-                    modelId: "MODEL_PLACEHOLDER_M52",
-                    remainingFraction: 1,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-            ],
-            accountEmail: nil,
-            accountPlan: "Pro",
-            source: .local)
-        let snapshot = try antigravitySnapshot.toUsageSnapshot()
+        let snapshot = UsageSnapshot(
+            primary: RateWindow(usedPercent: 50, windowMinutes: nil, resetsAt: resetTime, resetDescription: nil),
+            secondary: RateWindow(usedPercent: 75, windowMinutes: nil, resetsAt: resetTime, resetDescription: nil),
+            tertiary: nil,
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity, accountEmail: nil, accountOrganization: nil, loginMethod: "Pro"))
         let metadata = try #require(ProviderDefaults.metadata[.antigravity])
 
         let model = UsageMenuCardView.Model.make(.init(
@@ -260,24 +219,17 @@ struct MenuCardAntigravityTests {
         // other providers' core extra windows.
         let now = Date(timeIntervalSince1970: 1_735_000_000)
         let resetTime = now.addingTimeInterval(3600)
-        let antigravitySnapshot = AntigravityStatusSnapshot(
-            modelQuotas: [
-                AntigravityModelQuota(
-                    label: "Experimental Tool",
-                    modelId: "MODEL_PLACEHOLDER_UNKNOWN",
-                    remainingFraction: 0.5,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-                AntigravityModelQuota(
-                    label: "Gemini 3 Pro (High)",
-                    modelId: "MODEL_PLACEHOLDER_M52",
-                    remainingFraction: 1,
-                    resetTime: resetTime,
-                    resetDescription: nil),
-            ],
-            accountEmail: nil,
-            accountPlan: "Pro")
-        let snapshot = try antigravitySnapshot.toUsageSnapshot()
+        let snapshot = UsageSnapshot(
+            primary: RateWindow(usedPercent: 0, windowMinutes: nil, resetsAt: resetTime, resetDescription: nil),
+            secondary: nil,
+            tertiary: nil,
+            extraRateWindows: [NamedRateWindow(
+                id: "MODEL_PLACEHOLDER_UNKNOWN",
+                title: "Experimental Tool",
+                window: RateWindow(usedPercent: 50, windowMinutes: nil, resetsAt: resetTime, resetDescription: nil))],
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity, accountEmail: nil, accountOrganization: nil, loginMethod: "Pro"))
         let metadata = try #require(ProviderDefaults.metadata[.antigravity])
 
         let model = UsageMenuCardView.Model.make(.init(
@@ -515,7 +467,7 @@ struct MenuCardAntigravityTests {
     }
 
     @Test
-    func `antigravity quota summary hides an untouched model family`() throws {
+    func `antigravity CLI quota summary keeps enabled untouched model families`() throws {
         let now = Date(timeIntervalSince1970: 1_735_000_000)
         let model = try Self.quotaSummaryModel(
             windows: [
@@ -529,6 +481,8 @@ struct MenuCardAntigravityTests {
         #expect(model.metrics.map(\.id) == [
             "antigravity-quota-summary-gemini-5h",
             "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-3p-5h",
+            "antigravity-quota-summary-3p-weekly",
         ])
     }
 
@@ -555,6 +509,7 @@ struct MenuCardAntigravityTests {
             "antigravity-quota-summary-3p-5h",
             "antigravity-quota-summary-3p-weekly",
         ])
+        #expect(model.metrics.last?.statusText == "Unavailable")
     }
 
     @Test
@@ -600,7 +555,7 @@ struct MenuCardAntigravityTests {
     }
 
     @Test
-    func `antigravity hides a renamed third party pair when it is untouched`() throws {
+    func `antigravity CLI keeps a renamed third party pair when it is untouched`() throws {
         let now = Date(timeIntervalSince1970: 1_735_000_000)
         let model = try Self.quotaSummaryModel(
             windows: [
@@ -618,6 +573,8 @@ struct MenuCardAntigravityTests {
         #expect(model.metrics.map(\.id) == [
             "antigravity-quota-summary-gemini-5h",
             "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-3p-5h",
+            "antigravity-quota-summary-3p-weekly",
         ])
     }
 
@@ -644,7 +601,7 @@ struct MenuCardAntigravityTests {
     }
 
     @Test
-    func `antigravity hides an unfamiliar family pair when it is untouched`() throws {
+    func `antigravity CLI keeps an unfamiliar family pair when it is untouched`() throws {
         let now = Date(timeIntervalSince1970: 1_735_000_000)
         let model = try Self.quotaSummaryModel(
             windows: [
@@ -658,12 +615,14 @@ struct MenuCardAntigravityTests {
         #expect(model.metrics.map(\.id) == [
             "antigravity-quota-summary-gemini-5h",
             "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-grok-5h",
+            "antigravity-quota-summary-grok-weekly",
         ])
     }
 
     @Test
     func `antigravity provider details keep every family`() throws {
-        // Provider details is the diagnostic surface, so it lists lanes the menu curates away.
+        // Provider details retain every reported family for either source.
         let now = Date(timeIntervalSince1970: 1_735_000_000)
         let model = try Self.quotaSummaryModel(
             windows: [
@@ -681,6 +640,27 @@ struct MenuCardAntigravityTests {
             "antigravity-quota-summary-3p-5h",
             "antigravity-quota-summary-3p-weekly",
         ])
+    }
+
+    @Test
+    func `enabled unused Gemini quotas survive visibility filtering`() throws {
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 0, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Claude/GPT 5-hour", usedPercent: 20),
+                Self.quotaSummaryWindow(id: "3p-weekly", title: "Claude/GPT weekly", usedPercent: 40, weekly: true),
+            ],
+            now: Date(timeIntervalSince1970: 1_735_000_000))
+            .applyingUsageItemVisibility(hiddenItemIDs: [
+                .metric("antigravity-quota-summary-3p-5h"),
+                .metric("antigravity-quota-summary-3p-weekly"),
+            ])
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+        ])
+        #expect(model.metrics.allSatisfy { $0.percent == 0 && $0.statusText == nil })
     }
 
     private static func quotaSummaryWindow(
@@ -704,6 +684,7 @@ struct MenuCardAntigravityTests {
     private static func quotaSummaryModel(
         windows: [NamedRateWindow],
         now: Date,
+        showUsed: Bool = true,
         showsAllUsageLanes: Bool = false) throws -> UsageMenuCardView.Model
     {
         let snapshot = UsageSnapshot(
@@ -731,12 +712,97 @@ struct MenuCardAntigravityTests {
             account: AccountInfo(email: nil, plan: nil),
             isRefreshing: false,
             lastError: nil,
-            usageBarsShowUsed: true,
+            usageBarsShowUsed: showUsed,
             resetTimeDisplayStyle: .countdown,
             tokenCostUsageEnabled: false,
             showOptionalCreditsAndExtraUsage: false,
             showsAllUsageLanes: showsAllUsageLanes,
+            sourceLabel: "cli",
             hidePersonalInfo: false,
             now: now))
+    }
+}
+
+extension MenuCardAntigravityTests {
+    @MainActor
+    private static func renderProof(_ model: UsageMenuCardView.Model, filename: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["CODEXBAR_ANTIGRAVITY_CLI_MENU_PROOF_DIR"] else {
+            return
+        }
+        let environment = ProcessInfo.processInfo.environment
+        try #require(environment["CODEXBAR_SUPPRESS_TEST_KEYCHAIN_ACCESS"] == "1")
+        try #require(environment["CODEXBAR_TEST_CODEX_FILE_ISOLATION"] == "1")
+        let output = URL(fileURLWithPath: directory)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try CodexBarLocalizationOverride.$appLanguage.withValue("en") {
+            let renderer = ImageRenderer(content: UsageMenuCardView(
+                model: model, width: StatusItemController.menuCardBaseWidth)
+                .padding(12)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .environment(\.colorScheme, .light)
+                .environment(\.locale, Locale(identifier: "en_US")))
+            renderer.scale = 2
+            let bitmap = try NSBitmapImageRep(cgImage: #require(renderer.cgImage))
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data
+                .write(to: output.appendingPathComponent(filename))
+        }
+    }
+
+    @MainActor
+    @Test
+    func `weekly cap explains an unavailable five hour reading without showing usable quota`() throws {
+        let report = """
+        {"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-20T00:00:00Z"},
+            {"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1}
+          ]},
+          {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-5h","window":"5h","remaining_fraction":1},
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":1}
+          ]}
+        ]}
+        """
+        let snapshot = try AntigravityStatusProbe.parseCLIUsageReport(Data(report.utf8)).toUsageSnapshot()
+        let windows = try #require(snapshot.extraRateWindows)
+        #expect(snapshot.primary?.windowMinutes == 10080)
+        #expect(windows.first?.usageKnown == false)
+        let cached = try JSONDecoder().decode([NamedRateWindow].self, from: JSONEncoder().encode(windows))
+        #expect(cached == windows)
+        let model = try Self.quotaSummaryModel(
+            windows: cached, now: Date(timeIntervalSince1970: 1_797_451_200), showUsed: false)
+        let session = try #require(model.metrics.first)
+        #expect(session.statusText == "Weekly limit reached")
+        #expect(session.pacePercent == nil)
+        #expect(model.metrics.dropFirst().allSatisfy { $0.statusText == nil })
+        try Self.renderProof(model, filename: "menu-weekly-limit.png")
+    }
+
+    @Test
+    func `only a measured disabled session with an exhausted weekly sibling explains the weekly limit`() throws {
+        let report = """
+        {"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1},
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.4}
+          ]},
+          {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":0.75},
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":0}
+          ]},
+          {"name":"Other","buckets":[
+            {"id":"missing","window":"5h","disabled":true},
+            {"id":"invalid","window":"5h","disabled":true,"remaining_fraction":2},
+            {"id":"active","window":"5h","remaining_fraction":1},
+            {"id":"other-weekly","window":"weekly","remaining_fraction":0}
+          ]}
+        ]}
+        """
+        let snapshot = try AntigravityStatusProbe.parseCLIUsageReport(Data(report.utf8)).toUsageSnapshot()
+        let model = try Self.quotaSummaryModel(windows: #require(snapshot.extraRateWindows), now: Date())
+        let blocked = model.metrics.filter { $0.statusText == "Weekly limit reached" }
+        #expect(blocked.map(\.title) == ["Claude/GPT 5-hour"])
+        #expect(model.metrics.filter { $0.statusText == "Unavailable" }.count == 3)
     }
 }

@@ -15,29 +15,19 @@ enum ClaudeSwapMenuPrecedence {
 }
 
 extension StatusItemController {
-    private static let defaultCodexAccountMenuProjectionRevalidationEnabled = !SettingsStore.isRunningTests
-
     #if DEBUG
-    private static var codexAccountMenuProjectionRevalidationEnabledForTesting =
-        defaultCodexAccountMenuProjectionRevalidationEnabled
+    private static var codexAccountMenuProjectionRevalidationEnabled = !SettingsStore.isRunningTests
 
     static func setCodexAccountMenuProjectionRevalidationEnabledForTesting(_ enabled: Bool) {
-        self.codexAccountMenuProjectionRevalidationEnabledForTesting = enabled
+        self.codexAccountMenuProjectionRevalidationEnabled = enabled
     }
 
     static func resetCodexAccountMenuProjectionRevalidationEnabledForTesting() {
-        self.codexAccountMenuProjectionRevalidationEnabledForTesting =
-            self.defaultCodexAccountMenuProjectionRevalidationEnabled
+        self.codexAccountMenuProjectionRevalidationEnabled = !SettingsStore.isRunningTests
     }
+    #else
+    private static let codexAccountMenuProjectionRevalidationEnabled = !SettingsStore.isRunningTests
     #endif
-
-    private static var codexAccountMenuProjectionRevalidationEnabled: Bool {
-        #if DEBUG
-        self.codexAccountMenuProjectionRevalidationEnabledForTesting
-        #else
-        self.defaultCodexAccountMenuProjectionRevalidationEnabled
-        #endif
-    }
 
     func tokenAccountMenuDisplay(for provider: UsageProvider) -> TokenAccountMenuDisplay? {
         guard TokenAccountSupportCatalog.support(for: provider) != nil else { return nil }
@@ -111,18 +101,10 @@ extension StatusItemController {
             guard let settings = self?.settings else { return }
             let result = await settings.revalidateCodexAccountMenuProjection()
             guard let self else { return }
-            guard !Task.isCancelled else {
-                self.codexAccountMenuProjectionRevalidationTask = nil
-                return
-            }
             self.codexAccountMenuProjectionRevalidationTask = nil
-
-            switch result {
-            case .updated:
-                self.invalidateMenus(refreshOpenMenus: false)
-            case .discarded, .skipped, .unchanged:
-                break
-            }
+            guard !Task.isCancelled, case .updated = result else { return }
+            if self.renderCodexPins() { self.scheduleMenuBarCountdownRefreshIfNeeded() }
+            self.invalidateMenus(refreshOpenMenus: false)
         }
     }
 

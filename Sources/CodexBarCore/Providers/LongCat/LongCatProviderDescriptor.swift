@@ -4,7 +4,9 @@ public enum LongCatProviderDescriptor {
     public static let descriptor: ProviderDescriptor = Self.makeDescriptor()
     private static let credentials = ProviderCredentialAdapter(environmentProjections: [
         .cookieHeader(LongCatSettingsReader.cookieHeaderKey, onlyWhenManual: true),
-    ])
+    ], authDetector: { environment, settings in
+        Self.cookieSettings(environment, settings?.longcat).manualCookieHeader == nil ? [] : ["web"]
+    })
 
     static func makeDescriptor() -> ProviderDescriptor {
         ProviderDescriptor(
@@ -46,17 +48,21 @@ public enum LongCatProviderDescriptor {
                 menuCard: ProviderMenuCardPresentation(
                     showsPrimaryBalanceDescription: true,
                     showsSecondaryBalanceDescription: true,
-                    hidesPrimaryResetWithoutDate: true),
-                menu: ProviderMenuDescriptorPresentation(
-                    primaryDescriptionIsDetail: { _ in true },
-                    secondaryDescriptionMode: .detailWhenResetDatePresent)),
+                    hidesPrimaryResetWithoutDate: true)),
             fetchPlan: ProviderFetchPlan(
                 sourceModes: [.auto, .web],
+                hasDirectWebSource: { Self.cookieSettings($0).manualCookieHeader != nil },
                 pipeline: ProviderFetchPipeline(resolveStrategies: { _ in [Self.webStrategy()] })),
             cli: ProviderCLIConfig(
                 name: "longcat",
                 aliases: ["long-cat", "lc"],
-                versionDetector: nil))
+                versionDetector: nil,
+                allowsBrowserCookieImport: {
+                    // Read the bundled policy only on explicit cookie refresh, never during registration.
+                    guard let plugin = try? ProviderPluginRuntime(bundledPlugin: "longcat") else { return false }
+                    return plugin.manifest.cookiePolicy?.allowsImportAttempt(runtime: .cli, interaction: .userInitiated)
+                        ?? false
+                }))
     }
 }
 
@@ -75,11 +81,17 @@ extension LongCatProviderDescriptor {
     }
 
     static func cookieSettings(_ context: ProviderFetchContext) -> ProviderSettingsSnapshot.CookieProviderSettings {
-        let settings = context.settings?.longcat
+        self.cookieSettings(context.env, context.settings?.longcat)
+    }
+
+    private static func cookieSettings(
+        _ environment: [String: String],
+        _ settings: LongCatProviderSettings?) -> CookieProviderSettings
+    {
         let source = settings?.cookieSource ?? .auto
         guard source != .off else { return .init(cookieSource: .off, manualCookieHeader: nil) }
         let manual = source == .manual ? settings?.manualCookieHeader : nil
-        let raw = manual?.isEmpty == false ? manual : LongCatSettingsReader.cookieHeader(environment: context.env)
+        let raw = manual?.isEmpty == false ? manual : LongCatSettingsReader.cookieHeader(environment: environment)
         if let header = CookieHeaderNormalizer.normalize(raw), header.contains("=") {
             return .init(cookieSource: .manual, manualCookieHeader: header)
         }

@@ -35,8 +35,8 @@ enum DashboardSnapshotBuilder {
             costByProvider[cost.provider] = cost
         }
         var attachedProviders: Set<UsageProvider> = []
-        let grouped = Dictionary(grouping: usagePayloads, by: \.provider)
-        let selectedPayloads = self.selectedPayloads(usagePayloads, allAccounts: allAccounts)
+        let grouped = allAccounts ? Dictionary(grouping: usagePayloads, by: \.provider) : [:]
+        let selectedPayloads = allAccounts ? self.selectedPayloads(usagePayloads, groups: grouped) : usagePayloads
         let providers = selectedPayloads.enumerated().map { index, payload in
             var rowAccounts: DashboardAccountsInput?
             if let provider = UsageProvider(rawValue: payload.provider), attachedProviders.insert(provider).inserted {
@@ -58,16 +58,12 @@ enum DashboardSnapshotBuilder {
                 accountPayloads: allAccounts ? grouped[payload.provider] : nil)
         }
 
-        let refreshSeconds = self.dashboardRefreshSeconds(refreshInterval)
-        return DashboardSnapshotPayload(
-            schemaVersion: 1,
+        return self.snapshot(
+            providers: providers,
             generatedAt: generatedAt,
-            staleAfterSeconds: max(180, refreshSeconds * 3),
-            host: DashboardHostPayload(
-                codexBarVersion: codexBarVersion,
-                refreshIntervalSeconds: refreshSeconds,
-                usageBarsShowUsed: usageBarsShowUsed),
-            providers: providers)
+            refreshInterval: refreshInterval,
+            codexBarVersion: codexBarVersion,
+            usageBarsShowUsed: usageBarsShowUsed)
     }
 
     static func makeShellSnapshot(
@@ -102,6 +98,21 @@ enum DashboardSnapshotBuilder {
                 accountsError: nil,
                 detail: .shell)
         }
+        return self.snapshot(
+            providers: rows,
+            generatedAt: generatedAt,
+            refreshInterval: refreshInterval,
+            codexBarVersion: codexBarVersion,
+            usageBarsShowUsed: usageBarsShowUsed)
+    }
+
+    private static func snapshot(
+        providers: [DashboardProviderPayload],
+        generatedAt: Date,
+        refreshInterval: TimeInterval,
+        codexBarVersion: String?,
+        usageBarsShowUsed: Bool) -> DashboardSnapshotPayload
+    {
         let refreshSeconds = self.dashboardRefreshSeconds(refreshInterval)
         return DashboardSnapshotPayload(
             schemaVersion: 1,
@@ -111,7 +122,7 @@ enum DashboardSnapshotBuilder {
                 codexBarVersion: codexBarVersion,
                 refreshIntervalSeconds: refreshSeconds,
                 usageBarsShowUsed: usageBarsShowUsed),
-            providers: rows)
+            providers: providers)
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -126,8 +137,6 @@ enum DashboardSnapshotBuilder {
         accountPayloads: [ProviderPayload]?) -> DashboardProviderPayload
     {
         let provider = UsageProvider(rawValue: payload.provider)
-        let descriptor = provider.map { ProviderDescriptorRegistry.descriptor(for: $0) }
-        let metadata = descriptor?.metadata
 
         let error = (payload.error ?? cost?.error).map {
             ProviderErrorPayload(
@@ -155,7 +164,7 @@ enum DashboardSnapshotBuilder {
             source: self.dashboardSource(from: payload.source),
             status: self.makeStatus(payload.status),
             identity: self.makeIdentity(provider: provider, usage: payload.usage, mode: identityMode),
-            windows: self.makeWindows(provider: provider, metadata: metadata, usage: payload.usage),
+            windows: self.makeWindows(provider: provider, usage: payload.usage),
             credits: self.makeCredits(payload.credits),
             cost: cost != nil
                 ? self.makeCost(cost, referenceDate: generatedAt)
@@ -203,7 +212,13 @@ enum DashboardSnapshotBuilder {
     /// Keep provider ordering, but use the selected account rather than discovery order.
     static func selectedPayloads(_ payloads: [ProviderPayload], allAccounts: Bool) -> [ProviderPayload] {
         guard allAccounts else { return payloads }
-        let groups = Dictionary(grouping: payloads, by: \.provider)
+        return self.selectedPayloads(payloads, groups: Dictionary(grouping: payloads, by: \.provider))
+    }
+
+    private static func selectedPayloads(
+        _ payloads: [ProviderPayload],
+        groups: [String: [ProviderPayload]]) -> [ProviderPayload]
+    {
         var seen = Set<String>()
         return payloads.compactMap { payload in
             guard seen.insert(payload.provider).inserted else { return nil }
@@ -218,14 +233,13 @@ enum DashboardSnapshotBuilder {
     {
         guard let account = payload.dashboardAccount else { return nil }
         let provider = UsageProvider(rawValue: payload.provider)
-        let metadata = provider.map { ProviderDescriptorRegistry.descriptor(for: $0).metadata }
         let label = identityMode == .full ? account.label : "Account \(number)"
         return DashboardAccountPayload(
             id: account.id,
             label: label.isEmpty ? "Account" : label,
             active: account.active,
             identity: self.makeIdentity(provider: provider, usage: payload.usage, mode: identityMode),
-            windows: self.makeWindows(provider: provider, metadata: metadata, usage: payload.usage),
+            windows: self.makeWindows(provider: provider, usage: payload.usage),
             pace: payload.pace,
             error: payload.error.map {
                 identityMode == .full ? $0.message : "Account usage unavailable"
@@ -285,13 +299,12 @@ enum DashboardSnapshotBuilder {
             presentedEmail: presentedEmail,
             accountID: account.id.opaqueID,
             identityMode: identityMode)
-        let metadata = ProviderDescriptorRegistry.descriptor(for: account.provider).metadata
         return DashboardAccountPayload(
             id: "\(account.id.source):\(account.id.opaqueID)",
             label: privateLabel ?? label,
             active: account.isActive,
             identity: identity,
-            windows: self.makeWindows(provider: account.provider, metadata: metadata, usage: account.snapshot),
+            windows: self.makeWindows(provider: account.provider, usage: account.snapshot),
             pace: account.snapshot.flatMap {
                 CLIRenderer.providerPacePayload(
                     provider: account.provider,
@@ -362,7 +375,9 @@ enum DashboardSnapshotBuilder {
         }
 
         let email = self.dashboardEmail(identity.accountEmail, mode: mode)
-        let plan = self.dashboardPlan(identity.loginMethod, provider: provider)
+        // Provider-specific by design: Kiro's login method is how the user signed in; its plan is a detail row.
+        let rawPlan = provider == .kiro ? usage?.detailRow(label: "Plan")?.value : identity.loginMethod
+        let plan = self.dashboardPlan(rawPlan, provider: provider)
         guard email != nil || plan != nil else { return nil }
         return DashboardIdentityPayload(accountEmail: email, plan: plan)
     }
@@ -462,7 +477,6 @@ enum DashboardSnapshotBuilder {
 
     private static func makeWindows(
         provider: UsageProvider?,
-        metadata: ProviderMetadata?,
         usage: UsageSnapshot?) -> [DashboardWindowPayload]
     {
         guard let usage else { return [] }
@@ -473,7 +487,12 @@ enum DashboardSnapshotBuilder {
         if provider == .antigravity, let windows = self.antigravityQuotaSummaryWindows(usage) {
             return windows
         }
-        let labels = self.rateWindowLabels(provider: provider, metadata: metadata, usage: usage)
+        let labels = provider.map { ProviderDescriptorRegistry.descriptor(for: $0).cliWindowLabels(for: usage) }
+            ?? ProviderRateWindowLabels(
+                primary: "Session",
+                secondary: "Weekly",
+                tertiary: "Tertiary",
+                showsTertiary: true)
         var windows: [DashboardWindowPayload] = []
         // Provider-specific by design: Amp subscription payloads model balance and orb as non-time-window kinds.
         let isAmpSubscription = provider == .amp && usage.secondary != nil
@@ -512,39 +531,16 @@ enum DashboardSnapshotBuilder {
                 kind: $0.id,
                 label: $0.title,
                 window: $0.window,
+                usageKnown: $0.usageKnown,
                 idle: idleWindowIDs.contains($0.id))
         }
     }
 
-    private struct RateWindowLabels {
-        let primary: String
-        let secondary: String
-        let tertiary: String
-    }
-
-    private static func rateWindowLabels(
-        provider: UsageProvider?,
-        metadata: ProviderMetadata?,
-        usage: UsageSnapshot) -> RateWindowLabels
-    {
-        guard let provider else {
-            return RateWindowLabels(
-                primary: metadata?.sessionLabel ?? "Session",
-                secondary: metadata?.weeklyLabel ?? "Weekly",
-                tertiary: metadata?.opusLabel ?? "Tertiary")
-        }
-        let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
-        let labels = descriptor.presentation.rateWindowLabels(metadata: descriptor.metadata, snapshot: usage)
-        return RateWindowLabels(
-            primary: labels.primary,
-            secondary: labels.secondary,
-            tertiary: labels.tertiary)
-    }
-
-    private static func makeWindow(
+    static func makeWindow(
         kind: String,
         label: String,
         window: RateWindow,
+        usageKnown: Bool = true,
         idle: Bool = false) -> DashboardWindowPayload
     {
         let used = self.clampedPercent(window.usedPercent)
@@ -552,8 +548,8 @@ enum DashboardSnapshotBuilder {
         return DashboardWindowPayload(
             kind: kind,
             label: label,
-            usedPercent: used,
-            remainingPercent: remaining,
+            usedPercent: usageKnown ? used : nil,
+            remainingPercent: usageKnown ? remaining : nil,
             resetAt: window.resetsAt,
             idle: idle)
     }

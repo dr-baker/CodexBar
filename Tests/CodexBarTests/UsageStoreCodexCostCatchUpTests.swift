@@ -388,7 +388,7 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         await store.refreshTokenUsage(.codex, force: true)
-        await Self.waitUntil { store.codexCostCatchUpTask == nil }
+        await expectEventually { store.codexCostCatchUpTask == nil }
 
         #expect(advanceCount == 2)
         #expect(snapshotLoadCount == 1)
@@ -422,7 +422,7 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         await store.refreshTokenUsage(.codex, force: true)
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil && advanceCount == 1
         }
 
@@ -461,7 +461,7 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         await store.refreshTokenUsage(.codex, force: true)
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil && advanceCount == 1
         }
         #expect(store.codexCostCatchUpActivity?.phase == .paused)
@@ -477,7 +477,7 @@ struct UsageStoreCodexCostCatchUpTests {
             store.startCodexCostCatchUpIfNeeded(afterRefreshing: .codex)
         }
         #expect(store.codexCostCatchUpTask != nil)
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil && advanceCount == 2
         }
         #expect(statusLoadCount == 2)
@@ -504,14 +504,14 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         store.startCodexCostCatchUpIfNeeded()
-        await Self.waitUntil { store.codexCostCatchUpTask == nil }
+        await expectEventually { store.codexCostCatchUpTask == nil }
         #expect(store.codexCostCatchUpActivity?.phase == .paused)
         #expect(store.codexCostCatchUpActivity?.pauseReason == (thermal ? .thermal : .lowPower))
 
         store.startCodexCostCatchUpIfNeeded(afterRefreshing: .codex)
 
         #expect(store.codexCostCatchUpTask != nil)
-        await Self.waitUntil { store.codexCostCatchUpTask == nil }
+        await expectEventually { store.codexCostCatchUpTask == nil }
         #expect(sleeps == 2)
         #expect(store.codexCostCatchUpActivity?.pauseReason == (thermal ? .thermal : .lowPower))
     }
@@ -542,7 +542,7 @@ struct UsageStoreCodexCostCatchUpTests {
         store._test_codexCostCatchUpResourceStateOverride = { (.ac, false, .nominal) }
 
         store.startCodexCostCatchUpIfNeeded()
-        await Self.waitUntil { store.codexCostCatchUpTask == nil }
+        await expectEventually { store.codexCostCatchUpTask == nil }
 
         #expect(statusLoadCount == 1)
         #expect(advanceCount == 1)
@@ -550,7 +550,7 @@ struct UsageStoreCodexCostCatchUpTests {
         #expect(!store.codexCostCatchUpRestartRequested)
 
         store.startCodexCostCatchUpIfNeeded()
-        await Self.waitUntil { store.codexCostCatchUpTask == nil }
+        await expectEventually { store.codexCostCatchUpTask == nil }
         #expect(statusLoadCount == 2)
         #expect(advanceCount == 2)
     }
@@ -579,7 +579,7 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         store.startCodexCostCatchUpIfNeeded(mode: .accelerated)
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil
         }
 
@@ -645,7 +645,7 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         store.startCodexCostCatchUpIfNeeded(mode: .accelerated)
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil
         }
 
@@ -687,7 +687,7 @@ struct UsageStoreCodexCostCatchUpTests {
 
         store.startCodexCostCatchUpIfNeeded()
         store.startCodexCostCatchUpIfNeeded()
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil && statusLoadCount == 3
         }
 
@@ -738,7 +738,7 @@ struct UsageStoreCodexCostCatchUpTests {
         }
 
         store.startCodexCostCatchUpIfNeeded(mode: .accelerated)
-        await Self.waitUntil {
+        await expectEventually {
             store.codexCostCatchUpTask == nil
         }
 
@@ -746,66 +746,6 @@ struct UsageStoreCodexCostCatchUpTests {
         #expect(store.codexCostCatchUpActivity?.phase == .complete)
         #expect(store.codexCostCatchUpActivity?.mode == .accelerated)
         #expect(store.codexCostCatchUpActivity?.fractionCompleted == 1)
-    }
-
-    @Test
-    func `stop during an idle delay preserves progress without starting a pass`() async throws {
-        let store = try Self.makeStore(suite: "stop-idle")
-        var advanceCount = 0
-        store._test_codexCostCatchUpStatusOverride = { _ in
-            CostUsageFetcher.CodexScanCatchUpStatus(
-                pending: true,
-                progressKey: "partial",
-                processedBytes: 50,
-                totalBytes: 100)
-        }
-        store._test_codexCostCatchUpAdvanceOverride = { _, _, _ in
-            advanceCount += 1
-            return CostUsageFetcher.CodexScanCatchUpStatus(pending: false, progressKey: "unexpected")
-        }
-        store._test_codexCostCatchUpSleepOverride = { _ in
-            store.stopCodexCostCatchUp()
-            await Task.yield()
-        }
-        store._test_codexCostCatchUpResourceStateOverride = {
-            (.ac, false, .nominal)
-        }
-
-        store.startCodexCostCatchUpIfNeeded()
-        await Self.waitUntil {
-            store.codexCostCatchUpTask == nil
-        }
-
-        #expect(advanceCount == 0)
-        #expect(store.codexCostCatchUpActivity?.phase == .paused)
-        #expect(store.codexCostCatchUpActivity?.pauseReason == .user)
-        #expect(store.codexCostCatchUpActivity?.fractionCompleted == 0.5)
-
-        store.startCodexCostCatchUpIfNeeded(afterRefreshing: .codex)
-        #expect(store.codexCostCatchUpTask == nil)
-        #expect(store.codexCostCatchUpActivity?.pauseReason == .user)
-        await ProviderInteractionContext.$current.withValue(.userInitiated) {
-            store.startCodexCostCatchUpIfNeeded(afterRefreshing: .codex)
-        }
-        #expect(store.codexCostCatchUpTask != nil)
-        store.cancelCodexCostCatchUp()
-    }
-
-    @Test
-    func `stopping an active pass clears a queued restart`() throws {
-        let store = try Self.makeStore(suite: "stop-clears-restart")
-        store.codexCostCatchUpTask = Task {}
-        store.codexCostCatchUpPassIsRunning = true
-        store.codexCostCatchUpRestartRequested = true
-
-        store.stopCodexCostCatchUp()
-        ProviderInteractionContext.$current.withValue(.userInitiated) {
-            store.startCodexCostCatchUpIfNeeded(afterRefreshing: .codex)
-        }
-
-        #expect(store.codexCostCatchUpStopRequested)
-        #expect(!store.codexCostCatchUpRestartRequested)
-        store.cancelCodexCostCatchUp()
     }
 
     private static func makeStore(suite: String) throws -> UsageStore {
@@ -817,12 +757,7 @@ struct UsageStoreCodexCostCatchUpTests {
         settings.costUsageHistoryDays = 30
         let metadata = try #require(ProviderRegistry.shared.metadata[.codex])
         settings.setProviderEnabled(provider: .codex, metadata: metadata, enabled: true)
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings,
-            startupBehavior: .testing,
-            environmentBase: [:])
+        let store = testUsageStore(settings: settings, fetcherEnvironment: [:], environmentBase: [:])
         store._test_cachedCodexTokenSnapshotLoaderOverride = { now, _, _ in
             (Self.tokenSnapshot(cost: 1, now: now), now, nil)
         }
@@ -850,16 +785,89 @@ struct UsageStoreCodexCostCatchUpTests {
                 modelBreakdowns: nil)],
             updatedAt: now)
     }
+}
 
-    private static func waitUntil(
-        _ condition: @escaping @MainActor () -> Bool) async
-    {
-        for _ in 0..<1000 {
-            if condition() {
-                return
-            }
-            try? await Task.sleep(nanoseconds: 1_000_000)
-        }
-        Issue.record("Timed out waiting for Codex cost catch-up task")
+extension UsageStoreCodexCostCatchUpTests {
+    @Test
+    func `settled fork gap replaces an established same-scope snapshot`() throws {
+        let store = try Self.makeStore(suite: "settled-fork-gap")
+        store.publishTokenSnapshot(Self.tokenSnapshot(cost: 3, now: Date()), for: .codex)
+        let establishedRevision = store.tokenSnapshotPublicationRevision(for: .codex)
+        let measured = Self.tokenSnapshot(cost: 9, now: Date().addingTimeInterval(1))
+        let marker = CostUsageDailyReport.Entry(
+            date: "2026-07-29",
+            inputTokens: nil,
+            outputTokens: nil,
+            totalTokens: nil,
+            costUSD: nil,
+            modelsUsed: nil,
+            modelBreakdowns: nil,
+            unmeteredRequestCount: 1)
+        var settled = CostUsageTokenSnapshot(
+            sessionTokens: measured.sessionTokens,
+            sessionCostUSD: measured.sessionCostUSD,
+            last30DaysTokens: measured.last30DaysTokens,
+            last30DaysCostUSD: measured.last30DaysCostUSD,
+            historyCoverageIsEstablished: false,
+            historyScanIsPartial: true,
+            daily: [marker] + measured.daily,
+            updatedAt: measured.updatedAt)
+        settled.hasSettledMissingParentGap = true
+
+        store.publishTokenSnapshot(settled, for: .codex)
+
+        #expect(store.tokenSnapshot(for: .codex)?.last30DaysCostUSD == 9)
+        #expect(store.tokenSnapshot(for: .codex)?.historyScanIsPartial == true)
+        #expect(store.tokenSnapshotPublicationRevision(for: .codex) == establishedRevision + 1)
+    }
+
+    @Test
+    func `pending refresh keeps a published settled fork gap`() throws {
+        let store = try Self.makeStore(suite: "settled-fork-gap-retained")
+        let measured = Self.tokenSnapshot(cost: 9, now: Date())
+        var settled = CostUsageTokenSnapshot(
+            sessionTokens: measured.sessionTokens,
+            sessionCostUSD: measured.sessionCostUSD,
+            last30DaysTokens: measured.last30DaysTokens,
+            last30DaysCostUSD: measured.last30DaysCostUSD,
+            historyCoverageIsEstablished: false,
+            historyScanIsPartial: true,
+            daily: measured.daily,
+            updatedAt: measured.updatedAt)
+        settled.hasSettledMissingParentGap = true
+        store.publishTokenSnapshot(settled, for: .codex)
+        let settledRevision = store.tokenSnapshotPublicationRevision(for: .codex)
+        let older = Self.tokenSnapshot(cost: 7, now: Date().addingTimeInterval(1))
+        let stale = CostUsageTokenSnapshot(
+            sessionTokens: older.sessionTokens,
+            sessionCostUSD: older.sessionCostUSD,
+            last30DaysTokens: older.last30DaysTokens,
+            last30DaysCostUSD: older.last30DaysCostUSD,
+            historyCoverageIsEstablished: false,
+            historyScanIsPartial: true,
+            daily: older.daily,
+            updatedAt: older.updatedAt)
+
+        store.publishTokenSnapshot(stale, for: .codex)
+
+        #expect(store.tokenSnapshot(for: .codex)?.last30DaysCostUSD == 9)
+        #expect(store.tokenSnapshot(for: .codex)?.hasSettledMissingParentGap == true)
+        #expect(store.tokenSnapshotPublicationRevision(for: .codex) == settledRevision)
+    }
+
+    @Test
+    func `empty settled fork gap publishes a zero lower bound`() throws {
+        let store = try Self.makeStore(suite: "settled-fork-gap-empty")
+        var empty = CostUsageTokenSnapshot(
+            sessionTokens: nil,
+            sessionCostUSD: nil,
+            last30DaysTokens: 0,
+            last30DaysCostUSD: 0,
+            historyCoverageIsEstablished: false,
+            historyScanIsPartial: true,
+            daily: [],
+            updatedAt: Date())
+        empty.hasSettledMissingParentGap = true
+        #expect(try !store.regularTokenSnapshotIsConfirmedEmpty(empty, for: .codex))
     }
 }

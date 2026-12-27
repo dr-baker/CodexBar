@@ -1,14 +1,6 @@
 import Foundation
 
-public struct MistralProviderSettings: ProviderCookieSettings {
-    public let cookieSource: ProviderCookieSource
-    public let manualCookieHeader: String?
-
-    public init(cookieSource: ProviderCookieSource, manualCookieHeader: String?) {
-        self.cookieSource = cookieSource
-        self.manualCookieHeader = manualCookieHeader
-    }
-}
+public typealias MistralProviderSettings = CookieHeaderProviderSettings<MistralProviderSettingsKey>
 
 public enum MistralProviderSettingsKey: ProviderSettingsSectionKey {
     public static let providerID = ProviderInstanceID.mistral
@@ -23,11 +15,5 @@ extension ProviderSettingsSnapshot {
 
     public static func make(mistral: MistralProviderSettings?) -> Self {
         self.make(mistral, for: MistralProviderSettingsKey.self)
-    }
-}
-
-extension ProviderSettingsSnapshotContribution {
-    public static func mistral(_ section: MistralProviderSettings) -> Self {
-        Self(section, for: MistralProviderSettingsKey.self)
     }
 }

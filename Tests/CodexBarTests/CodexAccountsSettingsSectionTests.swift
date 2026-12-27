@@ -50,7 +50,7 @@ struct CodexAccountsSettingsSectionTests {
         settings.codexUsageDataSource = .auto
         settings.hidePersonalInfo = true
         let pane = ProvidersPane(settings: settings, store: store)
-        let privateState = try #require(pane._test_codexAccountsSectionState())
+        let privateState = try #require(pane.codexAccountsSectionState(for: .codex))
         #expect(!privateState.systemDisplayName.contains("School"))
         #expect(store.codexAccountMenuCardModel(for: renamed, accountSnapshot: nil)?.providerName == "Codex")
         settings.renameCodexAccount(renamed, to: " ")
@@ -107,7 +107,7 @@ struct CodexAccountsSettingsSectionTests {
             observedAt: Date())
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
         let liveAccount = try #require(state.visibleAccounts.first { $0.email == "live@example.com" })
         let managedVisibleAccount = try #require(state.visibleAccounts.first { $0.email == "managed@example.com" })
 
@@ -125,7 +125,7 @@ struct CodexAccountsSettingsSectionTests {
             observedAt: Date())
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
 
         #expect(state.visibleAccounts.count == 1)
         #expect(state.showsActivePicker == false)
@@ -145,7 +145,7 @@ struct CodexAccountsSettingsSectionTests {
             identity: .providerAccount(id: "account-live"))
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
 
         #expect(state.singleVisibleAccount?.displayName == "solo@example.com — Team Alpha")
     }
@@ -162,12 +162,12 @@ struct CodexAccountsSettingsSectionTests {
         defer { settings._test_unreadableManagedCodexAccountStore = false }
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
         let liveAccount = try #require(state.visibleAccounts.first)
 
         #expect(state.hasUnreadableManagedAccountStore)
         #expect(state.canAddAccount == false)
-        #expect(state.notice?.tone == .warning)
+        #expect(state.notice == L("managed_account_storage_unreadable"))
         #expect(state.canReauthenticate(liveAccount))
     }
 
@@ -198,10 +198,10 @@ struct CodexAccountsSettingsSectionTests {
         settings.codexActiveSource = .managedAccount(id: managedAccount.id)
 
         let pane = ProvidersPane(settings: settings, store: store)
-        await pane._test_selectCodexVisibleAccount(id: "same@example.com")
+        await pane.selectCodexVisibleAccount(id: "same@example.com")
 
         #expect(settings.codexActiveSource == .liveSystem)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
         #expect(state.activeVisibleAccountID == "same@example.com")
     }
 
@@ -246,14 +246,14 @@ struct CodexAccountsSettingsSectionTests {
         settings.codexActiveSource = .liveSystem
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let initialState = try #require(pane._test_codexAccountsSectionState())
+        let initialState = try #require(pane.codexAccountsSectionState(for: .codex))
         let managedVisibleAccount = try #require(initialState.visibleAccounts
             .first { $0.storedAccountID == managedAccount.id })
 
-        await pane._test_selectCodexVisibleAccount(id: managedVisibleAccount.id)
+        await pane.selectCodexVisibleAccount(id: managedVisibleAccount.id)
 
         #expect(settings.codexActiveSource == .managedAccount(id: managedAccount.id))
-        let updatedState = try #require(pane._test_codexAccountsSectionState())
+        let updatedState = try #require(pane.codexAccountsSectionState(for: .codex))
         #expect(updatedState.activeVisibleAccountID == managedVisibleAccount.id)
     }
 
@@ -278,7 +278,7 @@ struct CodexAccountsSettingsSectionTests {
             accounts: [managedAccount]))
         settings._test_managedCodexAccountStoreURL = managedStoreURL
 
-        let runner = BlockingManagedCodexLoginRunnerForSettingsSectionTests()
+        let runner = BlockingManagedCodexLoginRunner()
         let service = ManagedCodexAccountService(
             store: managedStore,
             homeFactory: TestManagedCodexHomeFactoryForSettingsSectionTests(root: root),
@@ -286,20 +286,20 @@ struct CodexAccountsSettingsSectionTests {
             identityReader: StubManagedCodexIdentityReaderForSettingsSectionTests(emails: ["managed@example.com"]))
         let coordinator = ManagedCodexAccountCoordinator(service: service)
         let authTask = Task { try await coordinator.authenticateManagedAccount() }
-        await runner.waitUntilStarted()
+        await runner.gate.waitForArrival()
 
         let pane = ProvidersPane(
             settings: settings,
             store: store,
             managedCodexAccountCoordinator: coordinator)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
         let visibleAccount = try #require(state.visibleAccounts.first { $0.email == "managed@example.com" })
 
         #expect(state.canAddAccount == false)
         #expect(state.addAccountTitle == "Adding Account…")
         #expect(state.canReauthenticate(visibleAccount) == false)
 
-        await runner.resume()
+        runner.gate.open()
         _ = try await authTask.value
     }
 
@@ -318,10 +318,10 @@ struct CodexAccountsSettingsSectionTests {
             store: store,
             managedCodexAccountCoordinator: coordinator)
 
-        await pane._test_addManagedCodexAccount()
+        await pane.addManagedCodexAccount()
 
         #expect(settings.codexActiveSource == .liveSystem)
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
         #expect(state.activeVisibleAccountID == "same@example.com")
     }
 
@@ -340,13 +340,13 @@ struct CodexAccountsSettingsSectionTests {
             store: store,
             managedCodexAccountCoordinator: coordinator)
 
-        await pane._test_addManagedCodexAccount()
+        await pane.addManagedCodexAccount()
 
         guard case .managedAccount = settings.codexActiveSource else {
             Issue.record("Expected the new managed account to become active")
             return
         }
-        let state = try #require(pane._test_codexAccountsSectionState())
+        let state = try #require(pane.codexAccountsSectionState(for: .codex))
         #expect(state.activeVisibleAccountID == "managed@example.com")
     }
 
@@ -481,34 +481,6 @@ private struct StubManagedCodexLoginRunnerForSettingsSectionTests: ManagedCodexL
 
     static let success = StubManagedCodexLoginRunnerForSettingsSectionTests(
         result: CLILoginRunner.Result(outcome: .success, output: "ok"))
-}
-
-private actor BlockingManagedCodexLoginRunnerForSettingsSectionTests: ManagedCodexLoginRunning {
-    private var waiters: [CheckedContinuation<CLILoginRunner.Result, Never>] = []
-    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
-    private var didStart = false
-
-    func run(homePath _: String, timeout _: TimeInterval) async -> CLILoginRunner.Result {
-        self.didStart = true
-        self.startedWaiters.forEach { $0.resume() }
-        self.startedWaiters.removeAll()
-        return await withCheckedContinuation { continuation in
-            self.waiters.append(continuation)
-        }
-    }
-
-    func waitUntilStarted() async {
-        if self.didStart { return }
-        await withCheckedContinuation { continuation in
-            self.startedWaiters.append(continuation)
-        }
-    }
-
-    func resume() {
-        let result = CLILoginRunner.Result(outcome: .success, output: "ok")
-        self.waiters.forEach { $0.resume(returning: result) }
-        self.waiters.removeAll()
-    }
 }
 
 private final class StubManagedCodexIdentityReaderForSettingsSectionTests: ManagedCodexIdentityReading,

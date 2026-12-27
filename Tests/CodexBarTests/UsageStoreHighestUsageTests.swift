@@ -5,25 +5,39 @@ import Testing
 
 @MainActor
 struct UsageStoreHighestUsageTests {
+    @Test(arguments: [UsageProvider.alibabatokenplan, .qwencloud])
+    func `exhausted months stay visible and packs never drive quota alarms`(provider: UsageProvider) throws {
+        let store = self.makeStore(suite: #function, providers: [provider])
+        store.settings.setMenuBarMetricPreference(.automatic, for: provider)
+        store.settings.quotaWarningNotificationsEnabled = true
+        store.settings.setQuotaWarningWindowEnabled(.session, enabled: true)
+        store.settings.setQuotaWarningWindowEnabled(.weekly, enabled: true)
+        for (month, left) in [(1.0, 90), (0.1, 0)] {
+            let data = Data(#"""
+            {"per5HourPercentage":0.2,"per1WeekPercentage":0.3,"per1MonthPercentage":\#(month)}
+            """#.utf8)
+            var plan = try AlibabaTokenPlanCLIUsageParser.parse(data)
+            plan.addOn = try #require(OneConsoleAddOn(data: Data(
+                #"{"activeCount":1,"totalCredits":100,"remainingCredits":\#(left)}"#.utf8)))
+            let usage = plan.usageSnapshot(for: provider)
+            #expect(usage.extraRateWindows?.map(\.id) == ["monthly", "addon"])
+            #expect(MenuBarLayoutBalanceResolver.balance(provider: provider, snapshot: usage) == "\(left) credits")
+            store._setSnapshotForTesting(usage, provider: provider)
+            store.handleQuotaWarningTransitions(provider: provider, snapshot: usage)
+            #expect(store.quotaWarningState.count == 2)
+            #expect(store.quotaWarningState.keys.allSatisfy { $0.windowID == nil })
+            let expected = month == 1 ? 100.0 : 30.0
+            #expect(store.providerWithHighestUsage()?.usedPercent == expected)
+            let icon = IconRemainingResolver.resolvedPercents(
+                snapshot: usage, style: store.style(for: provider), showUsed: true)
+            #expect(icon.primary == 20)
+            #expect(icon.secondary == expected)
+        }
+    }
+
     @Test
     func `selects highest usage among enabled providers`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-selects"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let claudeMeta = registry.metadata[.claude] {
-            settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
+        let store = self.makeStore(suite: "UsageStoreHighestUsageTests-selects", providers: [.codex, .claude])
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 25, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -49,37 +63,13 @@ struct UsageStoreHighestUsageTests {
 
     @Test
     func `automatic highest usage ignores pace unsupported OpenCode lane`() {
-        let settings = testSettingsStore(
-            suiteName: "UsageStoreHighestUsageTests-opencode-lane-pace",
-            userDefaults: InMemoryUserDefaults(),
-            keychainAccessPolicy: .init(setDisabled: { _ in }, isExplicitlyDisabled: { true }))
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-opencode-lane-pace",
+            providers: [.claude, .opencode])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .claude)
         settings.setMenuBarMetricPreference(.automatic, for: .opencode)
-
-        let registry = ProviderRegistry.shared
-        if let claudeMeta = registry.metadata[.claude] {
-            settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
-        }
-        if let opencodeMeta = registry.metadata[.opencode] {
-            settings.setProviderEnabled(provider: .opencode, metadata: opencodeMeta, enabled: true)
-        }
-
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(
-                homeDirectory: "/synthetic-opencode-lane-pace",
-                cacheTTL: 0,
-                now: { now },
-                fileExists: { _ in false },
-                directoryContents: { _ in [] },
-                applicationURLs: { _ in [] },
-                profileAccessIssue: { _ in nil }),
-            settings: settings,
-            startupBehavior: .testing,
-            environmentBase: [:])
 
         let claude = UsageSnapshot(
             primary: RateWindow(
@@ -111,24 +101,27 @@ struct UsageStoreHighestUsageTests {
     }
 
     @Test
+    func `highest usage keeps Doubao until all personal Agent Plan quotas are exhausted`() {
+        let store = self.makeStore(suite: #function, providers: [.doubao])
+        store.settings.setMenuBarMetricPreference(.automatic, for: .doubao)
+        func update(weekly: Double) {
+            let snapshot = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+                .init(level: "agent_5h", percent: 100, resetTime: nil),
+                .init(level: "agent_weekly", percent: weekly, resetTime: nil),
+                .init(level: "agent_team_5h", percent: 10, resetTime: nil),
+            ]).toUsageSnapshot(updatedAt: Date())
+            store._setSnapshotForTesting(snapshot, provider: .doubao)
+        }
+
+        update(weekly: 20)
+        #expect(store.providerWithHighestUsage()?.provider == .doubao)
+        update(weekly: 100)
+        #expect(store.providerWithHighestUsage() == nil)
+    }
+
+    @Test
     func `skips fully used providers`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-skips"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let claudeMeta = registry.metadata[.claude] {
-            settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
+        let store = self.makeStore(suite: "UsageStoreHighestUsageTests-skips", providers: [.codex, .claude])
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -149,35 +142,9 @@ struct UsageStoreHighestUsageTests {
 
     @Test(arguments: [false, true])
     func `automatic metric uses rate limit unless kimi membership is exhausted`(monthlyExhausted: Bool) {
-        let settings = testSettingsStore(
-            suiteName: "UsageStoreHighestUsageTests-kimi-automatic",
-            userDefaults: InMemoryUserDefaults())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(suite: "UsageStoreHighestUsageTests-kimi-automatic", providers: [.codex, .kimi])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .kimi)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let kimiMeta = registry.metadata[.kimi] {
-            settings.setProviderEnabled(provider: .kimi, metadata: kimiMeta, enabled: true)
-        }
-
-        let browserDetection = BrowserDetection(
-            homeDirectory: "/synthetic-kimi-proof",
-            cacheTTL: 0,
-            now: Date.init,
-            fileExists: { _ in false },
-            directoryContents: { _ in [] },
-            applicationURLs: { _ in [] },
-            profileAccessIssue: { _ in nil })
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: browserDetection,
-            settings: settings,
-            startupBehavior: .testing,
-            environmentBase: [:])
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 70, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -204,26 +171,11 @@ struct UsageStoreHighestUsageTests {
 
     @Test
     func `automatic metric keeps partially exhausted kimi eligible for highest usage`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-kimi-partially-exhausted"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-kimi-partially-exhausted",
+            providers: [.codex, .kimi])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .kimi)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let kimiMeta = registry.metadata[.kimi] {
-            settings.setProviderEnabled(provider: .kimi, metadata: kimiMeta, enabled: true)
-        }
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
         store._setSnapshotForTesting(
             UsageSnapshot(
                 primary: RateWindow(usedPercent: 70, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -248,24 +200,11 @@ struct UsageStoreHighestUsageTests {
 
     @Test
     func `automatic metric ignores antigravity tertiary when compact icon has no quota summary`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-tertiary"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-tertiary",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 70, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -286,46 +225,17 @@ struct UsageStoreHighestUsageTests {
     }
 
     @Test
-    func `automatic metric ignores unclassified antigravity compact fallback until exhausted priority is enabled`()
-        throws
-    {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-unclassified"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+    func `automatic metric ignores unclassified antigravity compact fallback until exhausted priority is enabled`() {
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-unclassified",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 50, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
             secondary: nil,
             updatedAt: Date())
-        let antigravitySnapshot = try AntigravityStatusSnapshot(
-            modelQuotas: [
-                AntigravityModelQuota(
-                    label: "Experimental Model",
-                    modelId: "MODEL_PLACEHOLDER_NEW",
-                    remainingFraction: 0.36,
-                    resetTime: nil,
-                    resetDescription: nil),
-            ],
-            accountEmail: nil,
-            accountPlan: nil,
-            source: .local)
-            .toUsageSnapshot()
+        let antigravitySnapshot = UsageSnapshot.antigravityCompactFallbackFixture
 
         store._setSnapshotForTesting(codexSnapshot, provider: .codex)
         store._setSnapshotForTesting(antigravitySnapshot, provider: .antigravity)
@@ -342,24 +252,11 @@ struct UsageStoreHighestUsageTests {
 
     @Test
     func `automatic metric ignores legacy antigravity family lanes without quota summary`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-constrained-gemini"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-constrained-gemini",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 70, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -383,26 +280,11 @@ struct UsageStoreHighestUsageTests {
 extension UsageStoreHighestUsageTests {
     @Test
     func `antigravity automatic ranking keeps usable first until exhausted priority is enabled`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-all-summary"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-all-summary",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
         store._setSnapshotForTesting(
             UsageSnapshot(
                 primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -460,25 +342,12 @@ extension UsageStoreHighestUsageTests {
 
     @Test
     func `opt in automatic metric excludes antigravity only when every summary family is blocked`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-summary-usable"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-summary-usable",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
         settings.antigravityPrioritizeExhaustedQuotas = true
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -517,26 +386,11 @@ extension UsageStoreHighestUsageTests {
 
     @Test
     func `automatic metric ignores antigravity legacy detail rows`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-fallback-detail"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-fallback-detail",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
         store._setSnapshotForTesting(
             UsageSnapshot(
                 primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -576,24 +430,11 @@ extension UsageStoreHighestUsageTests {
 
     @Test
     func `automatic metric skips antigravity with no quota lanes`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-empty"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-empty",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -620,25 +461,12 @@ extension UsageStoreHighestUsageTests {
 
     @Test
     func `automatic metric uses zai 5-hour token lane when ranking highest usage`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-zai-automatic-primary"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-zai-automatic-primary",
+            providers: [.codex, .zai])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.automatic, for: .zai)
         settings.addTokenAccount(provider: .zai, label: "Primary", token: "zai-token")
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let zaiMeta = registry.metadata[.zai] {
-            settings.setProviderEnabled(provider: .zai, metadata: zaiMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
 
         let codexSnapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 70, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -658,391 +486,161 @@ extension UsageStoreHighestUsageTests {
         #expect(highest?.usedPercent == 90)
     }
 
-    @Test
-    func `automatic metric keeps copilot most constrained ranking`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-copilot-automatic"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .copilot)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let copilotMeta = registry.metadata[.copilot] {
-            settings.setProviderEnabled(provider: .copilot, metadata: copilotMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 70, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let copilotSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(copilotSnapshot, provider: .copilot)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .copilot)
-        #expect(highest?.usedPercent == 80)
-    }
-
-    @Test
-    func `automatic metric does not exclude partially available copilot at hundred percent`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-copilot-partial-100"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .copilot)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let copilotMeta = registry.metadata[.copilot] {
-            settings.setProviderEnabled(provider: .copilot, metadata: copilotMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 90, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let copilotSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(copilotSnapshot, provider: .copilot)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .copilot)
-        #expect(highest?.usedPercent == 100)
-    }
-
-    @Test
-    func `automatic metric excludes copilot when both lanes are exhausted`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-copilot-both-100"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .copilot)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let copilotMeta = registry.metadata[.copilot] {
-            settings.setProviderEnabled(provider: .copilot, metadata: copilotMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let copilotSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(copilotSnapshot, provider: .copilot)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .codex)
-        #expect(highest?.usedPercent == 80)
-    }
-
-    @Test
-    func `automatic metric uses tertiary when it is most constrained for cursor`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-cursor-tertiary"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .cursor)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let cursorMeta = registry.metadata[.cursor] {
-            settings.setProviderEnabled(provider: .cursor, metadata: cursorMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 50, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let cursorSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 10, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 95, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(cursorSnapshot, provider: .cursor)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .cursor)
-        #expect(highest?.usedPercent == 95)
-    }
-
-    @Test
-    func `automatic metric keeps perplexity in highest usage when purchased credits remain`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-perplexity-purchased"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 15, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let perplexitySnapshot = UsageSnapshot(
-            primary: nil,
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 45, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(perplexitySnapshot, provider: .perplexity)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .perplexity)
-        #expect(highest?.usedPercent == 45)
-    }
-
-    @Test
-    func `automatic metric ignores exhausted recurring perplexity lane when fallback remains`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-perplexity-recurring-exhausted"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 25, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let perplexitySnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 40, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(perplexitySnapshot, provider: .perplexity)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .perplexity)
-        #expect(highest?.usedPercent == 40)
-    }
-
-    @Test
-    func `automatic metric prefers purchased perplexity credits before bonus in highest usage`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-perplexity-purchased-before-bonus"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 30, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let perplexitySnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 45, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(perplexitySnapshot, provider: .perplexity)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .perplexity)
-        #expect(highest?.usedPercent == 45)
-    }
-
-    @Test
-    func `primary metric keeps exhausted recurring perplexity lane in highest usage selection`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-perplexity-primary-exhausted"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.primary, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 25, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let perplexitySnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 40, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(perplexitySnapshot, provider: .perplexity)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .codex)
-        #expect(highest?.usedPercent == 25)
-    }
-
-    @Test
-    func `automatic metric excludes cursor when all opus lanes are exhausted`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-cursor-all-100"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.automatic, for: .cursor)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let cursorMeta = registry.metadata[.cursor] {
-            settings.setProviderEnabled(provider: .cursor, metadata: cursorMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let cursorSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(cursorSnapshot, provider: .cursor)
-
-        let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .codex)
-        #expect(highest?.usedPercent == 80)
-    }
-
-    @Test
-    func `cursor highest usage keeps provider when saved tertiary falls back to automatic`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-cursor-missing-tertiary"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
-        settings.setMenuBarMetricPreference(.tertiary, for: .cursor)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let cursorMeta = registry.metadata[.cursor] {
-            settings.setProviderEnabled(provider: .cursor, metadata: cursorMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-
-        let codexSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 40, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        let cursorSnapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 60, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
+    @Test(arguments: [
+        RankingCase(
+            name: "automatic metric keeps copilot most constrained ranking",
+            provider: .copilot,
+            metric: .automatic,
+            codex: 70,
+            primary: 20,
+            secondary: 80,
             tertiary: nil,
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(codexSnapshot, provider: .codex)
-        store._setSnapshotForTesting(cursorSnapshot, provider: .cursor)
+            winner: .copilot,
+            used: 80),
+        RankingCase(
+            name: "automatic metric does not exclude partially available copilot at hundred percent",
+            provider: .copilot,
+            metric: .automatic,
+            codex: 90,
+            primary: 100,
+            secondary: 20,
+            tertiary: nil,
+            winner: .copilot,
+            used: 100),
+        RankingCase(
+            name: "automatic metric excludes copilot when both lanes are exhausted",
+            provider: .copilot,
+            metric: .automatic,
+            codex: 80,
+            primary: 100,
+            secondary: 100,
+            tertiary: nil,
+            winner: .codex,
+            used: 80),
+        RankingCase(
+            name: "automatic metric uses tertiary when it is most constrained for cursor",
+            provider: .cursor,
+            metric: .automatic,
+            codex: 50,
+            primary: 10,
+            secondary: 20,
+            tertiary: 95,
+            winner: .cursor,
+            used: 95),
+        RankingCase(
+            name: "automatic metric keeps perplexity in highest usage when purchased credits remain",
+            provider: .perplexity,
+            metric: .automatic,
+            codex: 15,
+            primary: nil,
+            secondary: 100,
+            tertiary: 45,
+            winner: .perplexity,
+            used: 45),
+        RankingCase(
+            name: "automatic metric ignores exhausted recurring perplexity lane when fallback remains",
+            provider: .perplexity,
+            metric: .automatic,
+            codex: 25,
+            primary: 100,
+            secondary: 100,
+            tertiary: 40,
+            winner: .perplexity,
+            used: 40),
+        RankingCase(
+            name: "automatic metric prefers purchased perplexity credits before bonus in highest usage",
+            provider: .perplexity,
+            metric: .automatic,
+            codex: 30,
+            primary: 100,
+            secondary: 20,
+            tertiary: 45,
+            winner: .perplexity,
+            used: 45),
+        RankingCase(
+            name: "primary metric keeps exhausted recurring perplexity lane in highest usage selection",
+            provider: .perplexity,
+            metric: .primary,
+            codex: 25,
+            primary: 100,
+            secondary: 100,
+            tertiary: 40,
+            winner: .codex,
+            used: 25),
+        RankingCase(
+            name: "automatic metric excludes cursor when all opus lanes are exhausted",
+            provider: .cursor,
+            metric: .automatic,
+            codex: 80,
+            primary: 100,
+            secondary: 100,
+            tertiary: 100,
+            winner: .codex,
+            used: 80),
+        RankingCase(
+            name: "cursor highest usage keeps provider when saved tertiary falls back to automatic",
+            provider: .cursor,
+            metric: .tertiary,
+            codex: 40,
+            primary: 100,
+            secondary: 60,
+            tertiary: nil,
+            winner: .cursor,
+            used: 100),
+    ])
+    func `ranks configured provider lanes against Codex`(_ test: RankingCase) {
+        let store = self.makeStore(suite: test.name, providers: [.codex, test.provider])
+        store.settings.setMenuBarMetricPreference(test.metric, for: test.provider)
+        store._setSnapshotForTesting(Self.snapshot(primary: test.codex), provider: .codex)
+        store._setSnapshotForTesting(
+            Self.snapshot(primary: test.primary, secondary: test.secondary, tertiary: test.tertiary),
+            provider: test.provider)
 
         let highest = store.providerWithHighestUsage()
-        #expect(highest?.provider == .cursor)
-        #expect(highest?.usedPercent == 100)
+        #expect(highest?.provider == test.winner)
+        #expect(highest?.usedPercent == test.used)
+    }
+
+    struct RankingCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let provider: UsageProvider
+        let metric: MenuBarMetricPreference
+        let codex: Double
+        let primary: Double?
+        let secondary: Double?
+        let tertiary: Double?
+        let winner: UsageProvider
+        let used: Double
+
+        var testDescription: String {
+            self.name
+        }
+    }
+
+    private static func snapshot(
+        primary: Double?, secondary: Double? = nil, tertiary: Double? = nil) -> UsageSnapshot
+    {
+        func window(_ used: Double) -> RateWindow {
+            RateWindow(usedPercent: used, windowMinutes: nil, resetsAt: nil, resetDescription: nil)
+        }
+        return UsageSnapshot(
+            primary: primary.map(window),
+            secondary: secondary.map(window),
+            tertiary: tertiary.map(window),
+            updatedAt: Date())
+    }
+
+    private func makeStore(suite: String, providers: [UsageProvider]) -> UsageStore {
+        let settings = testSettingsStore(suiteName: suite, userDefaults: InMemoryUserDefaults())
+        settings.refreshFrequency = .manual
+        settings.statusChecksEnabled = false
+        enableTestProviders(Set(providers), settings: settings)
+        return UsageStore(
+            fetcher: UsageFetcher(environment: [:]),
+            browserDetection: BrowserDetection(homeDirectory: "/synthetic-ranking", fileExists: { _ in false }),
+            settings: settings,
+            startupBehavior: .testing,
+            environmentBase: [:])
     }
 
     private func antigravityQuotaSummarySnapshot(
@@ -1096,26 +694,11 @@ extension UsageStoreHighestUsageTests {
 extension UsageStoreHighestUsageTests {
     @Test
     func `explicit antigravity metric remains authoritative for highest usage`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "UsageStoreHighestUsageTests-antigravity-explicit"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.refreshFrequency = .manual
-        settings.statusChecksEnabled = false
+        let store = self.makeStore(
+            suite: "UsageStoreHighestUsageTests-antigravity-explicit",
+            providers: [.codex, .antigravity])
+        let settings = store.settings
         settings.setMenuBarMetricPreference(.secondary, for: .antigravity)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-        if let antigravityMeta = registry.metadata[.antigravity] {
-            settings.setProviderEnabled(provider: .antigravity, metadata: antigravityMeta, enabled: true)
-        }
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
         store._setSnapshotForTesting(
             UsageSnapshot(
                 primary: RateWindow(usedPercent: 80, windowMinutes: nil, resetsAt: nil, resetDescription: nil),

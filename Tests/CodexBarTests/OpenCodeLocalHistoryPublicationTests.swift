@@ -3,7 +3,27 @@ import SQLite3
 import Testing
 @testable import CodexBarCore
 
+@Suite(OpenCodeHistoryFixtureBudget())
 struct OpenCodeLocalHistoryPublicationTests {
+    private static func scannerOptions(root: URL, calendar: Calendar, combinedHomes: Bool) -> CostUsageScanner.Options {
+        let ambientHome = root.appendingPathComponent("ambient-codex", isDirectory: true)
+        let cacheRoot = root.appendingPathComponent("cache")
+        var options = CostUsageScanner.Options(
+            includeOpenCodeLocalHistory: true,
+            cacheRoot: cacheRoot,
+            codexTraceDatabaseURL: root.appendingPathComponent("missing-trace.sqlite"),
+            calendar: calendar)
+        guard combinedHomes else {
+            options.codexCombinedHomes = .init(ambient: ambientHome, additional: [])
+            return options
+        }
+        return CodexCostHomeScope.applying(
+            [root.appendingPathComponent("additional-codex").path],
+            to: options,
+            ambientHome: ambientHome,
+            cacheBase: cacheRoot)
+    }
+
     @Test(arguments: [false, true])
     func `ambient OpenCode history stays cached and out of Spend Dashboard`(combinedHomes: Bool) async throws {
         // This integration check requires the repository runner's contained home.
@@ -17,22 +37,7 @@ struct OpenCodeLocalHistoryPublicationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
-        let ambientHome = root.appendingPathComponent("ambient-codex", isDirectory: true)
-        let cacheRoot = root.appendingPathComponent("cache")
-        var options = CostUsageScanner.Options(
-            includeOpenCodeLocalHistory: true,
-            cacheRoot: cacheRoot,
-            codexTraceDatabaseURL: root.appendingPathComponent("missing-trace.sqlite"),
-            calendar: calendar)
-        if combinedHomes {
-            options = CodexCostHomeScope.applying(
-                [root.appendingPathComponent("additional-codex").path],
-                to: options,
-                ambientHome: ambientHome,
-                cacheBase: cacheRoot)
-        } else {
-            options.codexCombinedHomes = .init(ambient: ambientHome, additional: [])
-        }
+        let options = Self.scannerOptions(root: root, calendar: calendar, combinedHomes: combinedHomes)
         let roots = CostUsageScanner.codexSessionsRoots(options: options)
         #expect(roots.count == (combinedHomes ? 4 : 2))
         let resolvedHome = URL(fileURLWithPath: home).resolvingSymlinksInPath().standardizedFileURL.path
@@ -104,6 +109,36 @@ struct OpenCodeLocalHistoryPublicationTests {
             includeOpenCodeLocalHistory: true,
             environment: ["OPENCODE_DB": url.path])
         #expect(pending.pending)
+        var nativeCache = CostUsageStoreAccess.read(
+            cacheRoot: options.cacheRoot, home: CodexHomeCostStoreScope.key(options: options), calendar: calendar)
+        var fork = CostUsageFileUsage(mtimeUnixMs: 0, size: 0, days: [:])
+        fork.forkedFromId = "missing-fixture-parent"
+        fork.forkBaselineDependencyKey = "missing|fixture-parent"
+        fork.codexScanComplete = true
+        nativeCache.files[roots[0].appendingPathComponent("fixture-orphan.jsonl").path] = fork
+        nativeCache.codexPreviousReport = try #require(CostUsageCodexPreviousReport(
+            report: CostUsageDailyReport(data: [], summary: nil),
+            cache: nativeCache,
+            reportSinceKey: "2026-03-06",
+            reportUntilKey: "2026-03-06",
+            calendar: calendar))
+        nativeCache.codexScanCatchUpPending = true
+        let nativeStore = CostUsageStore(
+            cacheRoot: options.cacheRoot, home: CodexHomeCostStoreScope.key(options: options))
+        #expect(try !nativeStore.syncSaveCodexCache(
+            nativeCache,
+            calendar: calendar,
+            requestedScanWindow: (
+                sinceKey: #require(nativeCache.scanSinceKey),
+                untilKey: #require(nativeCache.scanUntilKey))).catchUpRequired)
+        let partialSource = try #require(await CostUsageFetcher.loadCachedCodexTokenSnapshotResult(
+            now: Date(timeIntervalSince1970: Double(timestamp) / 1000),
+            historyDays: 1,
+            includePiSessions: false,
+            scannerOptions: options,
+            environment: ["OPENCODE_DB": url.path]))
+        #expect(partialSource.snapshot.historyScanIsPartial)
+        #expect(!partialSource.snapshot.hasSettledMissingParentGap)
         var advanced = try await fetcher.advanceCodexScanCatchUp(
             now: Date(timeIntervalSince1970: Double(timestamp) / 1000),
             historyDays: 1,

@@ -8,7 +8,7 @@ struct PlatformGatingTests {
     @Test
     func `shell probe requests a detached Linux session`() {
         #if os(Linux)
-        #expect(ShellCommandLocator.test_shellSpawnFlags == 0x80)
+        #expect(ShellCommandLocator.shellSpawnFlags == 0x80)
         #else
         #expect(Bool(true))
         #endif
@@ -17,6 +17,65 @@ struct PlatformGatingTests {
     @Test
     func ampAutoSource_doesNotRequireWebSupport() async {
         #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(.auto, provider: .amp))
+    }
+
+    @Test
+    func `Perplexity manual and environment sessions bypass browser support`() async {
+        let manual = ProviderSettingsSnapshot.make(
+            perplexity: .init(cookieSource: .manual, manualCookieHeader: "authjs.session-token=fixture"))
+        let automatic = ProviderSettingsSnapshot.make(
+            perplexity: .init(cookieSource: .auto, manualCookieHeader: nil))
+        let off = ProviderSettingsSnapshot.make(
+            perplexity: .init(cookieSource: .off, manualCookieHeader: nil))
+        for source in [ProviderSourceMode.auto, .web] {
+            #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(
+                source, provider: .perplexity, environment: [:], settings: manual))
+            for environment in [
+                ["PERPLEXITY_COOKIE": "authjs.session-token=fixture"],
+                ["PERPLEXITY_SESSION_TOKEN": "fixture"],
+            ] {
+                #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(
+                    source, provider: .perplexity, environment: environment, settings: automatic))
+                #expect(await CodexBarCLI.sourceModeRequiresWebSupport(
+                    source, provider: .perplexity, environment: environment, settings: off))
+            }
+            #expect(await CodexBarCLI.sourceModeRequiresWebSupport(
+                source, provider: .perplexity, environment: [:], settings: automatic))
+        }
+    }
+
+    @Test
+    func `explicit cookies allow direct web requests while Off and browser discovery stay gated`() async {
+        let header = "session=fixture"
+        let cases: [(UsageProvider, String, (ProviderCookieSource) -> ProviderSettingsSnapshot)] = [
+            (.longcat, LongCatSettingsReader.cookieHeaderKey, { .make(longcat: .init(
+                cookieSource: $0, manualCookieHeader: header)) }),
+            (.alibaba, AlibabaCodingPlanSettingsReader.cookieHeaderKey, { .make(alibaba: .init(
+                cookieSource: $0, manualCookieHeader: header)) }),
+            (.alibabatokenplan, AlibabaTokenPlanSettingsReader.cookieHeaderKey, { .make(alibabaTokenPlan: .init(
+                cookieSource: $0, manualCookieHeader: header)) }),
+        ]
+        for (provider, key, settings) in cases {
+            for mode in [ProviderSourceMode.auto, .web] {
+                let env = [key: header]
+                #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(
+                    mode, provider: provider, settings: settings(.manual)))
+                #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(
+                    mode, provider: provider, environment: env))
+                // Token Plan can still use the Bailian CLI in Auto, even with cookies disabled.
+                let needsBrowser = provider != .alibabatokenplan || mode == .web
+                #expect(await CodexBarCLI.sourceModeRequiresWebSupport(
+                    mode, provider: provider, settings: settings(.auto)) == needsBrowser)
+                #expect(await CodexBarCLI.sourceModeRequiresWebSupport(
+                    mode, provider: provider, environment: env, settings: settings(.off)) == needsBrowser)
+            }
+        }
+        #expect(await !CodexBarCLI.sourceModeRequiresWebSupport(.cli, provider: .alibabatokenplan))
+        #expect(await CodexBarCLI.sourceModeRequiresWebSupport(
+            .web,
+            provider: .alibabatokenplan,
+            environment: [AlibabaTokenPlanSettingsReader.cookieHeaderKey: header],
+            settings: .make(alibabaTokenPlan: .init(cookieSource: .manual, manualCookieHeader: nil))))
     }
 
     @Test
@@ -133,20 +192,16 @@ struct PlatformGatingTests {
 
         switch outcome.result {
         case .success:
-            Issue.record("Expected logged-out Claude CLI to report no available strategy")
+            Issue.record("Expected logged-out Claude CLI to report the sign-out")
         case let .failure(error):
-            guard let fetchError = error as? ProviderFetchError else {
-                Issue.record("Expected ProviderFetchError, got \(error)")
+            guard case ClaudeUsageError.signedOut = error else {
+                Issue.record("Expected signedOut, got \(error)")
                 return
-            }
-            switch fetchError {
-            case let .noAvailableStrategy(provider):
-                #expect(provider == .claude)
             }
         }
         let expectedStrategyIDs = sourceMode == .auto ? ["claude.web", "claude.oauth", "claude.cli"] : ["claude.cli"]
         #expect(outcome.attempts.map(\.strategyID) == expectedStrategyIDs)
-        #expect(outcome.attempts.allSatisfy { !$0.wasAvailable })
+        #expect(outcome.attempts.map(\.wasAvailable) == expectedStrategyIDs.map { $0 == "claude.cli" })
         let invocations = try String(contentsOf: invocationLog, encoding: .utf8)
         #expect(invocations == "auth status --json\n")
         #else

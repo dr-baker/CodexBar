@@ -50,7 +50,7 @@ defineProvider({
         : fail("credit count");
     };
     const json = (response) => {
-      if (response.status === 401 || response.status === 403)
+      if ([301, 302, 303, 307, 308, 401, 403].includes(response.status))
         throw ctx.fail.authenticationExpired("Qwen Cloud Team session expired. Sign in again.");
       if (response.status === 429) throw ctx.fail.rateLimited("Qwen Cloud Team rate limit reached.");
       if (response.status !== 200) throw ctx.fail.apiFailure(`Qwen Cloud Team returned HTTP ${response.status}.`);
@@ -171,7 +171,7 @@ defineProvider({
           ? `${group.SpecType[0].toUpperCase()}${group.SpecType.slice(1)} Team`
           : "Team Token Plan";
       return {
-        primary: { usedPercent: ctx.pct(used, total), resetsAt: reset, resetDescription: "Team" },
+        primary: { usedPercent: ctx.pct(used, total), resetsAt: reset, title: "Team" },
         identity: { loginMethod: spec },
         details: [{ title: "Team Token Plan", rows }],
       };

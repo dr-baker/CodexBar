@@ -1,23 +1,26 @@
 import CodexBarCore
 import Foundation
 
+extension ClaudeUsageDataSource {
+    var sourceMode: ProviderSourceMode {
+        switch self {
+        case .auto: .auto
+        case .api: .api
+        case .oauth: .oauth
+        case .web: .web
+        case .cli: .cli
+        }
+    }
+}
+
 extension SettingsStore {
     var claudeUsageDataSource: ClaudeUsageDataSource {
         get {
-            let source = self.configSnapshot.providerConfig(for: .claude)?.source
-            return Self.claudeUsageDataSource(from: source)
+            ClaudeProviderDescriptor
+                .sourceDataSource(from: self.configSnapshot.providerConfig(for: .claude)?.source ?? .auto)
         }
         set {
-            let source: ProviderSourceMode? = switch newValue {
-            case .auto: .auto
-            case .api: .api
-            case .oauth: .oauth
-            case .web: .web
-            case .cli: .cli
-            }
-            self.updateProviderConfig(provider: .claude) { entry in
-                entry.source = source
-            }
+            self.updateProviderConfig(provider: .claude) { $0.source = newValue.sourceMode }
             self.logProviderModeChange(provider: .claude, field: "usageSource", value: newValue.rawValue)
             if newValue != .cli {
                 self.claudeWebExtrasEnabled = false
@@ -50,6 +53,13 @@ extension SettingsStore {
     var claudeAdminAPIKey: String {
         get { self[providerConfig: .claude, field: .apiKey] }
         set { self[providerConfig: .claude, field: .apiKey] = newValue }
+    }
+
+    var claudeSwapCostDeclarations: [ClaudeCostDeclaration] {
+        get { self.configSnapshot.providerConfig(for: .claude)?.claudeSwapCostDeclarations ?? [] }
+        set {
+            self.updateProviderConfig(provider: .claude) { $0.claudeSwapCostDeclarations = newValue }
+        }
     }
 
     var claudeSwapEnabled: Bool {
@@ -109,26 +119,12 @@ extension SettingsStore {
                 routing: routing,
                 hasSelectedAccount: account != nil),
             webExtrasEnabled: self.claudeWebExtrasEnabled,
-            cookieSource: self.claudeSnapshotCookieSource(tokenOverride: tokenOverride, routing: routing),
+            cookieSource: self.claudeSnapshotCookieSource(routing: routing, hasSelectedAccount: account != nil),
             manualCookieHeader: self.claudeSnapshotCookieHeader(
                 routing: routing,
                 hasSelectedAccount: account != nil),
             organizationID: account?.sanitizedOrganizationID,
             desktopCookiesEnabled: self.claudeDesktopCookiesEnabled)
-    }
-
-    private static func claudeUsageDataSource(from source: ProviderSourceMode?) -> ClaudeUsageDataSource {
-        guard let source else { return .auto }
-        switch source {
-        case .auto, .api:
-            return source == .api ? .api : .auto
-        case .web:
-            return .web
-        case .cli:
-            return .cli
-        case .oauth:
-            return .oauth
-        }
     }
 
     private func claudeSnapshotCookieHeader(
@@ -165,23 +161,10 @@ extension SettingsStore {
     }
 
     private func claudeSnapshotCookieSource(
-        tokenOverride: TokenAccountOverride?,
-        routing: ClaudeCredentialRouting) -> ProviderCookieSource
+        routing: ClaudeCredentialRouting, hasSelectedAccount: Bool) -> ProviderCookieSource
     {
-        let fallback = self.claudeCookieSource
-        guard let support = TokenAccountSupportCatalog.support(for: .claude),
-              support.requiresManualCookieSource
-        else {
-            return fallback
-        }
-        if routing.isOAuth {
-            return .off
-        }
-        if routing.adminAPIKey != nil {
-            return .off
-        }
-        if self.tokenAccounts(for: .claude).isEmpty { return fallback }
-        return .manual
+        guard hasSelectedAccount else { return self.claudeCookieSource }
+        return routing.isOAuth || routing.adminAPIKey != nil ? .off : .manual
     }
 
     private func claudeCredentialRouting(account: ProviderTokenAccount?) -> ClaudeCredentialRouting {

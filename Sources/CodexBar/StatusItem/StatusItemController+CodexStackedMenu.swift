@@ -11,12 +11,13 @@ extension StatusItemController {
             ($0.account.id, $0)
         })
         var cardIndex = 0
-        let sections = display.showsWorkspaceGroups ? display.workspaceSections : [
+        let grouped = display.showsWorkspaceGroups
+        let sections = grouped ? display.workspaceSections : [
             CodexAccountWorkspaceSection(title: "", accounts: display.accounts),
         ]
 
         for (sectionIndex, section) in sections.enumerated() {
-            if display.showsWorkspaceGroups {
+            if grouped {
                 self.addCodexWorkspaceHeader(section.title, index: sectionIndex, to: menu)
             }
 
@@ -25,13 +26,8 @@ extension StatusItemController {
                     for: account,
                     accountSnapshot: snapshotsByAccountID[account.id])
                 guard let model else { continue }
-                menu.addItem(self.makeMenuCardItem(
-                    UsageMenuCardView(model: model, width: context.menuWidth),
-                    id: "menuCard-\(cardIndex)",
-                    width: context.menuWidth,
-                    heightCacheScope: account.id,
-                    heightCacheFingerprint: model.heightFingerprint(section: "card"),
-                    containsInteractiveControls: true))
+                menu.addItem(self.makeUsageCardItem(
+                    model, context: context, id: "menuCard-\(cardIndex)", scope: account.id))
                 cardIndex += 1
                 if account.id != section.accounts.last?.id {
                     menu.addItem(.separator())
@@ -44,18 +40,10 @@ extension StatusItemController {
         }
 
         if cardIndex == 0, let model = self.menuCardModel(for: context.selectedProvider) {
-            menu.addItem(self.makeMenuCardItem(
-                UsageMenuCardView(model: model, width: context.menuWidth),
-                id: "menuCard",
-                width: context.menuWidth,
-                heightCacheScope: context.currentProvider.rawValue,
-                heightCacheFingerprint: model.heightFingerprint(section: "card"),
-                containsInteractiveControls: true))
+            menu.addItem(self.makeUsageCardItem(model, context: context))
         }
         menu.addItem(.separator())
-        if self.addStorageMenuCardSection(to: menu, provider: context.currentProvider, width: context.menuWidth) {
-            menu.addItem(.separator())
-        }
+        self.addStorageMenuCardSection(to: menu, context: context)
     }
 
     func addCodexAccountMenuCards(
@@ -72,7 +60,9 @@ extension StatusItemController {
         self.addAccountAgnosticCostMenuSection(to: menu, context: context)
     }
 
-    func addAccountAgnosticCostMenuSection(to menu: NSMenu, context: MenuCardContext) {
+    func addAccountAgnosticCostMenuSection(
+        to menu: NSMenu, context: MenuCardContext, additionalRows: ((NSMenu) -> Void)? = nil)
+    {
         let provider = context.currentProvider
         guard self.store.tokenCostIsAccountAgnostic(for: provider),
               let model = self.menuCardModel(for: provider),
@@ -102,6 +92,7 @@ extension StatusItemController {
                 submenu: self.makeCostHistorySubmenu(provider: provider, width: context.menuWidth),
                 width: context.menuWidth))
         }
+        additionalRows?(menu)
         menu.addItem(.separator())
     }
 

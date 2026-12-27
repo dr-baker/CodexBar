@@ -12,11 +12,9 @@ struct CodexManagedOpenAIWebTests {
         defer { KeychainCacheStore.setTestStoreForTesting(false) }
 
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-managed")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -61,11 +59,9 @@ struct CodexManagedOpenAIWebTests {
             plan: "pro",
             accountId: "acct-managed")
 
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "legacy@example.com",
             managedHomePath: managedHome.path,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -87,17 +83,14 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `live system codex open A I web uses live identity and no managed cache scope`() {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-live-system")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveAccount = ObservedSystemCodexAccount(
+        let liveAccount = CodexAccountTestFixtures.live(
             email: "system@example.com",
-            codexHomePath: "/tmp/live-codex-home",
-            observedAt: Date())
+            codexHomePath: "/tmp/live-codex-home")
         settings._test_activeManagedCodexAccount = managedAccount
         settings._test_liveSystemCodexAccount = liveAccount
         settings.codexActiveSource = .liveSystem
@@ -123,11 +116,9 @@ struct CodexManagedOpenAIWebTests {
         let isolatedHome = FileManager.default.temporaryDirectory
             .appendingPathComponent("codex-openai-web-empty-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: isolatedHome, withIntermediateDirectories: true)
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
 
@@ -146,15 +137,8 @@ struct CodexManagedOpenAIWebTests {
             settings: settings,
             startupBehavior: .testing)
         store._setSnapshotForTesting(
-            UsageSnapshot(
-                primary: nil,
-                secondary: nil,
-                updatedAt: Date(),
-                identity: ProviderIdentitySnapshot(
-                    providerID: .codex,
-                    accountEmail: managedAccount.email,
-                    accountOrganization: nil,
-                    loginMethod: nil)),
+            CodexAccountTestFixtures.usage(
+                identity: CodexAccountTestFixtures.identity(email: managedAccount.email)),
             provider: .codex)
 
         #expect(store.codexAccountEmailForOpenAIDashboard() == nil)
@@ -168,10 +152,9 @@ struct CodexManagedOpenAIWebTests {
         let isolatedHome = FileManager.default.temporaryDirectory
             .appendingPathComponent("codex-openai-web-last-known-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: isolatedHome, withIntermediateDirectories: true)
-        let liveAccount = ObservedSystemCodexAccount(
+        let liveAccount = CodexAccountTestFixtures.live(
             email: "live@example.com",
-            codexHomePath: "/tmp/live-codex-home",
-            observedAt: Date())
+            codexHomePath: "/tmp/live-codex-home")
         settings._test_liveSystemCodexAccount = liveAccount
         settings._test_codexReconciliationEnvironment = ["CODEX_HOME": isolatedHome.path]
         settings.codexActiveSource = .liveSystem
@@ -199,7 +182,6 @@ struct CodexManagedOpenAIWebTests {
             usageBreakdown: [],
             creditsPurchaseURL: nil,
             updatedAt: Date())
-        store.lastOpenAIDashboardCookieImportEmail = "managed-import@example.com"
 
         var observedTargetEmail: String?
         var observedAllowAnyAccount: Bool?
@@ -215,7 +197,7 @@ struct CodexManagedOpenAIWebTests {
         defer { store._test_openAIDashboardCookieImportOverride = nil }
 
         let targetEmail = store.codexAccountEmailForOpenAIDashboard()
-        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: targetEmail, force: true)
+        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: targetEmail)
 
         #expect(targetEmail == liveAccount.email)
         #expect(targetEmail != "managed@example.com")
@@ -228,11 +210,9 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `successful dashboard apply preserves cached open A I web view for same account`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-preserve-cache-on-success")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -241,9 +221,9 @@ struct CodexManagedOpenAIWebTests {
 
         OpenAIDashboardWebsiteDataStore.clearCacheForTesting()
         let cache = OpenAIDashboardWebViewCache.shared
-        cache.clearAllForTesting()
+        cache.evictAll()
         defer {
-            cache.clearAllForTesting()
+            cache.evictAll()
             OpenAIDashboardWebsiteDataStore.clearCacheForTesting()
         }
 
@@ -280,10 +260,7 @@ struct CodexManagedOpenAIWebTests {
         let isolatedHome = FileManager.default.temporaryDirectory
             .appendingPathComponent("codex-openai-web-refresh-strict-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: isolatedHome, withIntermediateDirectories: true)
-        let liveAccount = ObservedSystemCodexAccount(
-            email: "old@example.com",
-            codexHomePath: "/tmp/live-codex-home",
-            observedAt: Date())
+        let liveAccount = CodexAccountTestFixtures.live(email: "old@example.com", codexHomePath: "/tmp/live-codex-home")
         settings._test_liveSystemCodexAccount = liveAccount
         settings._test_codexReconciliationEnvironment = ["CODEX_HOME": isolatedHome.path]
         settings.codexActiveSource = .liveSystem
@@ -352,15 +329,8 @@ struct CodexManagedOpenAIWebTests {
             settings: settings,
             startupBehavior: .testing)
         store._setSnapshotForTesting(
-            UsageSnapshot(
-                primary: nil,
-                secondary: nil,
-                updatedAt: Date(),
-                identity: ProviderIdentitySnapshot(
-                    providerID: .codex,
-                    accountEmail: "usage@example.com",
-                    accountOrganization: nil,
-                    loginMethod: nil)),
+            CodexAccountTestFixtures.usage(
+                identity: CodexAccountTestFixtures.identity(email: "usage@example.com")),
             provider: .codex)
         store.lastSourceLabels[.codex] = "codex-cli"
 
@@ -410,15 +380,8 @@ struct CodexManagedOpenAIWebTests {
             settings: settings,
             startupBehavior: .testing)
         store._setSnapshotForTesting(
-            UsageSnapshot(
-                primary: nil,
-                secondary: nil,
-                updatedAt: Date(),
-                identity: ProviderIdentitySnapshot(
-                    providerID: .codex,
-                    accountEmail: "usage@example.com",
-                    accountOrganization: nil,
-                    loginMethod: nil)),
+            CodexAccountTestFixtures.usage(
+                identity: CodexAccountTestFixtures.identity(email: "usage@example.com")),
             provider: .codex)
         store.lastSourceLabels[.codex] = "codex-cli"
 
@@ -436,17 +399,14 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `open A I web import uses managed account target when live account differs`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-targeting-active-vs-live")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveAccount = ObservedSystemCodexAccount(
+        let liveAccount = CodexAccountTestFixtures.live(
             email: "system@example.com",
-            codexHomePath: "/tmp/live-codex-home",
-            observedAt: Date())
+            codexHomePath: "/tmp/live-codex-home")
         let expectedScope = CookieHeaderCache.Scope.managedAccount(managedAccount.id)
         let expectedEmail = managedAccount.email
         var observedTargetEmail: String?
@@ -462,15 +422,8 @@ struct CodexManagedOpenAIWebTests {
             settings._test_liveSystemCodexAccount = nil
         }
 
-        let snapshot = UsageSnapshot(
-            primary: nil,
-            secondary: nil,
-            updatedAt: Date(),
-            identity: ProviderIdentitySnapshot(
-                providerID: .codex,
-                accountEmail: liveAccount.email,
-                accountOrganization: nil,
-                loginMethod: nil))
+        let snapshot = CodexAccountTestFixtures.usage(
+            identity: CodexAccountTestFixtures.identity(email: liveAccount.email))
 
         let store = UsageStore(
             fetcher: UsageFetcher(environment: ["CODEX_HOME": liveAccount.codexHomePath]),
@@ -492,7 +445,7 @@ struct CodexManagedOpenAIWebTests {
         defer { store._test_openAIDashboardCookieImportOverride = nil }
 
         let importerTarget = store.codexAccountEmailForOpenAIDashboard()
-        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: importerTarget, force: true)
+        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: importerTarget)
 
         #expect(importerTarget == expectedEmail)
         #expect(importerTarget != liveAccount.email)
@@ -507,17 +460,14 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `open A I web prefers live identity when managed and live share email`() {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-same-email-prefers-live")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "person@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveAccount = ObservedSystemCodexAccount(
+        let liveAccount = CodexAccountTestFixtures.live(
             email: "PERSON@example.com",
-            codexHomePath: "/tmp/live-codex-home",
-            observedAt: Date())
+            codexHomePath: "/tmp/live-codex-home")
         settings._test_activeManagedCodexAccount = managedAccount
         settings._test_liveSystemCodexAccount = liveAccount
         settings.codexActiveSource = .managedAccount(id: managedAccount.id)
@@ -565,7 +515,7 @@ struct CodexManagedOpenAIWebTests {
         #expect(store.codexCookieCacheScopeForOpenAIWeb() == .managedStoreUnreadable)
         #expect(store.codexAccountEmailForOpenAIDashboard() == nil)
 
-        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: nil, force: true)
+        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: nil)
 
         #expect(imported == nil)
         #expect(store.openAIDashboard == nil)
@@ -582,11 +532,9 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `missing managed codex open A I web target fails closed`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-missing-managed-target")
-        let storedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let storedAccount = CodexAccountTestFixtures.managed(
             email: "stored@example.com",
             managedHomePath: "/tmp/stored-managed-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -625,13 +573,12 @@ struct CodexManagedOpenAIWebTests {
             usageBreakdown: [],
             creditsPurchaseURL: nil,
             updatedAt: Date())
-        store.lastOpenAIDashboardCookieImportEmail = "stale-import@example.com"
 
         #expect(store.codexAccountEmailForOpenAIDashboard() == nil)
         #expect(store.codexCookieCacheScopeForOpenAIWeb() != nil)
         #expect(store.codexCookieCacheScopeForOpenAIWeb() != .managedStoreUnreadable)
 
-        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: nil, force: true)
+        let imported = await store.importOpenAIDashboardCookiesIfNeeded(targetEmail: nil)
         #expect(imported == nil)
         #expect(importWasCalled == false)
         #expect(store.openAIDashboard == nil)
@@ -648,11 +595,9 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `managed codex mismatch fail closed blocks stale dashboard restoration`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-mismatch")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -703,11 +648,9 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `managed codex import mismatch fail closed blocks stale dashboard restoration`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-import-mismatch")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -734,8 +677,7 @@ struct CodexManagedOpenAIWebTests {
         await store.applyOpenAIDashboard(staleSnapshot, targetEmail: managedAccount.email)
 
         let imported = await store.importOpenAIDashboardCookiesIfNeeded(
-            targetEmail: managedAccount.email,
-            force: true)
+            targetEmail: managedAccount.email)
 
         #expect(imported == nil)
         #expect(store.openAIDashboard == nil)
@@ -800,11 +742,9 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `managed codex refresh stops after cookie mismatch instead of retrying web view`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-mismatch-aborts-retry")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "ratulsarna@gmail.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -843,11 +783,9 @@ struct CodexManagedOpenAIWebTests {
     @Test
     func `managed codex refresh reports no matching web session without fake account`() async {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-no-matching-web-session")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "ratulsarna@gmail.com",
             managedHomePath: "/tmp/managed-codex-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount

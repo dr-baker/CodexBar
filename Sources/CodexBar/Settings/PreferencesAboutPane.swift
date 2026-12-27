@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 struct AboutPane: View {
     let updater: UpdaterProviding
-    @Bindable var selection: PreferencesSelection
+    let selection: PreferencesSelection
     @State private var iconHover = false
     @AppStorage("autoUpdateEnabled") private var autoUpdateEnabled: Bool = true
     @AppStorage(UpdateChannel.userDefaultsKey)
@@ -27,7 +27,7 @@ struct AboutPane: View {
 
     var body: some View {
         if self.selection.destination.aboutRoute == .acknowledgements {
-            AcknowledgementsView(acknowledgements: Acknowledgement.load())
+            AcknowledgementsView()
         } else {
             self.form
         }
@@ -76,9 +76,7 @@ struct AboutPane: View {
                     .multilineTextAlignment(.center)
             }
         }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-        .scrollContentBackground(.hidden)
+        .settingsFormStyle()
         .onAppear {
             guard !self.didLoadUpdaterState else { return }
             // Align Sparkle's check flag with the persisted preference on first load.

@@ -22,7 +22,7 @@ for each request URL, including same-origin HTTPS redirects. It retains path-sco
 host-only scope, Secure, and expiry. Cross-origin redirects are rejected.
 
 Automatic imports follow the shared browser order and run only during a user-initiated app refresh. LongCat does not read or
-write a persistent session cache. Background refreshes and the CLI require a manual/environment cookie. Manual settings
+write a persistent session cache. Background refreshes and the CLI require a manual/environment cookie. Both work on Linux in Auto and Web. Manual settings
 take precedence over the environment; Off disables environment cookies too. Profiles advance only for missing cookies
 or an invalid session, so network and parse errors do not silently switch accounts.
 
@@ -33,6 +33,8 @@ or an invalid session, so network and parse errors do not silently switch accoun
    best-effort because some browser cookies are scoped to other API paths.
 3. `GET /api/lc-platform/v1/tokenUsage` is required only when the summary has no active lot with a positive total.
 4. `GET /api/lc-platform/v1/pending-fuel-packages` is best-effort and runs in both primary-quota paths.
+
+Required requests report HTTP 429 as rate limiting and 5xx as service failures. Neither switches accounts.
 
 The legacy `tokenUsage` response can report stale zeros for token-pack accounts, so it is only a fallback (#2670).
 

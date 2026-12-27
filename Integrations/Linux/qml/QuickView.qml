@@ -8,15 +8,22 @@ ApplicationWindow {
     title: "CodexBar"
     width: 420
     height: selectedIndex === -1 ? Math.min(650, 405 + desktop.entries.length * 54) : 680
-    minimumWidth: pinned ? 180 : 360; minimumHeight: pinned ? 40 : 400
+    // The capsule follows its content size. Advertise this to the window manager
+    // so a native drag at the screen edge does not offer to maximize it.
+    minimumWidth: pinned ? capsuleWidth : 360
+    maximumWidth: pinned ? capsuleWidth : 16777215
+    minimumHeight: pinned ? 40 : 400
+    maximumHeight: pinned ? 40 : 16777215
     property bool pinned: false
     property size expandedSize
     property int expandedFlags
     readonly property var capsuleEntry: selectedEntry || desktop.entries[0]
+    // Quota windows, or a monthly spend or credit limit when the provider reports none.
+    readonly property var capsuleRows: Usage.headlineRows(capsuleEntry).slice(0, 2)
     readonly property bool capsuleRefreshFailed: !!desktop.error || !!(capsuleEntry && capsuleEntry.failed)
     readonly property string capsuleStatus: desktop.busy ? "Refreshing…" :
         capsuleRefreshFailed ? "Refresh failed" :
-        desktop.stale ? "Stale" : !capsuleEntry || !capsuleEntry.windows.length ? "No usage" :
+        desktop.stale ? "Stale" : !capsuleRows.length ? "No usage" :
         desktop.updated ? "Up to date" : "Waiting…"
     readonly property string capsuleStatusIcon: desktop.busy ? "↻" :
         capsuleRefreshFailed ? "!" :
@@ -32,7 +39,7 @@ ApplicationWindow {
         const entry = capsuleEntry;
         if (!entry) return desktop.busy ? "Loading usage…" : "Usage unavailable";
         const mode = desktop.settings.quotaDisplay;
-        const quotas = entry.windows.slice(0, 2).map(metric =>
+        const quotas = capsuleRows.map(metric =>
             metric.label + " " + Usage.quotaValue(metric.remaining, mode) + "%");
         const values = quotas.length ? quotas.join(" · ") + (mode === "used" ? " used" : " left") : "Usage unavailable";
         return Usage.providerName(entry.provider) + " · " + values + (desktop.stale ? " · Stale" : "");
@@ -82,6 +89,7 @@ ApplicationWindow {
         target: desktop
         function onChanged() {
             if (window.pinned) window.capsuleNow = Date.now();
+            window.scheduleMaskUpdate();
             if (desktop.entries.length && window.selectedIndex >= desktop.entries.length)
                 window.selectedIndex = 0;
         }
@@ -89,6 +97,19 @@ ApplicationWindow {
     SystemPalette { id: nativePalette }
     readonly property int capsuleWidth: Math.max(180, capsuleRow.implicitWidth + 45)
     function fitWindow() { desktop.fitQuickView(window, pinned); }
+    // Re-publish the X11 shape after geometry settles and on the existing
+    // desktop refresh tick. Mutter can retain a stale clip until ShapeNotify.
+    function scheduleMaskUpdate() {
+        if (visible && pinned) maskUpdate.restart();
+    }
+    Timer {
+        id: maskUpdate
+        interval: 120
+        onTriggered: if (window.visible && window.pinned) desktop.updateQuickViewMask(window, true)
+    }
+    onWidthChanged: scheduleMaskUpdate()
+    onHeightChanged: scheduleMaskUpdate()
+    onVisibleChanged: scheduleMaskUpdate()
     // X11 window managers restore the title bar asynchronously after the flag change.
     Timer { id: settleFrame; interval: 120; onTriggered: if (!window.pinned) window.fitWindow() }
     onCapsuleWidthChanged: if (pinned) {
@@ -126,7 +147,20 @@ ApplicationWindow {
                 ToolTip.visible: containsMouse && !pressed
                 ToolTip.delay: 700
                 ToolTip.text: "Drag to move"
-                onPressed: window.startSystemMove()
+                // On X11 a compositor or tiling extension can start an edge
+                // preview even for a fixed-size window during a system move.
+                property point grabOffset
+                onPressed: function(mouse) {
+                    grabOffset = Qt.point(mouse.x, mouse.y);
+                    if (Qt.platform.pluginName !== "xcb") window.startSystemMove();
+                }
+                onPositionChanged: function(mouse) {
+                    if (pressed && Qt.platform.pluginName === "xcb") {
+                        window.x += Math.round(mouse.x - grabOffset.x);
+                        window.y += Math.round(mouse.y - grabOffset.y);
+                    }
+                }
+                onReleased: if (Qt.platform.pluginName === "xcb") window.fitWindow()
             }
         }
         ToolButton {
@@ -137,8 +171,10 @@ ApplicationWindow {
             padding: 0
             hoverEnabled: true
             readonly property string statusDescription: window.capsuleStatus + (window.refreshCadence ? " · " + window.refreshCadence : "") +
-                (window.capsuleEntry ? window.capsuleEntry.windows.slice(0, 2).map(metric =>
-                    "\n" + metric.label + " · " + Usage.resetText(metric.resetsAt, window.capsuleNow, "countdown")).join("") : "")
+                window.capsuleRows.map(metric => {
+                    const reset = Usage.resetLine(metric, window.capsuleNow, "countdown");
+                    return "\n" + metric.label + (reset ? " · " + reset : "");
+                }).join("")
             Accessible.name: "Expand Quick View. " + window.capsuleSummary + ". " +
                 statusDescription
             background: Rectangle {
@@ -166,7 +202,7 @@ ApplicationWindow {
                     color: window.primaryText
                 }
                 Repeater {
-                    model: window.capsuleEntry ? window.capsuleEntry.windows.slice(0, 2) : []
+                    model: window.capsuleRows
                     Column {
                         required property var modelData
                         readonly property int percent: Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay)
@@ -318,7 +354,8 @@ ApplicationWindow {
                         required property int index
                         width: 72; height: tabs.height
                         readonly property bool selected: window.selectedIndex === index
-                        readonly property var firstWindow: modelData.windows.length ? modelData.windows[0] : null
+                        // Quota windows, or a monthly spend or credit limit when the provider reports none.
+                        readonly property var firstWindow: Usage.headlineRows(modelData)[0] || null
                         Rectangle {
                             anchors.fill: parent; anchors.bottomMargin: 4
                             radius: 9
@@ -422,8 +459,14 @@ ApplicationWindow {
                         Rectangle {
                             required property var modelData
                             required property int index
+                            // Quota windows, or a monthly spend or credit limit when the provider reports none.
+                            readonly property var headline: Usage.headlineRows(modelData)[0] || null
+                            readonly property var weeklyPools: modelData.provider === "antigravity" ?
+                                ["Gemini weekly", "Claude/GPT weekly"].map(label =>
+                                    modelData.windows.find(quota => quota.label === label && quota.minutes === 10080)
+                                ).filter(quota => quota !== undefined) : []
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 54
+                            Layout.preferredHeight: weeklyPools.length ? overviewContent.implicitHeight + 22 : 54
                             radius: 10
                             color: window.hoverColor
                             ColumnLayout {
@@ -439,18 +482,50 @@ ApplicationWindow {
                                         Layout.fillWidth: true; elide: Text.ElideRight
                                     }
                                     Label {
-                                        text: modelData.windows.length ?
-                                            Usage.quotaValue(modelData.windows[0].remaining, desktop.settings.quotaDisplay) + "% " +
+                                        visible: weeklyPools.length === 0
+                                        text: headline ?
+                                            Usage.quotaValue(headline.remaining, desktop.settings.quotaDisplay) + "% " +
                                             (desktop.settings.quotaDisplay === "used" ? "used" : "left") : "—"
                                         color: window.secondaryText; font.pixelSize: 12
                                     }
                                 }
                                 Rectangle {
+                                    visible: weeklyPools.length === 0
                                     Layout.fillWidth: true; height: 5; radius: 3; color: window.trackColor
                                     Rectangle {
-                                        width: parent.width * (modelData.windows.length ?
-                                            Usage.quotaValue(modelData.windows[0].remaining, desktop.settings.quotaDisplay) : 0) / 100
+                                        width: parent.width * (headline ?
+                                            Usage.quotaValue(headline.remaining, desktop.settings.quotaDisplay) : 0) / 100
                                         height: parent.height; radius: parent.radius; color: window.meterColor
+                                    }
+                                }
+                                Repeater {
+                                    model: weeklyPools
+                                    ColumnLayout {
+                                        required property var modelData
+                                        readonly property int percent: Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay)
+                                        Layout.fillWidth: true
+                                        spacing: 3
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.label
+                                                textFormat: Text.PlainText
+                                                elide: Text.ElideRight
+                                                color: window.secondaryText; font.pixelSize: 12
+                                            }
+                                            Label {
+                                                text: percent + (desktop.settings.quotaDisplay === "used" ? "% used" : "% left")
+                                                color: window.secondaryText; font.pixelSize: 12
+                                            }
+                                        }
+                                        Rectangle {
+                                            Layout.fillWidth: true; height: 5; radius: 3; color: window.trackColor
+                                            Rectangle {
+                                                width: parent.width * percent / 100
+                                                height: parent.height; radius: parent.radius; color: window.meterColor
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -512,7 +587,8 @@ ApplicationWindow {
                     }
                     Rectangle { width: parent.width; height: 1; color: window.dividerColor }
                     Repeater {
-                        model: window.selectedEntry ? window.selectedEntry.windows : []
+                        // Quota windows, then any monthly spend or credit limit the provider reports.
+                        model: window.selectedEntry ? Usage.cardRows(window.selectedEntry) : []
                         MenuMetric {
                             required property var modelData
                             width: parent.width
@@ -536,7 +612,7 @@ ApplicationWindow {
                         Rectangle { Layout.fillWidth: true; height: 1; color: window.dividerColor }
                         Label { text: "Credits"; color: window.primaryText; font.pixelSize: 15; font.weight: Font.DemiBold }
                         Label {
-                            text: window.selectedEntry ? String(window.selectedEntry.credits) + " remaining" : ""
+                            text: window.selectedEntry ? Usage.amount(window.selectedEntry.credits, "") + " remaining" : ""
                             color: window.secondaryText; font.pixelSize: 13
                         }
                     }

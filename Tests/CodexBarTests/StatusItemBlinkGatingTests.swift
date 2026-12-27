@@ -7,6 +7,83 @@ import Testing
 @Suite(.serialized)
 struct StatusItemBlinkGatingTests {
     @Test
+    func `plain bars spawn no idle blink task`() {
+        let harness = Harness(merged: false)
+        let controller = harness.controller
+        defer { controller.releaseStatusItemsForTesting() }
+        harness.settings.menuBarHidesCritters = true
+
+        controller.updateBlinkingState()
+
+        #expect(controller.blinkTask == nil)
+        #expect(controller.blinkStates.isEmpty)
+        harness.settings.menuBarHidesCritters = false
+        controller.updateBlinkingState()
+        #expect(controller.blinkTask != nil)
+    }
+
+    @Test
+    func `legacy percent presentation reads its brand once per update`() {
+        let harness = Harness(merged: false)
+        let controller = harness.controller
+        defer { controller.releaseStatusItemsForTesting() }
+        harness.settings.menuBarShowsBrandIconWithPercent = true
+        var reads = 0
+        controller.brandIcon = { [image = harness.image] _ in
+            reads += 1
+            return image
+        }
+
+        controller.applyIcon(for: .codex, phase: nil)
+
+        #expect(reads == 1)
+    }
+
+    @Test
+    func `blink scheduling only allocates state for the visible provider`() {
+        let harness = Harness(merged: false)
+        let controller = harness.controller
+        defer { controller.releaseStatusItemsForTesting() }
+
+        controller.updateBlinkingState()
+
+        #expect(controller.blinkStates.count == 1)
+        #expect(controller.blinkStates[.codex] != nil)
+    }
+
+    @Test(arguments: [false, true])
+    func `loading frames preserve both meter lanes and the combined morph fallback`(merged: Bool) throws {
+        let harness = Harness(merged: merged)
+        let controller = harness.controller
+        defer { controller.releaseStatusItemsForTesting() }
+        harness.settings.randomBlinkEnabled = false
+        if merged {
+            // The merged style counts available providers, not just enabled switcher tabs.
+            harness.settings[providerConfig: .openrouter, field: .apiKey] = "synthetic-fixture"
+            #expect(harness.store.iconStyle == .combined)
+        }
+        harness.store._setSnapshotForTesting(nil, provider: .codex)
+        #expect(controller.shouldAnimate(provider: .codex))
+        #expect(!controller.shouldAnimate(provider: .claude))
+        let frames: [(LoadingPattern, Double, String)] = [
+            (.knightRider, 0, "primary=50.000|weekly=50.000"),
+            (.knightRider, .pi / 2, "primary=100.000|weekly=0.000"),
+            (.unbraid, 0, merged ? "primary=0.000|weekly=25.000" : "morph=0.500"),
+        ]
+        for (pattern, phase, expected) in frames {
+            controller.animationPattern = pattern
+            if merged {
+                controller.applyIcon(phase: phase)
+            } else {
+                controller.applyIcon(for: .codex, phase: phase)
+            }
+            let signature = merged ? controller.lastAppliedMergedIconRenderSignature
+                : controller.lastAppliedProviderIconRenderSignatures[.codex]
+            #expect(try #require(signature).contains(expected))
+        }
+    }
+
+    @Test
     func `idle loading state does not repeat a split icon update`() throws {
         let harness = Harness(merged: false)
         let controller = harness.controller
@@ -149,18 +226,11 @@ struct StatusItemBlinkGatingTests {
             self.settings.statusChecksEnabled = false
             self.settings.refreshFrequency = .manual
             self.settings.mergeIcons = merged
-            self.settings.mergeIconsStacked = false
+            self.settings.mergedIconDisplayStyle = .switcher
             self.settings.selectedMenuProvider = .codex
             self.settings.randomBlinkEnabled = false
             self.settings.menuBarShowsBrandIconWithPercent = false
-            for provider in UsageProvider.allCases {
-                if let metadata = ProviderRegistry.shared.metadata[provider] {
-                    self.settings.setProviderEnabled(
-                        provider: provider,
-                        metadata: metadata,
-                        enabled: provider == .codex || (merged && provider == .openrouter))
-                }
-            }
+            enableTestProviders(merged ? [.codex, .openrouter] : [.codex], settings: self.settings)
             let fetcher = UsageFetcher(environment: [:])
             self.store = UsageStore(
                 fetcher: fetcher,
@@ -190,27 +260,22 @@ struct StatusItemBlinkGatingTests {
         var now = Date(timeIntervalSince1970: 2_000_000_000)
         var reads = 0
         var delays: [Duration] = []
-        private var sleeper: CheckedContinuation<Void, Never>?
-        private var observer: CheckedContinuation<Void, Never>?
+        private var pending = TestGate()
+        private var wakes = 0
 
         func sleep(_ duration: Duration) async {
             self.delays.append(duration)
-            await withCheckedContinuation { continuation in
-                self.sleeper = continuation
-                self.observer?.resume()
-                self.observer = nil
-            }
+            if self.delays.count > self.wakes { await self.pending.wait() }
         }
 
-        func waitForSleep() async {
-            guard self.sleeper == nil else { return }
-            await withCheckedContinuation { self.observer = $0 }
+        func waitForSleep(sourceLocation: SourceLocation = #_sourceLocation) async {
+            await self.pending.waitForArrival(sourceLocation: sourceLocation)
         }
 
         func wake() {
-            let sleeper = self.sleeper
-            self.sleeper = nil
-            sleeper?.resume()
+            self.wakes += 1
+            self.pending.open()
+            self.pending = TestGate()
         }
     }
 }

@@ -48,7 +48,11 @@ struct CodexModelsAnalyticsTests {
         #expect(row.totalTokens == 140)
         #expect(row.cachedInputTokens == 80)
         #expect(row.reasoningTokens == 30)
-        #expect(snapshot.invariantViolations().isEmpty)
+        #expect(snapshot.rows.reduce(0) { $0 + $1.totalTokens } == snapshot.totalTokens)
+        #expect(snapshot.rows.reduce(CodexModelsCost.zero) { $0.adding($1.cost) } == snapshot.cost)
+        #expect(snapshot.rows.count == snapshot.activeModelCount)
+        #expect(snapshot.rows.reduce(0) { $0 + $1.sessionReferences } == snapshot.sessionReferenceTotal)
+        #expect(snapshot.daily.reduce(0) { $0 + $1.tokens } == snapshot.totalTokens)
     }
 
     @Test
@@ -368,7 +372,7 @@ struct CodexModelsAnalyticsTests {
                     unpricedTokens: 5,
                     sessionReferences: 1)])))
 
-        #expect(snapshot.diagnostics.isMatched)
+        #expect(snapshot.diagnostics.mismatches.isEmpty)
         #expect(snapshot.rows[0].sessionReferences == 1)
         #expect(snapshot.rows[0].cost.pricedTokens == 0)
         #expect(snapshot.rows[0].cost.unpricedTokens == 10)
@@ -396,7 +400,7 @@ struct CodexModelsAnalyticsTests {
             currentIsComplete: false,
             previousIsComplete: true))
 
-        #expect(snapshot.diagnostics.isMatched)
+        #expect(snapshot.diagnostics.mismatches.isEmpty)
     }
 
     @Test
@@ -445,7 +449,10 @@ struct CodexModelsAnalyticsTests {
             row.removeValue(forKey: "associatedSessionIDs")
             return row
         }
-        object["daily"] = try (#require(object["daily"] as? [[String: Any]])).map { value in
+        let daily = try #require(object["daily"] as? [[String: Any]])
+        let first = try #require(daily.first)
+        #expect(Set(first.keys) == ["day", "interval", "tokens", "sessionIDs", "sessionReferenceIDs", "cost"])
+        object["daily"] = daily.map { value in
             var bucket = value
             bucket.removeValue(forKey: "interval")
             bucket.removeValue(forKey: "sessionReferenceIDs")
@@ -463,17 +470,10 @@ struct CodexModelsAnalyticsTests {
         #expect(decoded.daily[0].interval == nil)
         #expect(decoded.daily[0].sessionReferenceIDs == decoded.daily[0].sessionIDs)
         #expect(decoded.totalTokens == 10)
-    }
-
-    @Test
-    func `feature flag defaults on and supports rollback`() throws {
-        let name = "CodexModelsAnalyticsTests.featureFlag.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: name))
-        defer { defaults.removeTestDomain(forName: name) }
-
-        #expect(CodexModelsRollout.isEnabled(defaults: defaults))
-        defaults.set(false, forKey: CodexModelsRollout.featureFlagKey)
-        #expect(!CodexModelsRollout.isEnabled(defaults: defaults))
+        let reencoded = try JSONEncoder().encode(decoded.daily[0])
+        let bucket = try #require(JSONSerialization.jsonObject(with: reencoded) as? [String: Any])
+        #expect(bucket["interval"] == nil)
+        #expect(bucket["sessionReferenceIDs"] as? [String] == decoded.daily[0].sessionIDs)
     }
 
     private func build(

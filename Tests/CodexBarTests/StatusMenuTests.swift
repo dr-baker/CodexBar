@@ -18,15 +18,7 @@ struct StatusMenuTests {
     }
 
     func makeSettings() -> SettingsStore {
-        let suite = "StatusMenuTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(testSuite: suite)!
-        defaults.removeTestDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "StatusMenuTests")
         settings.providerDetectionCompleted = true
         return settings
     }
@@ -365,9 +357,7 @@ struct StatusMenuTests {
                     loginMethod: "Plus Plan")),
             provider: .codex)
 
-        for _ in 0..<50 where controller.menuContentVersion == openedVersion {
-            await Task.yield()
-        }
+        await expectEventually { controller.menuContentVersion != openedVersion }
 
         let staleVersion = controller.menuContentVersion
         controller.refreshOpenMenusIfNeeded()
@@ -548,7 +538,7 @@ struct StatusMenuTests {
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let pane = ProvidersPane(settings: settings, store: store)
 
-        let model = pane._test_menuCardModel(for: .codex)
+        let model = pane.store.menuCardModel(for: .codex, context: .settings)
         #expect(model.metrics.contains { $0.id == "code-review" } == false)
     }
 
@@ -561,7 +551,7 @@ struct StatusMenuTests {
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: true)
         let pane = ProvidersPane(settings: settings, store: store)
 
-        let model = pane._test_menuCardModel(for: .codex)
+        let model = pane.store.menuCardModel(for: .codex, context: .settings)
         #expect(model.metrics.contains { $0.id == "code-review" && $0.percent == 88 })
     }
 
@@ -601,11 +591,7 @@ struct StatusMenuTests {
 
         settings.usageBarsShowUsed = true
         controller.handleProviderConfigChange(reason: "usageBarsShowUsed")
-        for _ in 0..<20 {
-            await Task.yield()
-        }
-
-        #expect(controller.parentMenuRebuildsDeferredDuringTracking.contains(ObjectIdentifier(menu)))
+        await expectEventually { controller.parentMenuRebuildsDeferredDuringTracking.contains(ObjectIdentifier(menu)) }
         if let initialSwitcherID, let currentSwitcher = menu.items.first?.view as? ProviderSwitcherView {
             #expect(initialSwitcherID == ObjectIdentifier(currentSwitcher))
         }
@@ -1130,10 +1116,7 @@ extension StatusMenuTests {
     @Test
     func `shows open AI web submenus when history exists`() throws {
         self.disableMenuCardsForTesting()
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusMenuTests-history"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: "StatusMenuTests-history")
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true

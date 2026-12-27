@@ -41,8 +41,10 @@ struct AlibabaCodingPlanSettingsReaderTests {
     @Test
     func `quota URL infers scheme`() {
         let url = AlibabaCodingPlanSettingsReader
-            .quotaURL(environment: [AlibabaCodingPlanSettingsReader
-                    .quotaURLKey: "modelstudio.console.alibabacloud.com/data/api.json"])
+            .quotaURL(environment: [
+                AlibabaCodingPlanSettingsReader
+                    .quotaURLKey: "modelstudio.console.alibabacloud.com/data/api.json",
+            ])
         #expect(url?.absoluteString == "https://modelstudio.console.alibabacloud.com/data/api.json")
     }
 
@@ -222,6 +224,19 @@ struct AlibabaCodingPlanUsageSnapshotTests {
 }
 
 struct AlibabaCodingPlanUsageParsingTests {
+    @Test
+    func `equal activity scores keep the first plan and its quota`() throws {
+        let data = Data(#"""
+        {"codingPlanInstanceInfos":[
+          {"planName":"First","status":"ACTIVE","perWeekTotalQuota":100},
+          {"planName":"Second","isActive":true,"perWeekTotalQuota":200}
+        ]}
+        """#.utf8)
+        let snapshot = try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: data)
+        #expect(snapshot.planName == "First")
+        #expect(snapshot.weeklyTotalQuota == 100)
+    }
+
     @Test
     func `quota lookup keeps dictionary traversal precedence across arrays`() throws {
         let json = """
@@ -409,126 +424,33 @@ struct AlibabaCodingPlanUsageParsingTests {
         #expect(snapshot.fiveHourUsedQuota == 0)
     }
 
-    @Test
-    func `plan usage fallback stays visible but non quantitative`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
+    @Test(arguments: [
+        (
+            #"[{"planName":"Coding Plan Lite","status":"VALID","planUsage":"0%","endTime":"2026-04-01 17:00"}]"#,
+            "Coding Plan Lite"),
+        (#"[{"planName":"Coding Plan Lite","status":"VALID","endTime":"2026-04-01 17:00"}]"#, "Coding Plan Lite"),
+        (#"[{"planName":"Coding Plan Lite","endTime":"2030-04-01 17:00"}]"#, "Coding Plan Lite"),
+        (
+            #"""
+            [{"planName":"Expired Starter","status":"EXPIRED","endTime":"2025-04-01 17:00"},
+             {"planName":"Active Pro","status":"VALID","planUsage":"42%"}]
+            """#,
+            "Active Pro"),
+    ])
+    func `active plans without quota remain visible and non quantitative`(instances: String, plan: String) throws {
         let json = """
-        {
-          "data": {
-            "codingPlanInstanceInfos": [
-              {
-                "planName": "Coding Plan Lite",
-                "status": "VALID",
-                "planUsage": "0%",
-                "endTime": "2026-04-01 17:00"
-              }
-            ]
-          },
-          "status_code": 0
-        }
+        {"data":{"codingPlanInstanceInfos":\(instances)},"status_code":0}
         """
-
-        let snapshot = try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: Data(json.utf8), now: now)
-
-        #expect(snapshot.planName == "Coding Plan Lite")
+        let snapshot = try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(
+            from: Data(json.utf8), now: Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(snapshot.planName == plan)
         #expect(snapshot.fiveHourUsedQuota == nil)
         #expect(snapshot.fiveHourTotalQuota == nil)
         #expect(snapshot.fiveHourNextRefreshTime == nil)
-
-        let usage = snapshot.toUsageSnapshot()
-        #expect(usage.primary == nil)
-        #expect(usage.loginMethod(for: .alibaba) == "Coding Plan Lite")
-    }
-
-    @Test
-    func `falls back to active plan when quota and usage missing`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let json = """
-        {
-          "data": {
-            "codingPlanInstanceInfos": [
-              {
-                "planName": "Coding Plan Lite",
-                "status": "VALID",
-                "endTime": "2026-04-01 17:00"
-              }
-            ]
-          },
-          "status_code": 0
-        }
-        """
-
-        let snapshot = try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: Data(json.utf8), now: now)
-
-        #expect(snapshot.planName == "Coding Plan Lite")
-        #expect(snapshot.fiveHourUsedQuota == nil)
-        #expect(snapshot.fiveHourTotalQuota == nil)
-
-        let usage = snapshot.toUsageSnapshot()
-        #expect(usage.primary == nil)
-        #expect(usage.loginMethod(for: .alibaba) == "Coding Plan Lite")
-    }
-
-    @Test
-    func `future end time counts as positive active signal`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let json = """
-        {
-          "data": {
-            "codingPlanInstanceInfos": [
-              {
-                "planName": "Coding Plan Lite",
-                "endTime": "2030-04-01 17:00"
-              }
-            ]
-          },
-          "status_code": 0
-        }
-        """
-
-        let snapshot = try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: Data(json.utf8), now: now)
-
-        #expect(snapshot.planName == "Coding Plan Lite")
-        #expect(snapshot.fiveHourUsedQuota == nil)
         #expect(snapshot.weeklyTotalQuota == nil)
-
         let usage = snapshot.toUsageSnapshot()
         #expect(usage.primary == nil)
-        #expect(usage.loginMethod(for: .alibaba) == "Coding Plan Lite")
-    }
-
-    @Test
-    func `multi instance fallback uses selected active instance plan name`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let json = """
-        {
-          "data": {
-            "codingPlanInstanceInfos": [
-              {
-                "planName": "Expired Starter",
-                "status": "EXPIRED",
-                "endTime": "2025-04-01 17:00"
-              },
-              {
-                "planName": "Active Pro",
-                "status": "VALID",
-                "planUsage": "42%"
-              }
-            ]
-          },
-          "status_code": 0
-        }
-        """
-
-        let snapshot = try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: Data(json.utf8), now: now)
-
-        #expect(snapshot.planName == "Active Pro")
-        #expect(snapshot.fiveHourUsedQuota == nil)
-        #expect(snapshot.fiveHourTotalQuota == nil)
-
-        let usage = snapshot.toUsageSnapshot()
-        #expect(usage.primary == nil)
-        #expect(usage.loginMethod(for: .alibaba) == "Active Pro")
+        #expect(usage.loginMethod(for: .alibaba) == plan)
     }
 
     @Test
@@ -614,74 +536,44 @@ struct AlibabaCodingPlanUsageParsingTests {
         }
     }
 
-    @Test
-    func `console need login payload maps to login required`() {
-        let json = """
-        {
-          "code": "ConsoleNeedLogin",
-          "message": "You need to log in.",
-          "requestId": "abc",
-          "successResponse": false
-        }
-        """
-
+    @Test(arguments: [
+        "<!DOCTYPE html><html><title>Alibaba Cloud Sign In</title></html>",
+        #"{"code":"ConsoleNeedLogin","successResponse":false}"#,
+        #"{"code":"PostonlyOrTokenError","successResponse":false}"#,
+        #"{"errorMsg":"Your request has expired. Please refresh page."}"#,
+        #"{"statusCode":500,"data":{"success":false,"errorCode":"BailianGateway.Login.NotLogined"}}"#,
+    ])
+    func `expired console sessions distinguish browser and API key recovery`(body: String) {
+        let data = Data(body.utf8)
         #expect(throws: AlibabaCodingPlanUsageError.loginRequired) {
-            try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: Data(json.utf8))
+            try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: data)
+        }
+        #expect(throws: AlibabaCodingPlanUsageError.apiKeyUnavailableInRegion) {
+            try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: data, authMode: .apiKey)
         }
     }
 
     @Test
-    func `console need login payload maps to unavailable API key mode`() {
-        let json = """
-        {
-          "code": "ConsoleNeedLogin",
-          "message": "You need to log in.",
-          "requestId": "abc",
-          "successResponse": false
-        }
-        """
-
-        #expect(throws: AlibabaCodingPlanUsageError.apiKeyUnavailableInRegion) {
-            try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(
-                from: Data(json.utf8),
-                authMode: .apiKey)
+    func `unreadable gateway responses are not login failures`() {
+        #expect(throws: AlibabaCodingPlanUsageError.parseFailed("Invalid JSON response")) {
+            try AlibabaCodingPlanUsageFetcher.parseUsageSnapshot(from: Data("<html>Bad gateway</html>".utf8))
         }
     }
 }
 
 @Suite(.serialized)
 struct AlibabaCodingPlanFallbackTests {
-    private struct StubClaudeFetcher: ClaudeUsageFetching {
-        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-            throw ClaudeUsageError.parseFailed("stub")
-        }
-
-        func debugRawProbe(model _: String) async -> String {
-            "stub"
-        }
-
-        func detectVersion() -> String? {
-            nil
-        }
-    }
-
     private func makeContext(
         sourceMode: ProviderSourceMode,
         settings: ProviderSettingsSnapshot? = nil,
         env: [String: String] = [:]) -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
             settings: settings,
-            fetcher: UsageFetcher(environment: env),
-            claudeFetcher: StubClaudeFetcher(),
             browserDetection: browserDetection)
     }
 
@@ -699,6 +591,94 @@ struct AlibabaCodingPlanFallbackTests {
         #expect(strategy.shouldFallback(on: URLError(.secureConnectionFailed), context: context) == false)
     }
 
+    private static func regionalCookies() throws -> [HTTPCookie] {
+        try ["aliyun.com", "alibabacloud.com"].flatMap { domain in
+            try ["login_aliyunid_ticket", "login_aliyunid_pk"].map { name in
+                try #require(HTTPCookie(properties: [
+                    .domain: ".\(domain)", .path: "/", .name: name, .value: domain,
+                    .expires: Date().addingTimeInterval(domain == "aliyun.com" ? 7200 : 3600),
+                ]))
+            }
+        }
+    }
+
+    @Test
+    func `browser sessions isolate identically named regional cookies and ignore the old mixed cache`() throws {
+        let cookies = try Self.regionalCookies()
+        let mainland = cookies.filter { $0.domain.contains("aliyun.com") }
+        #expect(!AlibabaCodingPlanCookieImporter.isAuthenticatedSession(cookies: mainland, region: .international))
+        #expect(AlibabaCodingPlanCookieImporter.isAuthenticatedSession(cookies: mainland, region: .chinaMainland))
+        let session = AlibabaCodingPlanCookieImporter.SessionInfo(cookies: cookies, sourceLabel: "Synthetic")
+        try KeychainCacheStore.withServiceOverrideForTesting("coding-plan-\(UUID().uuidString)") {
+            try KeychainCacheStore.withImplicitTestStoreForTesting {
+                let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: base) }
+                CookieHeaderCache.withLegacyBaseURLOverrideForTesting(base) {
+                    CookieHeaderCache.store(
+                        provider: .alibaba, cookieHeader: "login_aliyunid_ticket=mixed", sourceLabel: "Old")
+                }
+                for region in AlibabaCodingPlanAPIRegion.allCases {
+                    let settings = ProviderSettingsSnapshot.make(alibaba: .init(
+                        cookieSource: .auto, manualCookieHeader: nil, apiRegion: region))
+                    let context = self.makeContext(sourceMode: .web, settings: settings)
+                    let expected = region == .international ? "alibabacloud.com" : "aliyun.com"
+                    let header = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
+                        session
+                    } operation: {
+                        try AlibabaCodingPlanWebFetchStrategy.resolveCookies(
+                            context: context,
+                            region: region,
+                            allowCached: true).headers.api
+                    }
+                    #expect(CookieHeaderCache.load(provider: .alibaba, scope: region.cookieCacheScope) == nil)
+                    #expect(header == "login_aliyunid_pk=\(expected); login_aliyunid_ticket=\(expected)")
+                }
+            }
+        }
+    }
+
+    @Test
+    func `international retry requests fresh mainland headers and scopes each destination`() async throws {
+        let transport = ProviderHTTPTransportHandler { request in
+            let url = try #require(request.url)
+            let host = try #require(url.host)
+            let intl = host.hasSuffix(".alibabacloud.com")
+            let route = if request.httpMethod == "POST" {
+                "rpc"
+            } else if url.path == "/tool/user/info.json" {
+                "info"
+            } else {
+                "dashboard"
+            }
+            let ticket = intl ? "intl" : "cn"
+            #expect(request.value(forHTTPHeaderField: "Cookie") == "login_aliyunid_ticket=\(ticket); route=\(route)")
+            let body = route == "info" ? #"{"secToken":"fixture"}"# : """
+            {"code":"200","data":{"codingPlanInstanceInfos":[{"instanceName":"Coding Plan",\
+            "codingPlanQuotaInfo":{"per5HourUsedQuota":10,"per5HourTotalQuota":100,\
+            "perWeekUsedQuota":20,"perWeekTotalQuota":200}}]}}
+            """
+            let response = try #require(HTTPURLResponse(
+                url: url, statusCode: intl && route == "rpc" ? 401 : 200, httpVersion: nil, headerFields: nil))
+            return (Data(body.utf8), response)
+        }
+        let usage = try await AlibabaCodingPlanUsageFetcher.fetchUsage(region: .international) { region in
+            let domain = region == .international ? ".alibabacloud.com" : ".aliyun.com"
+            let ticket = region == .international ? "intl" : "cn"
+            func cookie(_ name: String, _ value: String, _ path: String) throws -> HTTPCookie {
+                try #require(HTTPCookie(properties: [.domain: domain, .path: path, .name: name, .value: value]))
+            }
+            let headers = try #require(AlibabaCodingPlanCookies(cookies: [
+                cookie("login_aliyunid_ticket", ticket, "/"),
+                cookie("route", "rpc", "/data"),
+                cookie("route", "info", "/tool"),
+                cookie("route", "dashboard", region.dashboardURL.path),
+            ], region: region))
+            return try await AlibabaCodingPlanUsageFetcher.fetchUsageOnce(
+                cookies: headers, region: region, environment: [:], transport: transport)
+        }
+        #expect(usage.toUsageSnapshot().primary?.usedPercent == 10)
+    }
+
     @Test
     func `auto mode does not borrow manual cookie authority when browser import fails`() throws {
         let strategy = AlibabaCodingPlanWebFetchStrategy()
@@ -709,12 +689,14 @@ struct AlibabaCodingPlanFallbackTests {
                 apiRegion: .international))
         let context = self.makeContext(sourceMode: .auto, settings: settings)
 
-        CookieHeaderCache.clear(provider: .alibaba)
         try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
             throw AlibabaCodingPlanSettingsError.missingCookie()
         } operation: {
             do {
-                _ = try AlibabaCodingPlanWebFetchStrategy.resolveCookieHeader(context: context, allowCached: false)
+                _ = try AlibabaCodingPlanWebFetchStrategy.resolveCookies(
+                    context: context,
+                    region: .international,
+                    allowCached: false)
                 Issue.record("Expected auto mode to fail instead of borrowing the manual cookie header")
             } catch let error as AlibabaCodingPlanSettingsError {
                 guard case .missingCookie = error else {
@@ -728,24 +710,57 @@ struct AlibabaCodingPlanFallbackTests {
         }
     }
 
-    @Test
-    func `auto mode skips web when no alibaba session is available`() async throws {
-        let strategy = AlibabaCodingPlanWebFetchStrategy()
-        let settings = ProviderSettingsSnapshot.make(
-            alibaba: ProviderSettingsSnapshot.AlibabaCodingPlanProviderSettings(
-                cookieSource: .auto,
-                manualCookieHeader: nil,
-                apiRegion: .international))
-        let context = self.makeContext(
-            sourceMode: .auto,
-            settings: settings,
-            env: [AlibabaCodingPlanSettingsReader.apiTokenKey: "token-abc"])
-
-        CookieHeaderCache.clear(provider: .alibaba)
-        try await AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
-            throw AlibabaCodingPlanSettingsError.missingCookie()
-        } operation: {
-            #expect(await strategy.isAvailable(context) == false)
+    @Test(arguments: [true, false])
+    func `only validated mainland cookies survive an international rejection`(refresh: Bool) async throws {
+        let cookies = try Self.regionalCookies()
+        let calls = LockIsolated(0)
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            let intl = url.host?.hasSuffix(".alibabacloud.com") == true
+            let body = request.httpMethod == "GET" ? #"<script>SEC_TOKEN: "fixture"</script>"# : """
+            {"codingPlanQuotaInfo":{"per5HourUsedQuota":15,"per5HourTotalQuota":100}}
+            """
+            let status = intl && request.httpMethod == "POST" ? 401 : 200
+            return try (Data(body.utf8), #require(HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        }
+        let strategy = AlibabaCodingPlanWebFetchStrategy(transport: transport)
+        let context = self.makeContext(sourceMode: .web, settings: .make(alibaba: .init(
+            cookieSource: .auto, manualCookieHeader: nil, apiRegion: .international)))
+        let intl = AlibabaCodingPlanAPIRegion.international.cookieCacheScope
+        let mainland = AlibabaCodingPlanAPIRegion.chinaMainland.cookieCacheScope
+        try await KeychainCacheStore.withServiceOverrideForTesting("coding-plan-\(UUID())") {
+            try await KeychainCacheStore.withImplicitTestStoreForTesting {
+                let gate = refresh ? CookieHeaderCache.beginRefreshReadSuppression(provider: .alibaba) : nil
+                if refresh { try #require(gate != nil) }
+                defer { if let gate { CookieHeaderCache.endRefreshReadSuppression(gate) } }
+                if !refresh {
+                    let stale = try JSONEncoder().encode(AlibabaCodingPlanCookies(header: "stale=1"))
+                    CookieHeaderCache.store(
+                        provider: .alibaba,
+                        scope: intl,
+                        cookieHeader: stale.base64EncodedString(),
+                        sourceLabel: "Stale")
+                }
+                try await AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
+                    calls.setValue(calls.value + 1)
+                    return .init(cookies: cookies, sourceLabel: "Fixture")
+                } operation: {
+                    #expect(await strategy.isAvailable(context))
+                    #expect(calls.value == 0)
+                    let result = try await strategy.fetch(context)
+                    #expect(result.usage.primary?.usedPercent == 15)
+                }
+                #expect(calls.value == 2)
+                if let gate {
+                    let commit = CookieHeaderCache.commitRefreshReadSuppression(gate)
+                    #expect(commit == CookieRefreshCommitSummary(stagedCount: 1, committedCount: 1, failedCount: 0))
+                }
+                #expect(CookieHeaderCache.load(provider: .alibaba, scope: intl) == nil)
+                let entry = try #require(CookieHeaderCache.load(provider: .alibaba, scope: mainland))
+                #expect(AlibabaCodingPlanCookies(cached: entry.cookieHeader)?.api ==
+                    "login_aliyunid_pk=aliyun.com; login_aliyunid_ticket=aliyun.com")
+            }
         }
     }
 }
@@ -830,8 +845,10 @@ struct AlibabaCodingPlanRegionTests {
         {
             _ = try await AlibabaCodingPlanUsageFetcher.fetchUsage(
                 apiKey: "cpk-test",
-                environment: [AlibabaCodingPlanSettingsReader
-                    .quotaURLKey: "http://modelstudio.console.alibabacloud.com/custom/quota"])
+                environment: [
+                    AlibabaCodingPlanSettingsReader
+                        .quotaURLKey: "http://modelstudio.console.alibabacloud.com/custom/quota",
+                ])
         }
     }
 
@@ -842,8 +859,10 @@ struct AlibabaCodingPlanRegionTests {
         {
             _ = try await AlibabaCodingPlanUsageFetcher.fetchUsage(
                 cookieHeader: "login_aliyunid_ticket=ticket; login_aliyunid_pk=user",
-                environment: [AlibabaCodingPlanSettingsReader
-                    .quotaURLKey: "http://modelstudio.console.alibabacloud.com/custom/quota"])
+                environment: [
+                    AlibabaCodingPlanSettingsReader
+                        .quotaURLKey: "http://modelstudio.console.alibabacloud.com/custom/quota",
+                ])
         }
     }
 }
@@ -851,7 +870,38 @@ struct AlibabaCodingPlanRegionTests {
 @Suite(.serialized)
 struct AlibabaCodingPlanUsageFetcherRequestTests {
     @Test
-    func `api401 maps to invalid credentials`() async throws {
+    func `dashboard cancellation skips cookie and regional fallback`() async {
+        let transport = ProviderHTTPTransportStub { _ in throw CancellationError() }
+        await #expect(throws: CancellationError.self) {
+            try await AlibabaCodingPlanUsageFetcher.fetchUsage(
+                cookieHeader: "sec_token=fixture", environment: [:], transport: transport)
+        }
+        #expect(await transport.requests().count == 1)
+    }
+
+    @Test
+    func `login redirects reject only web sessions`() async {
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(
+                url: url,
+                statusCode: 302,
+                httpVersion: nil,
+                headerFields: ["Location": "https://passport.alibabacloud.com/login"]))
+            return (Data(), response)
+        }
+        await #expect(throws: AlibabaCodingPlanUsageError.loginRequired) {
+            try await AlibabaCodingPlanUsageFetcher.fetchUsage(
+                cookieHeader: "sec_token=fixture", region: .chinaMainland, environment: [:], transport: transport)
+        }
+        await #expect(throws: AlibabaCodingPlanUsageError.apiError("HTTP 302")) {
+            try await AlibabaCodingPlanUsageFetcher.fetchUsage(
+                apiKey: "fixture", region: .chinaMainland, environment: [:], transport: transport)
+        }
+    }
+
+    @Test
+    func `api401 maps to invalid credentials`() async {
         let transport = ProviderHTTPTransportHandler { request in
             guard let url = request.url else { throw URLError(.badURL) }
             let (response, data) = Self.makeResponse(
@@ -1112,40 +1162,6 @@ struct AlibabaCodingPlanUsageFetcherRequestTests {
         let object = try? JSONSerialization.jsonObject(with: data, options: [])
         return object as? [String: Any]
     }
-}
-
-final class AlibabaUsageFetcherStubURLProtocol: URLProtocol {
-    private static let _handlerBox = LockIsolated<((URLRequest) throws -> (HTTPURLResponse, Data))?>(nil)
-    static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))? {
-        get { Self._handlerBox.value }
-        set { Self._handlerBox.setValue(newValue) }
-    }
-
-    override static func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "bailian.console.aliyun.com"
-    }
-
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-
-        do {
-            let (response, data) = try handler(self.request)
-            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            self.client?.urlProtocol(self, didLoad: data)
-            self.client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            self.client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
 
 final class AlibabaConsoleSECTokenStubURLProtocol: URLProtocol {

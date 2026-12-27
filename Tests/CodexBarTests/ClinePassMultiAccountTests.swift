@@ -20,7 +20,7 @@ private actor ClinePassAccountFetchRecorder {
         self.requests.append(Request(
             accountID: context.selectedTokenAccountID,
             token: context.env[ClinePassProviderDescriptor.spec.environmentKey],
-            alias: context.env[ClinePassSettingsReader.alternateAPIKeyEnvironmentKey]))
+            alias: context.env[ClinePassProviderDescriptor.spec.environmentAliases[0]]))
     }
 }
 
@@ -73,8 +73,8 @@ struct ClinePassMultiAccountTests {
         let settings = Self.makeSettings(suite: "ClinePassMultiAccountTests-settings")
         let store = Self.makeStore(settings: settings)
         let descriptor = try #require(
-            ProvidersPane(settings: settings, store: store)._test_tokenAccountDescriptor(for: .clinepass))
-        #expect(descriptor.provider == .clinepass)
+            ProvidersPane(settings: settings, store: store).tokenAccountDescriptor(for: .clinepass))
+        #expect(descriptor.id == "token-accounts-clinepass")
         #expect(descriptor.title == support.title)
         #expect(descriptor.isVisible?() == true)
     }
@@ -99,14 +99,14 @@ struct ClinePassMultiAccountTests {
         let environment = ProviderEnvironmentResolver.resolve(
             base: [
                 ClinePassProviderDescriptor.spec.environmentKey: "ambient-token",
-                ClinePassSettingsReader.alternateAPIKeyEnvironmentKey: "alias-token",
+                ClinePassProviderDescriptor.spec.environmentAliases[0]: "alias-token",
             ],
             provider: .clinepass,
             config: ProviderConfig(id: .clinepass, apiKey: "config-token"),
             selectedAccount: account)
 
         #expect(environment[ClinePassProviderDescriptor.spec.environmentKey] == "account-token")
-        #expect(environment[ClinePassSettingsReader.alternateAPIKeyEnvironmentKey] == nil)
+        #expect(environment[ClinePassProviderDescriptor.spec.environmentAliases[0]] == nil)
         #expect(
             ProviderDescriptorRegistry.descriptor(for: .clinepass).credentials?
                 .resolveToken(environment: environment)?.token == "account-token")
@@ -144,7 +144,7 @@ struct ClinePassMultiAccountTests {
     @Test
     func `no selected account preserves configured key and environment precedence`() {
         let key = ClinePassProviderDescriptor.spec.environmentKey
-        let alias = ClinePassSettingsReader.alternateAPIKeyEnvironmentKey
+        let alias = ClinePassProviderDescriptor.spec.environmentAliases[0]
         for configuredKey in [nil, "config-token"] as [String?] {
             let environment = ProviderEnvironmentResolver.resolve(
                 base: [key: "ambient-token", alias: "alias-token", "UNRELATED": "kept"],
@@ -241,7 +241,7 @@ struct ClinePassMultiAccountTests {
                 apiKey: "decoy-token",
                 tokenAccounts: ProviderTokenAccountData(version: 1, accounts: accounts, activeIndex: 0)),
         ])
-        let parser = CommandParser(signature: CodexBarCLI._usageSignatureForTesting())
+        let parser = CommandParser(signature: CommandSignature.describe(UsageOptions()).flattened())
         let selectedValues = try parser.parse(arguments: [
             "--provider", "clinepass",
             "--account", "Work",

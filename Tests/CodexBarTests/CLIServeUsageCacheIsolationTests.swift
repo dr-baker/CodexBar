@@ -25,8 +25,7 @@ struct CLIServeUsageCacheIsolationTests {
             providerTimeout: nil,
             providerDeadline: nil,
             providerOperations: CLIServeOperationCoordinator(),
-            includeAllAccounts: true,
-            persistCLISessions: false)
+            includeAllAccounts: true)
         let fetch: CodexBarCLI.ServeUsageFetcher = { _, tokenContext, _, _ in
             selections.setValue(selections.value + [tokenContext.selection.allAccounts])
             return UsageCommandOutput()
@@ -49,13 +48,13 @@ struct CLIServeUsageCacheIsolationTests {
     @Test
     func `usage route keeps single and all account responses separate`() async throws {
         let store = testConfigStore(suiteName: "CLIServeUsageCacheIsolationTests-\(UUID().uuidString)")
-        defer { try? store.deleteIfPresent() }
+        defer { try? FileManager.default.removeItem(at: store.fileURL) }
         try store.save(CodexBarConfig(providers: UsageProvider.allCases.map {
             ProviderConfig(id: $0.instanceID, enabled: false)
         }))
         let snapshot = try CodexBarCLI.loadServeConfigSnapshot(configStore: store)
         let cache = CLIServeResponseCache()
-        let operation = try CodexBarCLI.serveOperationKey(kind: "usage", provider: nil)
+        let operation = CodexBarCLI.serveOperationKey(kind: "usage", provider: nil)
         for (suffix, count) in [("", 1), (":all-accounts", 2)] {
             let body = try JSONSerialization.data(withJSONObject: (0..<count).map {
                 ["provider": "claude", "account": "synthetic-\($0)", "source": "synthetic"]

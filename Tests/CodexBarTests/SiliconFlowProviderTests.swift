@@ -48,7 +48,7 @@ struct SiliconFlowProviderTests {
     }
 
     @Test
-    func `origin defaults to China and rejects every other host`() throws {
+    func `origin defaults to China and rejects every other host`() {
         #expect(SiliconFlowSettingsReader.baseURL(environment: [:]) == SiliconFlowSettingsReader.chinaOrigin)
         #expect(SiliconFlowSettingsReader.normalizedOrigin("api.siliconflow.cn/v1") ==
             SiliconFlowSettingsReader.chinaOrigin)
@@ -72,41 +72,6 @@ struct SiliconFlowProviderTests {
 }
 
 extension SiliconFlowProviderTests {
-    @Test
-    func `render synthetic source settings when requested`() throws {
-        guard let path = ProcessInfo.processInfo.environment["CODEXBAR_SILICONFLOW_PROOF_DIR"] else { return }
-        let directory = URL(fileURLWithPath: path)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let fixture = try ProviderSettingsDescriptorTests().makeSettingsFixture(suite: #function)
-        fixture.settings.debugDisableKeychainAccess = false
-        let context = fixture.settingsContext(provider: .siliconflow)
-        let implementation = SiliconFlowProviderImplementation()
-        for stage in ["before", "after-auto", "after-web"] {
-            fixture.settings.updateProviderConfig(provider: .siliconflow) {
-                $0.source = stage == "after-web" ? .web : .auto
-                $0.cookieSource = .manual
-            }
-            let fields = stage == "before"
-                ? PluginAPIKeyProviderImplementation(spec: SiliconFlowProviderDescriptor.spec)
-                .settingsFields(context: context)
-                : implementation.settingsFields(context: context)
-            let pickers = stage == "before" ? [] : implementation.settingsPickers(context: context)
-            let hosting = NSHostingView(rootView: VStack(alignment: .leading, spacing: 0) {
-                Text("SiliconFlow").font(.title2.bold()).padding(20)
-                Form {
-                    ForEach(pickers) { ProviderSettingsPickerRowView(picker: $0) }
-                    ForEach(fields.filter { $0.isVisible?() ?? true }) { ProviderSettingsFieldRowView(field: $0) }
-                }.formStyle(.grouped)
-            }
-            .frame(width: 620, height: 750)
-            .environment(\.locale, Locale(identifier: "en"))
-            .preferredColorScheme(.light))
-            hosting.appearance = NSAppearance(named: .aqua)
-            let png = try #require(MenuLayoutScreenshotRenderTests.pngDataWithWindow(hosting: hosting))
-            try png.write(to: directory.appendingPathComponent("siliconflow-\(stage).png"))
-        }
-    }
-
     @Test
     func `console links follow validated regional config before environment`() throws {
         let fixture = try ProviderSettingsDescriptorTests().makeSettingsFixture(suite: "SiliconFlowRegionalLinks")
@@ -212,18 +177,33 @@ extension SiliconFlowProviderTests {
         #expect(fixture.store.sourceMode(for: .siliconflow) == .auto)
     }
 
+    @Test
+    func `Web mode reports invalid origins before opening a browser session`() async {
+        let invalid = ["SILICONFLOW_BASE_URL": "https://untrusted.example"]
+        let pipeline = SiliconFlowProviderDescriptor.descriptor.fetchPlan.pipeline
+        let context = Self.context(.web, invalid)
+        let outcome = await pipeline.fetch(context: context, provider: .siliconflow)
+        #expect(throws: ProviderFetchClassifiedError(
+            kind: .apiFailure,
+            message: SiliconFlowSettingsReader.invalidOriginMessage))
+        {
+            _ = try outcome.result.get()
+        }
+    }
+
+    @Test
+    func `zero web timeout uses the plugin default`() async throws {
+        let context = ProviderFetchTestFixture.make(runtime: .cli, sourceMode: .web, webTimeout: 0)
+        let strategies = await SiliconFlowProviderDescriptor.descriptor.fetchPlan.pipeline.resolveStrategies(context)
+        let web = try #require(strategies.first as? ScriptFetchStrategy)
+        #expect(web.timeout == ProviderPluginRuntime.defaultTimeout)
+    }
+
     private static func context(_ mode: ProviderSourceMode, _ env: [String: String]) -> ProviderFetchContext {
-        ProviderFetchContext(
+        ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: mode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
-            settings: nil,
-            fetcher: UsageFetcher(environment: env),
-            claudeFetcher: ClaudeUsageFetcher(browserDetection: BrowserDetection(cacheTTL: 0)),
-            browserDetection: BrowserDetection(cacheTTL: 0))
+            claudeFetcher: ClaudeUsageFetcher(browserDetection: BrowserDetection(cacheTTL: 0)))
     }
 }

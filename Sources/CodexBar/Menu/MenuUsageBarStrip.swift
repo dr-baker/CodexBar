@@ -16,7 +16,8 @@ struct MenuUsageBarPoint: Identifiable, Equatable, MenuUsageBarHoverPoint {
 
 extension InlineUsageDashboardModel.Point: MenuUsageBarHoverPoint {
     var hoverSummary: String? {
-        self.hoverDetail?.summary
+        // The dashboard already formatted the same summary for VoiceOver. Unknown days have no hover.
+        self.hoverDetail == nil ? nil : self.accessibilityValue
     }
 
     var menuUsageBarPoint: MenuUsageBarPoint {
@@ -204,7 +205,7 @@ enum InlineUsageBarHoverSelection {
         previousPoints: [Point],
         points: [Point]) -> String?
     {
-        guard previousPoints.map(\.id) == points.map(\.id), let current else { return nil }
+        guard let current, previousPoints.elementsEqual(points, by: { $0.id == $1.id }) else { return nil }
         return points.contains { $0.id == current && $0.hoverSummary != nil } ? current : nil
     }
 
@@ -215,8 +216,7 @@ enum InlineUsageBarHoverSelection {
         layoutDirection: LayoutDirection,
         points: [some MenuUsageBarHoverPoint]) -> String?
     {
-        guard let locationX else { return nil }
-        guard layout.contains(locationX) else { return nil }
+        guard let locationX, layout.contains(locationX) else { return nil }
         guard let index = layout.index(atX: locationX, layoutDirection: layoutDirection) else {
             return current.flatMap { currentID in
                 points.contains { $0.id == currentID && $0.hoverSummary != nil } ? currentID : nil

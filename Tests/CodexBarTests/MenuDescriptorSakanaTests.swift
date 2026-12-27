@@ -3,59 +3,6 @@ import Foundation
 import Testing
 @testable import CodexBar
 
-@MainActor
-struct MenuDescriptorSakanaTests {
-    @Test
-    func `sakana pay as you go rows render when optional usage is enabled`() throws {
-        let lines = try Self.menuLines(showOptionalUsage: true)
-
-        #expect(lines.contains("Balance: $12.34"))
-        #expect(lines.contains("Usage: $5.67 · Jun 02, 2026 - Jul 01, 2026"))
-    }
-
-    @Test
-    func `sakana pay as you go rows are hidden when optional usage is disabled`() throws {
-        // Regression for the render-path staleness gap: toggling "Show optional credits and extra
-        // usage" off only rebuilds the menu, it does not immediately refetch, so a
-        // previously-populated sakanaPayAsYouGo lingers in the cached snapshot. The rows must be
-        // gated on the setting, not only on the presence of the (possibly stale) snapshot field.
-        let lines = try Self.menuLines(showOptionalUsage: false)
-
-        #expect(!lines.contains(where: { $0.hasPrefix("Balance:") }))
-        #expect(!lines.contains(where: { $0.hasPrefix("Usage:") }))
-        // The required quota windows must still render regardless of the optional-usage setting.
-        #expect(lines.contains(where: { $0.hasPrefix("5-hour") }))
-        #expect(lines.contains(where: { $0.hasPrefix("Weekly") }))
-    }
-
-    private static func menuLines(showOptionalUsage: Bool) throws -> [String] {
-        let suite = "MenuDescriptorSakanaTests-\(showOptionalUsage)"
-        let settings = testSettingsStore(suiteName: suite, userDefaults: InMemoryUserDefaults())
-        settings.statusChecksEnabled = false
-        settings.showOptionalCreditsAndExtraUsage = showOptionalUsage
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
-        try store._setSnapshotForTesting(sakanaMenuSnapshot(now: Date()), provider: .sakana)
-
-        let descriptor = MenuDescriptor.build(
-            provider: .sakana,
-            store: store,
-            settings: settings,
-            account: AccountInfo(email: nil, plan: nil),
-            updateReady: false,
-            includeContextualActions: false)
-        return descriptor.sections
-            .flatMap(\.entries)
-            .compactMap { entry -> String? in
-                guard case let .text(text, _) = entry else { return nil }
-                return text
-            }
-    }
-}
-
 struct SakanaMenuCardModelTests {
     @Test
     func `pay as you go renders in the live menu card`() throws {
@@ -80,24 +27,14 @@ struct SakanaMenuCardModelTests {
         let snapshot = try sakanaMenuSnapshot(now: now)
         let metadata = try #require(ProviderDefaults.metadata[.sakana])
 
-        return UsageMenuCardView.Model.make(.init(
+        return ProviderMenuCardTestFixture.make(
             provider: .sakana,
             metadata: metadata,
             snapshot: snapshot,
-            credits: nil,
-            creditsError: nil,
-            dashboardError: nil,
-            tokenSnapshot: nil,
-            tokenError: nil,
-            account: AccountInfo(email: nil, plan: nil),
-            isRefreshing: false,
-            lastError: nil,
             usageBarsShowUsed: true,
-            resetTimeDisplayStyle: .countdown,
-            tokenCostUsageEnabled: false,
             showOptionalCreditsAndExtraUsage: showOptionalUsage,
             hidePersonalInfo: false,
-            now: now))
+            now: now)
     }
 }
 
@@ -113,4 +50,44 @@ private func sakanaMenuSnapshot(now: Date) throws -> UsageSnapshot {
         updatedAt: now,
         identity: ProviderIdentitySnapshot(
             providerID: .sakana, accountEmail: nil, accountOrganization: nil, loginMethod: "Standard $20/mo"))
+}
+
+@MainActor
+@Suite(.serialized)
+struct SakanaAppSourceTests {
+    @Test(arguments: [ProviderSourceMode.auto, .api, .web])
+    func `app honors configured source when other credentials exist`(source: ProviderSourceMode) async throws {
+        let fixture = try ProviderSettingsDescriptorTests().makeSettingsFixture(
+            suite: "SakanaAppSourceTests-\(source.rawValue)")
+        fixture.settings.updateProviderConfig(provider: .sakana) { config in
+            config.source = source
+            config.cookieHeader = "session=fixture-cookie"
+            config.apiKey = "fixture-api-key"
+        }
+
+        let resolved = ProviderRegistry.resolvedSourceMode(
+            provider: .sakana, settings: fixture.settings, account: nil)
+        #expect(resolved == source)
+        let spec = try #require(fixture.store.providerSpecs[.sakana])
+        let fetchContext = spec.makeFetchContext()
+        #expect(fetchContext.sourceMode == source)
+        let strategies = await spec.descriptor.fetchPlan.pipeline.resolveStrategies(fetchContext)
+        switch source {
+        case .api:
+            #expect(strategies.map(\.id) == ["sakana.api"])
+        case .auto, .web:
+            #expect(strategies.map(\.id) == ["sakana.js"])
+        default:
+            Issue.record("Unexpected Sakana source \(source.rawValue)")
+        }
+    }
+
+    @Test
+    func `unsupported stored source falls back to auto`() throws {
+        let fixture = try ProviderSettingsDescriptorTests().makeSettingsFixture(suite: "SakanaAppSourceTests-invalid")
+        fixture.settings.updateProviderConfig(provider: .sakana) { $0.source = .oauth }
+
+        #expect(ProviderRegistry.resolvedSourceMode(
+            provider: .sakana, settings: fixture.settings, account: nil) == .auto)
+    }
 }

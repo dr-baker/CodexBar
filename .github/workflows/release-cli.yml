@@ -1,4 +1,4 @@
-name: Release CLI
+name: Release Linux CLI
 
 on:
   workflow_call:
@@ -24,10 +24,8 @@ jobs:
         include:
           - name: linux-x64
             runs-on: ubuntu-24.04
-            platform: linux
             asset-platform: linux
             asset-arch: x86_64
-            build-arch: ""
             static-swift-stdlib: true
             swift-sdk: ""
             swift-sdk-triple: ""
@@ -35,10 +33,8 @@ jobs:
             file-arch-pattern: x86-64
           - name: linux-arm64
             runs-on: ubuntu-24.04-arm
-            platform: linux
             asset-platform: linux
             asset-arch: aarch64
-            build-arch: ""
             static-swift-stdlib: true
             swift-sdk: ""
             swift-sdk-triple: ""
@@ -46,81 +42,37 @@ jobs:
             file-arch-pattern: aarch64
           - name: linux-musl-x64
             runs-on: ubuntu-24.04
-            platform: linux
             asset-platform: linux-musl
             asset-arch: x86_64
-            build-arch: ""
             static-swift-stdlib: false
-            swift-sdk: swift-6.3.3-RELEASE_static-linux-0.1.0
+            swift-sdk: swift-6.4.4-RELEASE_static-linux-0.1.0
             swift-sdk-triple: x86_64-swift-linux-musl
             swift-sdk-arch: x86_64
             file-arch-pattern: x86-64
           - name: linux-musl-arm64
             runs-on: ubuntu-24.04-arm
-            platform: linux
             asset-platform: linux-musl
             asset-arch: aarch64
-            build-arch: ""
             static-swift-stdlib: false
-            swift-sdk: swift-6.3.3-RELEASE_static-linux-0.1.0
+            swift-sdk: swift-6.4.4-RELEASE_static-linux-0.1.0
             swift-sdk-triple: aarch64-swift-linux-musl
             swift-sdk-arch: aarch64
             file-arch-pattern: aarch64
-          - name: macos-arm64
-            runs-on: xcode-27
-            platform: macos
-            asset-platform: macos
-            asset-arch: arm64
-            build-arch: arm64
-            static-swift-stdlib: false
-            swift-sdk: ""
-            swift-sdk-triple: ""
-            swift-sdk-arch: ""
-            file-arch-pattern: ""
-          - name: macos-x86_64
-            runs-on: xcode-27
-            platform: macos
-            asset-platform: macos
-            asset-arch: x86_64
-            build-arch: x86_64
-            static-swift-stdlib: false
-            swift-sdk: ""
-            swift-sdk-triple: ""
-            swift-sdk-arch: ""
-            file-arch-pattern: ""
     runs-on: ${{ matrix.runs-on }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
-      SWIFT_VERSION: 6.3.3
-      SWIFTLY_VERSION: 1.1.3
+      SWIFT_VERSION: 6.4.4
+      SWIFTLY_VERSION: 1.2.0
       SWIFTLY_SIGNING_FINGERPRINT: E813C892820A6FA13755B268F167DF1ACF9CE069
-      SWIFT_STATIC_LINUX_SDK_URL: https://download.swift.org/swift-6.3.3-release/static-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
-      SWIFT_STATIC_LINUX_SDK_CHECKSUM: 87c3eaf908e67c0e13a84367119e12273cec1d2cd3d81f7d74bb36722d6b607b
-      SQLITE_AMALGAMATION_VERSION: "3530400"
-      SQLITE_AMALGAMATION_SHA3_256: 628a44cfe82c66aed1ccbbe85a562d2e33ebe64b3288981ed76285612227934e
+      SWIFT_STATIC_LINUX_SDK_URL: https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+      SWIFT_STATIC_LINUX_SDK_CHECKSUM: 3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c
+      SQLITE_AMALGAMATION_VERSION: "3550000"
+      SQLITE_AMALGAMATION_SHA3_256: d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-
-      - name: Select Xcode 27
-        if: matrix.platform == 'macos'
-        run: |
-          set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
-          echo "DEVELOPER_DIR=/Applications/Xcode_27.0.app/Contents/Developer" >> "$GITHUB_ENV"
-          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
-          [[ "$(/usr/bin/xcodebuild -version)" == Xcode\ 27* ]]
-          /usr/bin/xcodebuild -version
-
-      - name: Ensure Rosetta for x86_64 execution
-        if: matrix.platform == 'macos' && matrix.asset-arch == 'x86_64'
-        run: |
-          if ! arch -x86_64 /usr/bin/true; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
-          arch -x86_64 /usr/bin/true
 
       - name: Runner info
         run: |
@@ -144,7 +96,6 @@ jobs:
           fi
 
       - name: Install Swift ${{ env.SWIFT_VERSION }} via swiftly
-        if: matrix.platform == 'linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -299,8 +250,6 @@ jobs:
           BUILD_ARGS=(swift build -c release --product CodexBarCLI)
           if [[ -n "${{ matrix.swift-sdk }}" ]]; then
             BUILD_ARGS+=(--swift-sdk "${{ matrix.swift-sdk }}" --triple "${{ matrix.swift-sdk-triple }}")
-          elif [[ -n "${{ matrix.build-arch }}" ]]; then
-            BUILD_ARGS+=(--arch "${{ matrix.build-arch }}")
           fi
           if [[ "${{ matrix.static-swift-stdlib }}" == "true" ]]; then
             BUILD_ARGS+=(--static-swift-stdlib)
@@ -310,8 +259,6 @@ jobs:
           SHOW_BIN_ARGS=(swift build -c release --product CodexBarCLI --show-bin-path)
           if [[ -n "${{ matrix.swift-sdk }}" ]]; then
             SHOW_BIN_ARGS+=(--swift-sdk "${{ matrix.swift-sdk }}" --triple "${{ matrix.swift-sdk-triple }}")
-          elif [[ -n "${{ matrix.build-arch }}" ]]; then
-            SHOW_BIN_ARGS+=(--arch "${{ matrix.build-arch }}")
           fi
           if [[ "${{ matrix.static-swift-stdlib }}" == "true" ]]; then
             SHOW_BIN_ARGS+=(--static-swift-stdlib)
@@ -336,9 +283,6 @@ jobs:
           BIN_DIR="${{ steps.build.outputs.bin_dir }}"
           BIN="$BIN_DIR/CodexBarCLI"
           CLI_COMMAND=("$BIN")
-          if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            CLI_COMMAND=(arch "-${{ matrix.asset-arch }}" "$BIN")
-          fi
           run_with_timeout() {
             local output="$1"
             shift
@@ -368,18 +312,13 @@ jobs:
           }
 
           echo "BIN=$BIN"
-          file "$BIN"
-          if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            lipo -archs "$BIN" | tr ' ' '\n' | grep -Fx "${{ matrix.asset-arch }}"
-            run_with_timeout "$RUNNER_TEMP/codexbar-cli-smoke-${{ matrix.name }}.txt" "${CLI_COMMAND[@]}" config validate --format json
-          elif [[ -n "${{ matrix.swift-sdk }}" ]]; then
-            run_with_timeout "$RUNNER_TEMP/codexbar-cli-help-${{ matrix.name }}.txt" "${CLI_COMMAND[@]}" --help
+          binary_info=$(file "$BIN")
+          echo "$binary_info"
+          grep -q "${{ matrix.file-arch-pattern }}" <<< "$binary_info"
+          run_with_timeout "$RUNNER_TEMP/codexbar-cli-help-${{ matrix.name }}.txt" "${CLI_COMMAND[@]}" --help
+          if [[ -n "${{ matrix.swift-sdk }}" ]]; then
             run_with_timeout "$RUNNER_TEMP/codexbar-cli-config-${{ matrix.name }}.json" "${CLI_COMMAND[@]}" config validate --format json
-            file "$BIN" | grep -q "${{ matrix.file-arch-pattern }}"
-            file "$BIN" | grep -q "statically linked"
-          else
-            run_with_timeout "$RUNNER_TEMP/codexbar-cli-help-${{ matrix.name }}.txt" "${CLI_COMMAND[@]}" --help
-            file "$BIN" | grep -q "${{ matrix.file-arch-pattern }}"
+            grep -q "statically linked" <<< "$binary_info"
           fi
           printf '%s\n' "${RELEASE_TAG#v}" > "$BIN_DIR/VERSION"
           VERSION_OUTPUT="$RUNNER_TEMP/codexbar-cli-version-${{ matrix.name }}.txt"
@@ -423,10 +362,6 @@ jobs:
           cp -R "$CORE_RESOURCE_SOURCE" "$OUT_DIR/CodexBar_CodexBarCore.bundle"
           CLI_COMMAND=("$OUT_DIR/CodexBarCLI")
           SYMLINK_COMMAND=("$OUT_DIR/codexbar")
-          if [[ "${{ matrix.platform }}" == "macos" ]]; then
-            CLI_COMMAND=(arch "-${{ matrix.asset-arch }}" "$OUT_DIR/CodexBarCLI")
-            SYMLINK_COMMAND=(arch "-${{ matrix.asset-arch }}" "$OUT_DIR/codexbar")
-          fi
           DIRECT_RESOURCE_SMOKE_OUTPUT="$RUNNER_TEMP/codexbar-cli-resource-smoke-direct-${{ matrix.name }}.txt"
           CODEXBAR_RESOURCE_SMOKE=1 "${CLI_COMMAND[@]}" > "$DIRECT_RESOURCE_SMOKE_OUTPUT"
           grep -Fx "CODEXBAR_RESOURCE_SMOKE_OK" "$DIRECT_RESOURCE_SMOKE_OUTPUT"

@@ -1,24 +1,11 @@
 import Foundation
 import Testing
+@testable import CodexBar
 @testable import CodexBarCore
 
 private enum DoubaoProviderTestError: Error {
     case signedFailed
     case arkShouldNotRun
-}
-
-private struct DoubaoProviderTestClaudeFetcher: ClaudeUsageFetching {
-    func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-        throw DoubaoProviderTestError.signedFailed
-    }
-
-    func debugRawProbe(model _: String) async -> String {
-        "stub"
-    }
-
-    func detectVersion() -> String? {
-        nil
-    }
 }
 
 struct DoubaoProviderTests {
@@ -69,6 +56,104 @@ struct DoubaoProviderTests {
 
         #expect(windows.primary?.usedPercent == (["session", "agent_5h"].contains(level) ? 25 : nil))
         #expect(windows.secondary?.usedPercent == (level == "agent_weekly" ? 25 : nil))
+    }
+
+    @Test
+    func `menu bar windows fall back to personal agent plan when coding windows are absent`() {
+        let now = Date(timeIntervalSince1970: 42)
+        let agentOnly = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+            .init(level: "agent_5h", percent: 12, resetTime: nil),
+            .init(level: "agent_weekly", percent: 31, resetTime: nil),
+            .init(level: "agent_monthly", percent: 72, resetTime: nil),
+            .init(level: "agent_team_5h", percent: 95, resetTime: nil),
+        ]).toUsageSnapshot(updatedAt: now)
+
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .automatic, provider: .doubao, snapshot: agentOnly, supportsAverage: false, now: now)?
+            .usedPercent == 72)
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .primary, provider: .doubao, snapshot: agentOnly, supportsAverage: false, now: now)?
+            .usedPercent == 12)
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .secondary, provider: .doubao, snapshot: agentOnly, supportsAverage: false, now: now)?
+            .usedPercent == 31)
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .tertiary, provider: .doubao, snapshot: agentOnly, supportsAverage: false, now: now)?
+            .usedPercent == 72)
+
+        let teamOnly = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+            .init(level: "agent_team_5h", percent: 25, resetTime: nil),
+        ]).toUsageSnapshot(updatedAt: now)
+        for preference in [MenuBarMetricPreference.automatic, .primary, .secondary, .tertiary] {
+            #expect(MenuBarMetricWindowResolver.rateWindow(
+                preference: preference, provider: .doubao, snapshot: teamOnly, supportsAverage: false, now: now) == nil)
+        }
+
+        let codingAndAgent = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+            .init(level: "session", percent: 10, resetTime: nil),
+            .init(level: "weekly", percent: 20, resetTime: nil),
+            .init(level: "agent_5h", percent: 0, resetTime: nil),
+            .init(level: "agent_weekly", percent: 31, resetTime: nil),
+            .init(level: "agent_monthly", percent: 72, resetTime: nil),
+        ]).toUsageSnapshot(updatedAt: now)
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .automatic, provider: .doubao, snapshot: codingAndAgent, supportsAverage: false, now: now)?
+            .usedPercent == 20)
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .primary, provider: .doubao, snapshot: codingAndAgent, supportsAverage: false, now: now)?
+            .usedPercent == 10)
+        #expect(MenuBarMetricWindowResolver.rateWindow(
+            preference: .secondary, provider: .doubao, snapshot: codingAndAgent, supportsAverage: false, now: now)?
+            .usedPercent == 20)
+    }
+
+    @Test
+    @MainActor
+    func `widget rows fall back to personal agent plan only when coding windows are absent`() async throws {
+        let now = Date(timeIntervalSince1970: 42)
+        let settings = testSettingsStore(suiteName: #function, userDefaults: InMemoryUserDefaults())
+        let store = UsageStore(
+            fetcher: UsageFetcher(environment: [:]),
+            browserDetection: BrowserDetection(cacheTTL: 0),
+            settings: settings,
+            startupBehavior: .testing,
+            environmentBase: [:])
+
+        let agentOnly = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+            .init(level: "agent_5h", percent: 12, resetTime: now),
+            .init(level: "agent_weekly", percent: 31, resetTime: now),
+            .init(level: "agent_monthly", percent: 72, resetTime: now),
+            .init(level: "agent_team_5h", percent: 95, resetTime: now),
+        ]).toUsageSnapshot(updatedAt: now)
+        let agentRows = store.widgetUsageRows(provider: .doubao, snapshot: agentOnly, now: now)
+        #expect(agentRows.map(\.id) == ["doubao-agent-session", "doubao-agent-weekly", "doubao-agent-monthly"])
+        #expect(agentRows.map(\.title) == ["5-hour", "Weekly", "Monthly"])
+        #expect(agentRows.compactMap(\.percentLeft) == [88, 69, 28])
+        #expect(agentRows.allSatisfy { $0.window != nil })
+        store._setSnapshotForTesting(agentOnly, provider: .doubao)
+        var publication: WidgetSnapshot?
+        store._test_widgetSnapshotSaveOverride = { publication = $0 }
+        defer { store._test_widgetSnapshotSaveOverride = nil }
+        store.persistWidgetSnapshot(reason: "agent-only")
+        await store.widgetSnapshotPersistTask?.value
+        let entry = try #require(publication?.entries.first { $0.provider == .doubao })
+        #expect([entry.primary, entry.secondary, entry.tertiary].compactMap { $0?.usedPercent } == [12, 31, 72])
+
+        let teamOnly = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+            .init(level: "agent_team_5h", percent: 25, resetTime: nil),
+        ]).toUsageSnapshot(updatedAt: now)
+        #expect(store.widgetUsageRows(provider: .doubao, snapshot: teamOnly, now: now).isEmpty)
+
+        let codingAndAgent = DoubaoCodingPlanUsage(status: nil, updateTime: nil, quotas: [
+            .init(level: "session", percent: 10, resetTime: nil),
+            .init(level: "weekly", percent: 20, resetTime: nil),
+            .init(level: "agent_5h", percent: 0, resetTime: nil),
+            .init(level: "agent_weekly", percent: 31, resetTime: nil),
+            .init(level: "agent_monthly", percent: 72, resetTime: nil),
+        ]).toUsageSnapshot(updatedAt: now)
+        let codingRows = store.widgetUsageRows(provider: .doubao, snapshot: codingAndAgent, now: now)
+        #expect(codingRows.map(\.id) == ["primary", "secondary"])
+        #expect(codingRows.compactMap(\.percentLeft) == [90, 80])
     }
 
     @Test
@@ -405,23 +490,123 @@ struct DoubaoProviderTests {
         #expect(strategies[0].kind == .apiToken)
     }
 
+    @Test
+    func `configured AK SK scrubs ambient Ark API keys`() async throws {
+        let base = [
+            "ARK_API_KEY": "ark-ambient-key",
+            "VOLCENGINE_API_KEY": "volc-ambient-key",
+            "DOUBAO_API_KEY": "doubao-ambient-key",
+            "UNRELATED": "kept",
+        ]
+        let config = ProviderConfig(
+            id: .doubao,
+            apiKey: "AKLT-configured-ak",
+            secretKey: "configured-sk")
+        let adapter = try #require(DoubaoProviderDescriptor.descriptor.credentials)
+        let resolved = adapter.applyConfig(base: base, config: config)
+
+        #expect(resolved[DoubaoSettingsReader.accessKeyIDEnvironmentKeys[0]] == "AKLT-configured-ak")
+        #expect(resolved[DoubaoSettingsReader.secretAccessKeyEnvironmentKeys[0]] == "configured-sk")
+        for key in DoubaoSettingsReader.apiKeyEnvironmentKeys {
+            #expect(resolved[key] == nil)
+        }
+        #expect(resolved["UNRELATED"] == "kept")
+
+        let strategy = DoubaoAPIFetchStrategy(
+            signedUsageLoader: { _ in throw DoubaoProviderTestError.signedFailed },
+            arkUsageLoader: { _ in throw DoubaoProviderTestError.arkShouldNotRun })
+        await #expect(throws: DoubaoProviderTestError.signedFailed) {
+            try await strategy.fetch(Self.makeContext(environment: resolved))
+        }
+    }
+
+    @Test
+    func `region-only config preserves ambient AK SK and Ark API key`() throws {
+        let base = [
+            "VOLCENGINE_ACCESS_KEY_ID": "AKLT-ambient-ak",
+            "VOLCENGINE_SECRET_ACCESS_KEY": "ambient-sk",
+            "ARK_API_KEY": "ark-ambient-key",
+        ]
+        let config = ProviderConfig(id: .doubao, region: "cn-shanghai")
+        let adapter = try #require(DoubaoProviderDescriptor.descriptor.credentials)
+        let resolved = adapter.applyConfig(base: base, config: config)
+
+        #expect(resolved["VOLCENGINE_ACCESS_KEY_ID"] == "AKLT-ambient-ak")
+        #expect(resolved["VOLCENGINE_SECRET_ACCESS_KEY"] == "ambient-sk")
+        #expect(resolved["ARK_API_KEY"] == "ark-ambient-key")
+        #expect(resolved[DoubaoSettingsReader.regionEnvironmentKeys[0]] == "cn-shanghai")
+    }
+
+    @Test(arguments: [true, false])
+    func `partial saved credentials cannot select another API or CLI account`(accessOnly: Bool) async throws {
+        let base = [
+            "ARK_API_KEY": "ark-ambient-key",
+            "VOLCENGINE_API_KEY": "volc-ambient-key",
+            "DOUBAO_API_KEY": "doubao-ambient-key",
+            "VOLCENGINE_ACCESS_KEY_ID": "AKLT-ambient-ak",
+            "VOLC_SECRETKEY": "ambient-sdk-sk",
+            "UNRELATED": "kept",
+        ]
+        let config = ProviderConfig(
+            id: .doubao, apiKey: accessOnly ? "AKLT-configured" : nil, secretKey: accessOnly ? nil : "configured-sk")
+        let adapter = try #require(DoubaoProviderDescriptor.descriptor.credentials)
+        let resolved = adapter.applyConfig(base: base, config: config)
+        #expect(resolved["UNRELATED"] == "kept")
+        #expect(DoubaoSettingsReader.accessKeyID(environment: resolved) == nil)
+        #expect(DoubaoSettingsReader.secretAccessKey(environment: resolved) == nil)
+        #expect(DoubaoSettingsReader.apiKey(environment: resolved) == nil)
+        let context = Self.makeContext(sourceMode: .auto, environment: resolved)
+        let strategies = await DoubaoProviderDescriptor.resolveStrategies(context: context)
+        #expect(strategies.map(\.id) == ["doubao.api"])
+        let strategy = DoubaoAPIFetchStrategy(
+            signedUsageLoader: { _ in throw DoubaoProviderTestError.signedFailed },
+            arkUsageLoader: { _ in throw DoubaoProviderTestError.arkShouldNotRun })
+        #expect(await strategy.isAvailable(context))
+        await #expect {
+            try await strategy.fetch(context)
+        } throws: { error in
+            error.localizedDescription.contains("Save both Volcengine keys")
+        }
+    }
+
+    @Test
+    func `rate limit reset header parses milliseconds and fractional durations`() async throws {
+        let cases: [(header: String, expectedSeconds: TimeInterval)] = [
+            ("500ms", 0.5),
+            ("1m30.5s", 90.5),
+            ("1h2m500ms", 3720.5),
+        ]
+        for testCase in cases {
+            let transport = ProviderHTTPTransportStub { request in
+                let url = try #require(request.url)
+                let response = try #require(HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: [
+                        "x-ratelimit-limit-requests": "100",
+                        "x-ratelimit-remaining-requests": "80",
+                        "x-ratelimit-reset-requests": testCase.header,
+                    ]))
+                return (Data("{}".utf8), response)
+            }
+            let snapshot = try await DoubaoUsageFetcher.fetchUsage(apiKey: "fixture-key", session: transport)
+            let resetTime = try #require(snapshot.resetTime)
+            #expect(resetTime == snapshot.updatedAt.addingTimeInterval(testCase.expectedSeconds))
+        }
+    }
+
     private static func makeContext(
         sourceMode: ProviderSourceMode = .api,
         environment: [String: String] = [:])
         -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .app,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: environment,
-            settings: nil,
-            fetcher: UsageFetcher(environment: environment),
-            claudeFetcher: DoubaoProviderTestClaudeFetcher(),
+            claudeFetcher: ProviderTestClaudeFetcher(error: DoubaoProviderTestError.signedFailed),
             browserDetection: browserDetection)
     }
 }

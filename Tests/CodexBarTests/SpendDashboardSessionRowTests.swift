@@ -91,9 +91,6 @@ struct SpendDashboardSessionRowTests {
                 timeZone: calendar.timeZone)
             #expect(context.windowLabel == firstDay.formatted(format) + " – " + secondDay.formatted(format))
             #expect(!context.windowLabel.contains(end.formatted(format)))
-            if selectedDay == nil {
-                #expect(spendToolActivityRange(group: group) == firstDay..<end)
-            }
         }
     }
 
@@ -114,7 +111,7 @@ struct SpendDashboardSessionRowTests {
         #expect(rows.count == 2)
         #expect(Set(rows.map(\.id)).count == 2)
         #expect(Set(rows.map(\.sourceID)) == ["claude-account", "codex-account"])
-        #expect(rows.allSatisfy { $0.usage?.sessionID == "same-id" && $0.usage?.totalTokens == 10 })
+        #expect(rows.allSatisfy { $0.usage.sessionID == "same-id" && $0.usage.totalTokens == 10 })
     }
 
     @Test
@@ -204,9 +201,8 @@ struct SpendDashboardSessionRowTests {
         #expect(row.title == "Refactor parser")
         #expect(row.projectName == "alpha")
         #expect(row.projectPath == "/Users/test/projects/alpha")
-        #expect(row.toolActivitySource == nil)
-        #expect(row.usage?.toolActivitySource == nil)
-        #expect(row.usage?.turnPerformanceSamples.isEmpty == true)
+        #expect(row.usage.toolActivitySource == nil)
+        #expect(row.usage.turnPerformanceSamples.isEmpty)
         #expect(group.projects.map(\.projectName) == ["alpha"])
     }
 
@@ -226,79 +222,38 @@ struct SpendDashboardSessionRowTests {
         #expect(rows.count == count)
         #expect(rows.first?.sessionID == "s\(count)")
         #expect(rows.last?.sessionID == "s1")
-        #expect(rows.last?.usage?.sessionID == "s1")
+        #expect(rows.last?.usage.sessionID == "s1")
     }
 
     @Test
-    func `session privacy masks thread names and projects but keeps model and date`() {
-        let row = SpendDashboardModel.SessionRow(
-            id: "codex:019f79b9-1790-7921-8d6f-258a1e92b191",
-            rank: 1,
-            sessionID: "019f79b9-1790-7921-8d6f-258a1e92b191",
-            sourceID: "codex",
-            provider: .codex,
+    func `session privacy masks thread names and projects`() throws {
+        let session = Self.session(
+            id: "019f79b9-1790-7921-8d6f-258a1e92b191",
+            cost: 1,
+            tokens: 10,
             title: "private thread name",
-            projectName: "private-project",
             projectPath: "/Users/example/Projects/private-project",
-            lastActivity: Self.now,
-            totalTokens: 10,
-            totalCost: 1,
             modelName: "gpt-5.4")
-        let date = SpendActivityDateFormatting.mediumDateString(Self.now)
+        let model = SpendDashboardModel.build(inputs: [Self.sessionInput(sessions: [session])], now: Self.now)
+        let row = try #require(model.groups.first?.sessions.first)
         let masked = L("Session %@", "019f...1e92b191")
 
         let visible = row.displayIdentity(hidePersonalInfo: false)
         #expect(visible.name == "private thread name")
         #expect(visible.path == "/Users/example/Projects/private-project")
-        #expect(row
-            .displaySubtitle(hidePersonalInfo: false, calendar: .current) == "private-project · gpt-5.4 · \(date)")
 
         let hidden = row.displayIdentity(hidePersonalInfo: true)
         #expect(hidden.name == masked)
         #expect(hidden.path == nil)
-        #expect(row.displaySubtitle(hidePersonalInfo: true, calendar: .current) == "gpt-5.4 · \(date)")
     }
 
     @Test
-    func `untitled sessions fall back to the short session ID`() {
-        let row = SpendDashboardModel.SessionRow(
-            id: "codex:019f79b9-1790-7921-8d6f-258a1e92b191",
-            rank: 1,
-            sessionID: "019f79b9-1790-7921-8d6f-258a1e92b191",
-            sourceID: "codex",
-            provider: .codex,
-            title: nil,
-            projectName: nil,
-            projectPath: nil,
-            lastActivity: Self.now,
-            totalTokens: 10,
-            totalCost: 1,
-            modelName: nil)
+    func `untitled sessions fall back to the short session ID`() throws {
+        let session = Self.session(id: "019f79b9-1790-7921-8d6f-258a1e92b191", cost: 1, tokens: 10)
+        let model = SpendDashboardModel.build(inputs: [Self.sessionInput(sessions: [session])], now: Self.now)
+        let row = try #require(model.groups.first?.sessions.first)
 
         #expect(row.displayIdentity(hidePersonalInfo: false).name == L("Session %@", "019f...1e92b191"))
-        #expect(row.displaySubtitle(hidePersonalInfo: false, calendar: .current)
-            == SpendActivityDateFormatting.mediumDateString(Self.now))
-    }
-
-    @Test
-    func `session subtitles use the dashboard date at the UTC midnight boundary`() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
-        let activity = Self.now.addingTimeInterval(30 * 60)
-        let model = SpendDashboardModel.build(
-            inputs: [Self.sessionInput(sessions: [Self.session(
-                id: "midnight",
-                cost: 1,
-                tokens: 10,
-                lastActivity: activity)])],
-            requestedDays: 90,
-            now: activity,
-            calendar: calendar)
-        let group = try #require(model.groups.first)
-        let row = try #require(group.sessions.first)
-        let expected = SpendActivityDateFormatting.mediumDateString(activity, calendar: group.calendar)
-        #expect(row.displaySubtitle(hidePersonalInfo: false, calendar: group.calendar) == expected)
-        #expect(row.displaySubtitle(hidePersonalInfo: true, calendar: group.calendar) == expected)
     }
 
     @Test(arguments: [false, true])
@@ -315,10 +270,8 @@ struct SpendDashboardSessionRowTests {
         let group = try #require(model.groups.first)
         let row = try #require(group.sessions.first)
         let identity = row.displayIdentity(hidePersonalInfo: hidePersonalInfo)
-        let subtitle = row.displaySubtitle(hidePersonalInfo: hidePersonalInfo, calendar: group.calendar)
         #expect(identity.name == (hidePersonalInfo ? L("Session %@", "fixt...-session") : "Synthetic client work"))
         #expect(identity.path == (hidePersonalInfo ? nil : "/Users/example/Projects/synthetic-client"))
-        #expect(subtitle.contains("synthetic-client") == !hidePersonalInfo)
         #expect(row.totalCost == 2.5)
         #expect(row.totalTokens == 20)
         #expect(row.rank == 1)
@@ -412,6 +365,7 @@ struct SpendDashboardSessionRowTests {
         tokens: Int,
         title: String? = nil,
         projectPath: String? = nil,
+        modelName: String? = nil,
         lastActivity: Date = Self.now,
         performance: [CostUsageTurnPerformanceSample] = []) -> CostUsageSessionBreakdown
     {
@@ -424,7 +378,7 @@ struct SpendDashboardSessionRowTests {
             totalTokens: tokens,
             requestCount: 1,
             costUSD: cost,
-            modelBreakdowns: [],
+            modelBreakdowns: modelName.map { [.init(modelName: $0, costUSD: cost, totalTokens: tokens)] } ?? [],
             projectPath: projectPath,
             projectName: projectPath.map { URL(fileURLWithPath: $0).lastPathComponent },
             title: title,

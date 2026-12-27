@@ -5,23 +5,14 @@ import Testing
 
 private actor NeuralWattAccountRefreshRecorder {
     private(set) var events: [String] = []
-    let sleeping = AsyncStream.makeStream(of: Void.self)
-    private var release: CheckedContinuation<Void, Never>?
+    let sleeping = TestGate()
 
     func record() { self.events.append("fetch") }
 
     func sleep(for duration: Duration) async {
         #expect(duration == .seconds(1))
         self.events.append("sleep")
-        await withCheckedContinuation { continuation in
-            self.release = continuation
-            self.sleeping.continuation.yield(())
-        }
-    }
-
-    func resume() {
-        self.release?.resume()
-        self.release = nil
+        await self.sleeping.wait()
     }
 }
 
@@ -63,17 +54,14 @@ struct UsageStoreNeuralWattAccountRefreshTests {
         let accounts = Self.addAccounts(to: store, count: 2)
 
         let task = Task {
-            defer { recorder.sleeping.continuation.finish() }
             await store.refreshTokenAccounts(
                 provider: .neuralwatt,
                 accounts: accounts,
                 sleep: { await recorder.sleep(for: $0) })
         }
-        for await _ in recorder.sleeping.stream {
-            break
-        }
+        await recorder.sleeping.waitForArrival()
         #expect(await recorder.events == ["fetch", "sleep"])
-        await recorder.resume()
+        recorder.sleeping.open()
         await task.value
         #expect(await recorder.events == ["fetch", "sleep", "fetch"])
     }
@@ -85,12 +73,7 @@ struct UsageStoreNeuralWattAccountRefreshTests {
         settings.providerDetectionCompleted = true
         settings.refreshFrequency = .manual
         settings.statusChecksEnabled = false
-        let store = UsageStore(
-            fetcher: UsageFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings,
-            startupBehavior: .testing,
-            environmentBase: [:])
+        let store = testUsageStore(settings: settings, environmentBase: [:])
         let baseSpec = try #require(store.providerSpecs[.neuralwatt])
         let baseDescriptor = baseSpec.descriptor
         let strategy = NeuralWattAccountRefreshStrategy(recorder: recorder)

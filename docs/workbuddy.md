@@ -39,6 +39,20 @@ WorkBuddy is off by default. In Settings → Providers → WorkBuddy, enable it 
 The WorkBuddy desktop app calls the same endpoints with its own bearer token, which it stores encrypted under
 `~/.workbuddy/`. CodexBar never reads or decrypts that token.
 
+### Multiple accounts
+
+Choose **Manual** and save a labeled Cookie header for each account under **Session cookies**.
+Switch accounts in the menu or use the stacked account layout to see their balances together.
+The CLI accepts `codexbar usage --provider workbuddy --all-accounts --json` or `--account <label>`.
+Automatic uses Chrome and leaves saved sessions inactive. Off disables billing requests and stays off
+when you add, rename, or select a saved session. Choose Manual to use that session. If it expires,
+choose **Edit** on the selected session and replace its Cookie header. The standalone header only updates
+the fallback.
+
+All saved sessions share the WorkBuddy **User-Agent** field. Capture them with the same User-Agent,
+for example in separate profiles of the same browser version. If two browsers send different User-Agents,
+only the sessions matching the configured value will work.
+
 ### User-Agent binding
 
 WorkBuddy binds the website session to the browser User-Agent: the same cookies return HTTP 401 with any other
@@ -53,7 +67,8 @@ on systems without Chrome. For the CLI, the provider's configuration entry accep
 billing requests. It must be a single printable ASCII header value; line breaks and control characters are
 rejected before cookie access or HTTP requests.
 
-Automatic mode tries the next session when every User-Agent attempt returns HTTP 401. Permission
+Automatic mode skips Chrome profiles whose cookies do not match the billing URL, without sending a request.
+It also tries the next session when every User-Agent attempt returns HTTP 401. Permission
 failures, rate limits, service errors, non-zero API codes, and malformed payloads stop retries without rejecting the
 session.
 
@@ -65,7 +80,7 @@ cookies to each request. A session is accepted into the cache only after a succe
 
 - `get-user-resource-summary` (required): `data.Packages[]` with `CycleTotalCapacity`, `CycleRemainCapacity`, and
   optional `CycleFrozenCapacity` (decimal strings), `CapacityUnit` (`credits`), plus `SubscriptionPackageName`.
-  Only `credits` packages are summed. Optional `data.CreditGroups[]` splits the same allowance by origin
+  Missing or null frozen capacity means no reserved amount was reported. Only `credits` packages are summed. Optional `data.CreditGroups[]` splits the same allowance by origin
   (`Kind`: `plan_base`, `plan_bonus`, `addon`, `benefit`); only `benefit` is read, for the reward window, and an
   unexpected group shape is ignored rather than failing the balance.
 - `get-user-resource-paid-packages` and `get-user-resource-free-packages` (optional, `{"PageNumber":1,"PageSize":100,
@@ -74,7 +89,7 @@ cookies to each request. A session is accepted into the cache only after a succe
   the WorkBuddy 5.6.2 client; packages added later are not considered for the reset. A failed or unexpected listing
   keeps the balance, including HTTP 401; a successful listing can still supply the reset if the other listing fails.
   Free packages are queried when no future paid reset is available, and also whenever reward credits exist, because the
-  per-grant expiries live only in the free listing. Reward grants never supply the main allowance’s fallback reset.
+  per-grant expiries live only in the free listing. Unreadable dates are skipped per account. Reward grants never supply the main allowance’s fallback reset.
   For reward expiry, `CycleEndTime` is ignored for accounts whose `PackageCode` is not the
   reward code, so the trial grant that closes with the calendar month cannot bound the reward window.
   Both listings share at most five seconds, capped before the overall fetch deadline; a stalled listing cannot consume
@@ -92,7 +107,7 @@ order, and resource IDs); the plugin never uses, displays, or logs them.
 | Earliest future `CycleEndTime` in the paid listing | The meter's reset line. The paid listing carries the subscription cycle, which is what refills the allowance; non-reward free grants only supply the reset when the paid listing has no future cycle end, so the trial grant that closes with the calendar month cannot shorten a paid cycle. The value has no zone and is read as China Standard Time (UTC+8), one second after the inclusive end, matching the dashboard. |
 | `CycleFrozenCapacity` | A **Reserved** row when above zero, as reported. |
 | `benefit` credit group | A **Rewards** window with its own bar and `621 / 2,139 credits left` under it. These grants are already inside the **Credits** meter; the window only breaks them out. |
-| Earliest `CycleEndTime` of the reward grants that still carry credits | A **Reward expiry** row, because reward credits lapse grant by grant instead of resetting; the window carries the balance and no countdown. Spent grants stay in the listing until their cycle ends, and the dashboard ignores them, so they never pull this date forward. Grants without a readable remaining balance are omitted from the expiry lookup. |
+| Earliest `CycleEndTime` of the reward grants that still carry credits | A **Reward expiry** row uses the inclusive end time without adding the reset second, because reward credits lapse grant by grant instead of resetting; the window carries the balance and no countdown. Spent grants stay in the listing until their cycle ends, and the dashboard ignores them, so they never pull this date forward. Grants without a readable remaining balance are omitted from the expiry lookup. |
 | `SubscriptionPackageName` | Header plan label, as returned (for example `体验版` for the free tier). |
 
 **Left** and **Total** rows appear instead of the meter when the total is zero; any reserved credits remain visible.

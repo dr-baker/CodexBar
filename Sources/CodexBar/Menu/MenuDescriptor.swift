@@ -91,9 +91,7 @@ struct MenuDescriptor {
     static func build(
         provider: UsageProvider?,
         store: UsageStore,
-        settings: SettingsStore,
-        account: AccountInfo,
-        managedCodexAccountCoordinator: ManagedCodexAccountCoordinator? = nil,
+        account _: AccountInfo,
         codexAccountPromotionCoordinator: CodexAccountPromotionCoordinator? = nil,
         updateReady: Bool,
         availableUpdateVersion: String? = nil,
@@ -103,7 +101,6 @@ struct MenuDescriptor {
         includeContextualActions: Bool = true,
         pluginDashboardAvailable: Bool = false,
         codexWorkspacesMenuEnabled: Bool = false,
-        isKeepingAwake: Bool = false,
         agentSessionsEnabled: Bool = false,
         agentSessionLabelStyle: AgentSessionLabelStyle = .project,
         agentSessionsHideUnreachableHosts: Bool = false,
@@ -111,60 +108,22 @@ struct MenuDescriptor {
         remoteAgentHosts: [RemoteSessionHostResult] = [],
         now: Date = Date()) -> MenuDescriptor
     {
+        // Standalone text sections are discarded by the renderer; rich cards own usage and identity.
         var sections: [Section] = []
-
-        if let provider {
-            let fallbackAccount = store.accountInfo(for: provider)
-            sections.append(Self.usageSection(for: provider, store: store, settings: settings))
-            if let accountSection = Self.accountSection(
-                for: provider,
-                store: store,
-                settings: settings,
-                account: fallbackAccount)
-            {
-                sections.append(accountSection)
-            }
-        } else {
-            var addedUsage = false
-
-            for enabledProvider in store.enabledFirstPartyProviders() {
-                sections.append(Self.usageSection(for: enabledProvider, store: store, settings: settings))
-                addedUsage = true
-            }
-            if addedUsage {
-                if let accountProvider = Self.accountProviderForCombined(store: store),
-                   let fallbackAccount = Optional(store.accountInfo(for: accountProvider)),
-                   let accountSection = Self.accountSection(
-                       for: accountProvider,
-                       store: store,
-                       settings: settings,
-                       account: fallbackAccount)
-                {
-                    sections.append(accountSection)
-                }
-            } else {
-                sections.append(Section(entries: [.text(L("No usage configured."), .secondary)]))
-            }
-        }
 
         if includeContextualActions {
             let codexActionContext = CodexActionContext(
-                managedAccountCoordinator: managedCodexAccountCoordinator,
                 accountPromotionCoordinator: codexAccountPromotionCoordinator,
                 workspacesMenuEnabled: codexWorkspacesMenuEnabled)
             let actions = Self.actionsSection(
                 for: provider,
                 store: store,
-                account: account,
                 codexActionContext: codexActionContext)
             if !actions.entries.isEmpty {
                 sections.append(actions)
             }
         } else if pluginDashboardAvailable {
             sections.append(Section(entries: [.action(L("Usage Dashboard"), .dashboard)]))
-        }
-        if isKeepingAwake {
-            sections.append(Section(entries: [.text("Stay Awake: local agent session is live", .secondary)]))
         }
         if agentSessionsEnabled {
             sections.append(Self.agentSessionsSection(
@@ -250,306 +209,7 @@ struct MenuDescriptor {
         return "\(seconds / 86400)d"
     }
 
-    private static func usageSection(
-        for provider: UsageProvider,
-        store: UsageStore,
-        settings: SettingsStore) -> Section
-    {
-        let meta = store.metadata(for: provider)
-        var entries: [Entry] = []
-        let versionSuffix = store.version(for: provider)?.firstMatch(of: /[0-9]+(?:\.[0-9]+)*/)
-            .map { " \($0.output)" } ?? ""
-        entries.append(.text("\(meta.displayName)\(versionSuffix)", .headline))
-
-        if let snap = store.snapshot(for: provider.instanceID) {
-            let resetStyle = settings.resetTimeDisplayStyle
-            let labels = Self.rateWindowLabels(provider: provider, metadata: meta, snapshot: snap)
-            let presentation = ProviderDescriptorRegistry.descriptor(for: provider).presentation
-            let paceVisible = settings.paceVisible && ProviderDescriptorRegistry.descriptor(for: provider).pace
-                .allowsPace(dataConfidence: snap.dataConfidence)
-            if let primary = snap.primary?.measured {
-                Self.appendRateWindow(
-                    entries: &entries,
-                    title: labels.primary,
-                    window: primary,
-                    resetStyle: resetStyle,
-                    showUsed: settings.usageBarsShowUsed,
-                    descriptionIsDetail: presentation.menu.usesPrimaryDescriptionAsDetail(snapshot: snap))
-                if paceVisible,
-                   presentation.menu.showsPrimaryWeeklyPace,
-                   let pace = store.weeklyPace(provider: provider, window: primary, dataConfidence: snap.dataConfidence)
-                {
-                    let paceSummary = UsagePaceText.weeklySummary(provider: provider, pace: pace)
-                    entries.append(.text(paceSummary, .secondary))
-                }
-                if paceVisible,
-                   let paceSummary = UsagePaceText.sessionSummary(provider: provider, window: primary)
-                {
-                    entries.append(.text(paceSummary, .secondary))
-                }
-            }
-            if let weekly = snap.secondary {
-                let weeklyResetOverride: String? = {
-                    let detail = weekly.resetDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard let detail, !detail.isEmpty else { return nil }
-                    switch presentation.menu.secondaryDescriptionMode {
-                    case .standard:
-                        return nil
-                    case .resetOverride:
-                        return detail
-                    case .detailWhenResetDatePresent:
-                        return weekly.resetsAt == nil ? detail : nil
-                    }
-                }()
-                Self.appendRateWindow(
-                    entries: &entries,
-                    title: labels.secondary,
-                    window: weekly,
-                    resetStyle: resetStyle,
-                    showUsed: settings.usageBarsShowUsed,
-                    resetOverride: weeklyResetOverride)
-                if presentation.menu.secondaryDescriptionMode == .detailWhenResetDatePresent,
-                   weekly.resetsAt != nil,
-                   let detail = weekly.resetDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !detail.isEmpty
-                {
-                    entries.append(.text(detail, .secondary))
-                }
-                if paceVisible,
-                   let pace = store.weeklyPace(provider: provider, window: weekly, dataConfidence: snap.dataConfidence)
-                {
-                    let paceSummary = UsagePaceText.weeklySummary(provider: provider, pace: pace)
-                    entries.append(.text(paceSummary, .secondary))
-                }
-            }
-            if labels.showsTertiary, let opus = snap.tertiary {
-                // Perplexity purchased credits don't reset; show the balance as plain text.
-                let opusResetOverride: String? = presentation.menu.tertiaryDescriptionOverridesReset
-                    ? opus.resetDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    : nil
-                Self.appendRateWindow(
-                    entries: &entries,
-                    title: labels.tertiary,
-                    window: opus,
-                    resetStyle: resetStyle,
-                    showUsed: settings.usageBarsShowUsed,
-                    resetOverride: opusResetOverride)
-            }
-            for extra in presentation.extraRateWindows(snapshot: snap) {
-                Self.appendRateWindow(
-                    entries: &entries,
-                    title: extra.title,
-                    window: extra.window,
-                    resetStyle: resetStyle,
-                    showUsed: settings.usageBarsShowUsed,
-                    descriptionIsDetail: presentation.menuCard.extraRateWindowShowsResetDescriptionAsDetail(extra))
-            }
-
-            Self.appendProviderUsageSummaries(
-                entries: &entries,
-                provider: provider,
-                snapshot: snap,
-                showOptionalUsage: settings.showOptionalCreditsAndExtraUsage,
-                preferredCurrencyCode: settings.preferredCurrencyCode)
-            if snap.rateLimitsUnavailable(for: provider) {
-                entries.append(.text(L("Limits not available"), .secondary))
-            }
-        } else if !store.isStale(provider: provider),
-                  store.knownLimitsAvailability(for: provider)?.isUnavailable == true
-        {
-            entries.append(.text(L("Limits not available"), .secondary))
-        } else {
-            entries.append(.text(L("No usage yet"), .secondary))
-        }
-
-        let usageContext = ProviderMenuUsageContext(
-            provider: provider,
-            store: store,
-            settings: settings,
-            metadata: meta,
-            snapshot: store.snapshot(for: provider.instanceID))
-        ProviderCatalog.implementation(for: provider)?
-            .appendUsageMenuEntries(context: usageContext, entries: &entries)
-
-        return Section(entries: entries)
-    }
-
-    private static func appendProviderUsageSummaries(
-        entries: inout [Entry],
-        provider: UsageProvider,
-        snapshot: UsageSnapshot,
-        showOptionalUsage: Bool,
-        preferredCurrencyCode: String = "auto")
-    {
-        if let cost = snapshot.providerCost {
-            if cost.currencyCode == "Quota" {
-                let used = String(format: "%.0f", cost.used)
-                let limit = String(format: "%.0f", cost.limit)
-                entries.append(.text("\(L("Quota")): \(used) / \(limit)", .primary))
-            }
-        }
-        if let openAIAPIUsage = snapshot.openAIAPIUsage {
-            Self.appendOpenAIAPIUsageSummary(
-                entries: &entries,
-                usage: openAIAPIUsage,
-                preferredCurrencyCode: preferredCurrencyCode)
-        }
-        if let mistralUsage = snapshot.mistralUsage, !mistralUsage.daily.isEmpty {
-            Self.appendMistralUsageSummary(
-                entries: &entries,
-                usage: mistralUsage,
-                preferredCurrencyCode: preferredCurrencyCode)
-        }
-        let policy = ProviderDescriptorRegistry.descriptor(for: provider).presentation.optionalDetails
-        if !policy.hidesAllWithoutOptionalUsage || showOptionalUsage {
-            let details = showOptionalUsage || policy.hiddenTitlesWithoutOptionalUsage.isEmpty
-                ? snapshot.details
-                : snapshot.details.filter { section in
-                    section.title.map(policy.hiddenTitlesWithoutOptionalUsage.contains) != true
-                }
-            for section in details {
-                for row in section.rows {
-                    let value = [row.value, row.secondaryValue].compactMap(\.self).joined(separator: " · ")
-                    entries.append(.text("\(row.label): \(value)", .secondary))
-                }
-            }
-        }
-    }
-
-    private static func accountSection(
-        for provider: UsageProvider,
-        store: UsageStore,
-        settings: SettingsStore,
-        account: AccountInfo) -> Section?
-    {
-        let snapshot = store.snapshot(for: provider.instanceID)
-        let metadata = store.metadata(for: provider)
-        let entries = Self.accountEntries(
-            provider: provider,
-            snapshot: snapshot,
-            metadata: metadata,
-            fallback: account,
-            hidePersonalInfo: settings.hidePersonalInfo)
-        guard !entries.isEmpty else { return nil }
-        return Section(entries: entries)
-    }
-
-    private static func accountEntries(
-        provider: UsageProvider,
-        snapshot: UsageSnapshot?,
-        metadata: ProviderMetadata,
-        fallback: AccountInfo,
-        hidePersonalInfo: Bool) -> [Entry]
-    {
-        var entries: [Entry] = []
-        let emailText = snapshot?.accountEmail(for: provider)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let loginMethodText = snapshot?.loginMethod(for: provider)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let redactedEmail = PersonalInfoRedactor.redactEmail(emailText, isEnabled: hidePersonalInfo)
-
-        if let emailText, !emailText.isEmpty, !redactedEmail.isEmpty {
-            entries.append(.text("\(L("Account")): \(redactedEmail)", .secondary))
-        }
-        if provider == .kiro {
-            if let plan = snapshot?.detailRow(label: "Plan")?.value,
-               !plan.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                entries.append(.text("\(L("Plan")): \(plan)", .secondary))
-            }
-            if let loginMethodText, !loginMethodText.isEmpty {
-                entries.append(.text("\(L("Auth")): \(loginMethodText)", .secondary))
-            }
-            if let overages = snapshot?.detailRow(label: "Overages")?.value,
-               !overages.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                entries.append(.text("\(L("Overages")): \(overages)", .secondary))
-            }
-        } else if provider == .kilo {
-            let kiloLogin = self.kiloLoginParts(loginMethod: loginMethodText)
-            if let pass = kiloLogin.pass {
-                entries.append(.text("\(L("Plan")): \(AccountFormatter.plan(pass, provider: provider))", .secondary))
-            }
-            for detail in kiloLogin.details {
-                entries.append(.text("\(L("Activity")): \(detail)", .secondary))
-            }
-        } else if let loginMethodText, !loginMethodText.isEmpty {
-            if provider == .openrouter || provider == .mimo || provider == .poe,
-               loginMethodText.localizedCaseInsensitiveContains("balance:")
-            {
-                let balanceValue = loginMethodText
-                    .replacingOccurrences(
-                        of: #"(?i)^\s*balance:\s*"#,
-                        with: "",
-                        options: [.regularExpression])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let value = balanceValue.isEmpty ? loginMethodText : balanceValue
-                entries.append(
-                    .text("\(L("Balance")): \(AccountFormatter.plan(value, provider: provider))", .secondary))
-            } else {
-                entries.append(
-                    .text(
-                        "\(L("Plan")): \(AccountFormatter.plan(loginMethodText, provider: provider))",
-                        .secondary))
-            }
-        }
-
-        if metadata.usesAccountFallback {
-            if emailText?.isEmpty ?? true, let fallbackEmail = fallback.email, !fallbackEmail.isEmpty {
-                let redacted = PersonalInfoRedactor.redactEmail(fallbackEmail, isEnabled: hidePersonalInfo)
-                if !redacted.isEmpty {
-                    entries.append(.text("\(L("Account")): \(redacted)", .secondary))
-                }
-            }
-            if loginMethodText?.isEmpty ?? true, let fallbackPlan = fallback.plan, !fallbackPlan.isEmpty {
-                entries.append(
-                    .text(
-                        "\(L("Plan")): \(AccountFormatter.plan(fallbackPlan, provider: provider))",
-                        .secondary))
-            }
-        }
-
-        return entries
-    }
-
-    private static func kiloLoginParts(loginMethod: String?) -> (pass: String?, details: [String]) {
-        guard let loginMethod else {
-            return (nil, [])
-        }
-        let parts = loginMethod
-            .components(separatedBy: "·")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !parts.isEmpty else {
-            return (nil, [])
-        }
-        let first = parts[0]
-        if self.isKiloActivitySegment(first) {
-            return (nil, parts)
-        }
-        return (first, Array(parts.dropFirst()))
-    }
-
-    private static func isKiloActivitySegment(_ text: String) -> Bool {
-        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized.hasPrefix("auto top-up:")
-    }
-
-    private static func accountProviderForCombined(store: UsageStore) -> UsageProvider? {
-        for provider in store.enabledFirstPartyProviders() {
-            let metadata = store.metadata(for: provider)
-            if store.snapshot(for: provider.instanceID)?.identity(for: provider.instanceID) != nil {
-                return provider
-            }
-            if metadata.usesAccountFallback {
-                return provider
-            }
-        }
-        return nil
-    }
-
     private struct CodexActionContext {
-        let managedAccountCoordinator: ManagedCodexAccountCoordinator?
         let accountPromotionCoordinator: CodexAccountPromotionCoordinator?
         let workspacesMenuEnabled: Bool
     }
@@ -557,31 +217,21 @@ struct MenuDescriptor {
     private static func actionsSection(
         for provider: UsageProvider?,
         store: UsageStore,
-        account: AccountInfo,
         codexActionContext: CodexActionContext) -> Section
     {
+        guard let target = provider ?? store.enabledFirstPartyProviders().first else { return Section(entries: []) }
         var entries: [Entry] = []
-        let targetProvider = provider ?? store.enabledFirstPartyProviders().first
-        let metadata = targetProvider.map { store.metadata(for: $0) }
-        let fallbackAccount = targetProvider.map { store.accountInfo(for: $0) } ?? account
-        let hasAccount = self.hasAccount(for: targetProvider, store: store, account: fallbackAccount)
-        let loginContext = targetProvider.map {
-            ProviderMenuLoginContext(
-                provider: $0,
+        let metadata = store.metadata(for: target)
+        let account = store.accountInfo(for: target)
+        let implementation = ProviderCatalog.implementation(for: target)
+        if let implementation, implementation.supportsLoginFlow {
+            let hasAccount = self.hasAccount(for: target, store: store, account: account)
+            let loginContext = ProviderMenuLoginContext(
+                provider: target,
                 store: store,
                 settings: store.settings,
-                account: fallbackAccount,
                 hasAccount: hasAccount)
-        }
-
-        // Show "Add Account" if no account, "Switch Account" if logged in
-        if let targetProvider,
-           let implementation = ProviderCatalog.implementation(for: targetProvider),
-           implementation.supportsLoginFlow
-        {
-            if let loginContext,
-               let override = implementation.loginMenuAction(context: loginContext)
-            {
+            if let override = implementation.loginMenuAction(context: loginContext) {
                 entries.append(.action(override.label, override.action))
             } else {
                 let loginAction = self.switchAccountTarget(for: provider, store: store)
@@ -590,30 +240,24 @@ struct MenuDescriptor {
             }
         }
 
-        if let targetProvider {
-            let actionContext = ProviderMenuActionContext(
-                provider: targetProvider,
-                store: store,
-                settings: store.settings,
-                account: fallbackAccount,
-                managedCodexAccountCoordinator: codexActionContext.managedAccountCoordinator,
-                codexAccountPromotionCoordinator: codexActionContext.accountPromotionCoordinator,
-                codexWorkspacesMenuEnabled: codexActionContext.workspacesMenuEnabled)
-            ProviderCatalog.implementation(for: targetProvider)?
-                .appendActionMenuEntries(context: actionContext, entries: &entries)
-        }
+        let actionContext = ProviderMenuActionContext(
+            store: store,
+            settings: store.settings,
+            codexAccountPromotionCoordinator: codexActionContext.accountPromotionCoordinator,
+            codexWorkspacesMenuEnabled: codexActionContext.workspacesMenuEnabled)
+        implementation?.appendActionMenuEntries(context: actionContext, entries: &entries)
 
-        if metadata?.dashboardURL != nil {
+        if metadata.dashboardURL != nil {
             entries.append(.action(L("Usage Dashboard"), .dashboard))
         }
-        if metadata?.statusPageURL != nil || metadata?.statusLinkURL != nil {
+        if metadata.statusPageURL != nil || metadata.statusLinkURL != nil {
             entries.append(.action(L("Status Page"), .statusPage))
         }
-        if store.settings.providerChangelogLinksEnabled, metadata?.changelogURL != nil {
+        if store.settings.providerChangelogLinksEnabled, metadata.changelogURL != nil {
             entries.append(.action(L("Changelog"), .changelog))
         }
 
-        if let statusLine = self.statusLine(for: provider, store: store) {
+        if let statusLine = self.statusLine(for: target, store: store) {
             entries.append(.text(statusLine, .secondary))
         }
 
@@ -647,10 +291,8 @@ struct MenuDescriptor {
         return Section(entries: entries)
     }
 
-    private static func statusLine(for provider: UsageProvider?, store: UsageStore) -> String? {
-        let target = provider ?? store.enabledFirstPartyProviders().first
-        guard let target,
-              let status = store.status(for: target),
+    private static func statusLine(for target: UsageProvider, store: UsageStore) -> String? {
+        guard let status = store.status(for: target),
               status.indicator != .none else { return nil }
 
         let description = status.description?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -706,92 +348,6 @@ struct MenuDescriptor {
             return true
         }
         return false
-    }
-
-    private static func rateWindowLabels(
-        provider: UsageProvider,
-        metadata: ProviderMetadata,
-        snapshot: UsageSnapshot) -> (primary: String, secondary: String, tertiary: String, showsTertiary: Bool)
-    {
-        let presentation = ProviderDescriptorRegistry.descriptor(for: provider).presentation
-        if provider == .factory, snapshot.tertiary != nil {
-            return (L("5-hour"), L("Weekly"), L("Monthly"), true)
-        }
-        let primaryLabel = if provider == .codex {
-            CodexConsumerProjection.rateTitle(
-                lane: .session,
-                windowMinutes: snapshot.primary?.windowMinutes,
-                sessionLabel: metadata.sessionLabel,
-                weeklyLabel: metadata.weeklyLabel)
-        } else if provider == .grok {
-            GrokProviderDescriptor.displayLabel(window: snapshot.primary) ?? metadata.sessionLabel
-        } else if provider == .doubao {
-            DoubaoProviderDescriptor.primaryLabel(window: snapshot.primary) ?? metadata.sessionLabel
-        } else if provider == .sub2api {
-            Sub2APIProviderDescriptor.primaryLabel(snapshot: snapshot) ?? metadata.sessionLabel
-        } else if provider == .amp {
-            AmpProviderDescriptor.primaryLabel(snapshot: snapshot) ?? metadata.sessionLabel
-        } else if provider == .alibabatokenplan {
-            AlibabaTokenPlanProviderDescriptor.primaryLabel(window: snapshot.primary) ?? metadata.sessionLabel
-        } else {
-            presentation.rateWindowLabels(metadata: metadata, snapshot: snapshot).primary
-        }
-        let secondaryLabel = if provider == .codex {
-            CodexConsumerProjection.rateTitle(
-                lane: .weekly,
-                windowMinutes: snapshot.secondary?.windowMinutes,
-                sessionLabel: metadata.sessionLabel,
-                weeklyLabel: metadata.weeklyLabel)
-        } else if provider == .amp {
-            AmpProviderDescriptor.secondaryLabel(snapshot: snapshot) ?? metadata.weeklyLabel
-        } else if provider == .alibabatokenplan {
-            AlibabaTokenPlanProviderDescriptor.secondaryLabel(window: snapshot.secondary) ?? metadata.weeklyLabel
-        } else {
-            presentation.rateWindowLabels(metadata: metadata, snapshot: snapshot).secondary
-        }
-        return (
-            L(primaryLabel),
-            L(secondaryLabel),
-            metadata.opusLabel.map(L) ?? L("Sonnet"),
-            metadata.supportsOpus)
-    }
-
-    private static func appendRateWindow(
-        entries: inout [Entry],
-        title: String,
-        window: RateWindow,
-        resetStyle: ResetTimeDisplayStyle,
-        showUsed: Bool,
-        resetOverride: String? = nil,
-        descriptionIsDetail: Bool = false)
-    {
-        let line = UsageFormatter
-            .usageLine(remaining: window.remainingPercent, used: window.usedPercent, showUsed: showUsed)
-        entries.append(.text("\(title): \(line)", .primary))
-        if let resetOverride {
-            entries.append(.text(resetOverride, .secondary))
-        } else if !descriptionIsDetail || window.resetsAt != nil,
-                  let reset = UsageFormatter.resetLine(for: window, style: resetStyle)
-        {
-            entries.append(.text(reset, .secondary))
-        }
-        if descriptionIsDetail,
-           let detail = window.resetDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !detail.isEmpty
-        {
-            entries.append(.text(detail, .secondary))
-        }
-    }
-}
-
-private enum AccountFormatter {
-    static func plan(_ text: String, provider: UsageProvider) -> String {
-        let cleaned = if provider == .codex {
-            CodexPlanFormatting.displayName(text) ?? UsageFormatter.cleanPlanName(text)
-        } else {
-            UsageFormatter.cleanPlanName(text)
-        }
-        return cleaned.isEmpty ? text : cleaned
     }
 }
 

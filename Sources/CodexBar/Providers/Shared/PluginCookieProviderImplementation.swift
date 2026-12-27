@@ -32,17 +32,6 @@ struct PluginCookieProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        if self.web.settingsSection?.selectedProfileBrowsers != nil {
-            _ = settings.providerConfig(for: self.id)?.browserID
-            _ = settings.providerConfig(for: self.id)?.browserProfileID
-        }
-        _ = settings.resolvedCookieSource(provider: self.id, fallback: .auto)
-        _ = settings[providerConfig: self.id, field: .cookieHeader]
-        if self.spec.apiKeyField != nil { _ = settings[providerConfig: self.id, field: .apiKey] }
-    }
-
-    @MainActor
     func settingsSnapshot(context: ProviderSettingsSnapshotContext) -> ProviderSettingsSnapshotContribution? {
         let section = ProviderDescriptorRegistry.descriptor(for: self.id).settingsSection
         if section.selectedProfileBrowsers != nil {
@@ -90,7 +79,7 @@ struct PluginCookieProviderImplementation: ProviderImplementation {
                 in: context.settings.providerConfig(for: self.id),
                 browsers: browsers)
             return [
-                self.browserPicker(browsers: browsers, context: context),
+                context.browserPicker(browsers: browsers),
                 self.browserProfilePicker(browser: profile?.browserID ?? "", context: context),
             ]
         }
@@ -99,6 +88,7 @@ struct PluginCookieProviderImplementation: ProviderImplementation {
             id: picker.id,
             title: "Cookie source",
             subtitle: picker.auto.localized + " " + self.cookieBrowserHint,
+            isCookieSource: true,
             dynamicSubtitle: {
                 ProviderCookieSourceUI.subtitle(
                     source: self.source(context.settings),
@@ -117,7 +107,10 @@ struct PluginCookieProviderImplementation: ProviderImplementation {
             onChange: nil,
             trailingText: self.trailingText ?? (picker.showsRefreshAction ? {
                 ProviderCookieRefreshAction.trailingText(
-                    provider: self.id, cookieSource: self.source(context.settings), context: context)
+                    provider: self.id,
+                    cookieSource: self.source(context.settings),
+                    scope: picker.cacheScope,
+                    context: context)
             } : nil),
             trailingActions: picker.showsRefreshAction ? [ProviderCookieRefreshAction.descriptor(
                 provider: self.id, cookieSource: { self.source(context.settings) }, context: context)] : [])]

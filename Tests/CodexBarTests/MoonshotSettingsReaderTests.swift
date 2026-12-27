@@ -1,22 +1,18 @@
 import Foundation
 import Testing
+@testable import CodexBar
 @testable import CodexBarCore
 
-private struct MoonshotStubClaudeFetcher: ClaudeUsageFetching {
-    func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-        throw URLError(.userAuthenticationRequired)
-    }
-
-    func debugRawProbe(model _: String) async -> String {
-        "stub"
-    }
-
-    func detectVersion() -> String? {
-        nil
-    }
-}
-
 struct MoonshotSettingsReaderTests {
+    @Test
+    func `environment keys trim before unquoting while saved keys preserve inner quotes`() {
+        var environment = ["MOONSHOT_API_KEY": " '' ", "MOONSHOT_KEY": " 'quoted' "]
+        #expect(MoonshotSettingsReader.apiKey(environment: environment) == "quoted")
+        environment[MoonshotSettingsReader.configAPIKeyRegionEnvironmentKey] = MoonshotRegion.international.rawValue
+        environment[MoonshotSettingsReader.configAPIKeyEnvironmentKey] = " 'quoted' "
+        #expect(MoonshotSettingsReader.apiKey(environment: environment) == "'quoted'")
+    }
+
     @Test
     func `api key prefers MOONSHOT API KEY`() {
         let env = [
@@ -90,18 +86,12 @@ struct MoonshotSettingsReaderTests {
             MoonshotSettingsReader.configAPIKeyEnvironmentKey: "international-token",
             MoonshotSettingsReader.configAPIKeyRegionEnvironmentKey: MoonshotRegion.international.rawValue,
         ]
-        let context = ProviderFetchContext(
+        let context = ProviderFetchTestFixture.make(
             runtime: .app,
             sourceMode: .api,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
             settings: .make(moonshot: .init(region: .china)),
-            fetcher: UsageFetcher(environment: env),
-            claudeFetcher: MoonshotStubClaudeFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0))
+            claudeFetcher: ProviderTestClaudeFetcher(error: URLError(.userAuthenticationRequired)))
         let strategies = await MoonshotProviderDescriptor.descriptor.fetchPlan.pipeline.resolveStrategies(context)
         #expect(strategies.count == 1)
         #expect(strategies.first is ScriptFetchStrategy)
@@ -146,18 +136,12 @@ struct MoonshotSettingsReaderTests {
             return (Data(body.utf8), HTTPURLResponse(
                 url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
-        let context = ProviderFetchContext(
+        let context = ProviderFetchTestFixture.make(
             runtime: .app,
             sourceMode: .api,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: environment,
             settings: .make(moonshot: .init(region: savedKey ? region : nil)),
-            fetcher: UsageFetcher(environment: environment),
-            claudeFetcher: MoonshotStubClaudeFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0))
+            claudeFetcher: ProviderTestClaudeFetcher(error: URLError(.userAuthenticationRequired)))
         let strategy = MoonshotProviderDescriptor.scriptStrategy(transport: transport)
         #expect(await strategy.isAvailable(context))
         let result = try await strategy.fetch(context)
@@ -192,5 +176,121 @@ struct MoonshotProviderTokenResolverTests {
         #expect(
             MoonshotProviderDescriptor.descriptor.metadata.dashboardURL
                 == "https://platform.moonshot.ai/console/account")
+    }
+
+    @Test
+    func `resolves china config key and scopes diagnostic summary by region`() throws {
+        let credentials = try #require(MoonshotProviderDescriptor.descriptor.credentials)
+        var config = ProviderConfig(
+            id: .moonshot,
+            apiKey: "china-saved-token",
+            region: MoonshotRegion.china.rawValue)
+        config.apiKeyRegion = MoonshotRegion.china.rawValue
+        let applied = credentials.applyConfig(base: [:], config: config)
+
+        let resolution = ProviderTokenResolver.resolution(for: .moonshot, environment: applied)
+        #expect(resolution?.token == "china-saved-token")
+
+        let mismatched = credentials.diagnosticAuthSummary(
+            account: nil,
+            config: ProviderConfig(id: .moonshot, region: MoonshotRegion.china.rawValue),
+            environment: ["MOONSHOT_API_KEY": "intl-only-token"],
+            settings: .make(moonshot: .init(region: .china)))
+        #expect(mismatched.configured == false)
+        #expect(mismatched.modes.isEmpty)
+
+        let matched = credentials.diagnosticAuthSummary(
+            account: nil,
+            config: config,
+            environment: applied,
+            settings: .make(moonshot: .init(region: .china)))
+        #expect(matched.configured == true)
+        #expect(matched.modes == ["api"])
+
+        config.region = MoonshotRegion.international.rawValue
+        let switched = credentials.applyConfig(base: [:], config: config)
+        #expect(ProviderTokenResolver.resolution(for: .moonshot, environment: switched) == nil)
+        #expect(!credentials.diagnosticAuthSummary(
+            account: nil,
+            config: config,
+            environment: switched,
+            settings: .make(moonshot: .init(region: .international))).configured)
+
+        config.region = nil
+        let fallback = credentials.applyConfig(
+            base: ["MOONSHOT_REGION": "international", "MOONSHOT_API_KEY": "intl-only-token"], config: config)
+        #expect(ProviderTokenResolver.token(for: .moonshot, environment: fallback) == "intl-only-token")
+    }
+
+    @Test
+    @MainActor
+    func `availability uses the same regional environment as a fetch`() {
+        let settings = testSettingsStore(suiteName: "MoonshotProviderTokenResolverTests")
+        func available(_ base: [String: String]) -> Bool {
+            let environment = ProviderRegistry.makeEnvironment(
+                base: base, provider: .moonshot, settings: settings, tokenOverride: nil)
+            return MoonshotProviderImplementation().isAvailable(context: ProviderAvailabilityContext(
+                provider: .moonshot, settings: settings, environment: environment))
+        }
+
+        #expect(available(["MOONSHOT_REGION": "china", "MOONSHOT_API_KEY": "china-env-token"]))
+        settings.moonshotRegion = .china
+        settings.moonshotAPIToken = "china-saved-token"
+        #expect(available([:]))
+        settings.moonshotRegion = .international
+        #expect(!available([:]))
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct MoonshotRegionBindingAndDashboardTests {
+    @Test
+    func `saving an International key overrides ambient China until cleared`() {
+        let settings = testSettingsStore(suiteName: #function, userDefaults: InMemoryUserDefaults())
+        #expect(settings.configuredMoonshotRegion == nil)
+
+        // Clearing a keyless entry keeps region nil.
+        settings.moonshotAPIToken = ""
+        #expect(settings.configuredMoonshotRegion == nil)
+        #expect(settings.configSnapshot.providerConfig(for: .moonshot)?.region == nil)
+
+        // The key owns the default region without creating an explicit picker selection.
+        settings.moonshotAPIToken = "intl-saved-token"
+        #expect(settings.configuredMoonshotRegion == .international)
+        #expect(settings.configSnapshot.providerConfig(for: .moonshot)?.region == nil)
+        #expect(settings.configSnapshot.providerConfig(for: .moonshot)?.apiKeyRegion
+            == MoonshotRegion.international.rawValue)
+
+        let ambientChina = [
+            "MOONSHOT_REGION": "china",
+            "MOONSHOT_API_KEY": "china-env-token",
+        ]
+        let environment = ProviderRegistry.makeEnvironment(
+            base: ambientChina,
+            provider: .moonshot,
+            settings: settings,
+            tokenOverride: nil)
+        #expect(MoonshotSettingsReader.region(environment: environment) == .international)
+        #expect(MoonshotSettingsReader.apiKey(environment: environment) == "intl-saved-token")
+        settings.moonshotAPIToken = ""
+        #expect(settings.configuredMoonshotRegion == nil)
+        #expect(settings.moonshotDashboardURL(environment: ambientChina) == MoonshotRegion.china.consoleURL)
+    }
+
+    @Test
+    func `dashboard and saved key follow normalized explicit region even after clearing`() {
+        let settings = testSettingsStore(suiteName: #function, userDefaults: InMemoryUserDefaults())
+        settings.updateProviderConfig(provider: .moonshot) { $0.region = " china " }
+        settings.moonshotAPIToken = "china-saved"
+        #expect(settings.moonshotAPIToken == "china-saved")
+        #expect(settings.moonshotRegion == .china)
+        #expect(settings.providerConfig(for: .moonshot)?.apiKeyRegion == "china")
+        #expect(settings.moonshotDashboardURL(environment: [:]) == MoonshotRegion.china.consoleURL)
+        settings.moonshotAPIToken = ""
+        #expect(settings.moonshotDashboardURL(environment: [:]) == MoonshotRegion.china.consoleURL)
+        settings.moonshotRegion = .international
+        #expect(settings.moonshotDashboardURL(environment: ["MOONSHOT_REGION": "china"])
+            == MoonshotRegion.international.consoleURL)
     }
 }

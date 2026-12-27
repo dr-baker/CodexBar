@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import CodexBarCLI
 
+@Suite(.timeLimit(.minutes(1)))
 struct CLIConfigSourceCommandTests {
     @Test
     func `set source validates aliases and provider capabilities`() throws {
@@ -70,7 +71,7 @@ struct CLIConfigSourceCommandTests {
         let values = try parser.parse(arguments: ["--provider", "claude", "--source", "cli", "--json", "--pretty"])
         #expect(values.options["provider"] == ["claude"])
         #expect(values.options["source"] == ["cli"])
-        #expect(CodexBarCLI._decodeFormatForTesting(from: values) == .json)
+        #expect(CLIOutputPreferences.from(values: values).format == .json)
         #expect(values.flags.contains("pretty"))
         #expect(CodexBarCLI.configHelp(version: "fixture").contains("config set-source"))
     }
@@ -165,7 +166,28 @@ struct CLIConfigSourceCommandTests {
         }
     }
 
-    private static func run(root: URL, arguments: [String]) async throws -> String {
+    @Test(arguments: [("unknown", "args"), ("claude", "config")])
+    func `source JSON distinguishes invalid providers from failed writes`(provider: String, kind: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        // A directory at the lock path allows reads but makes the write fail even as root.
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("config.json.lock"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let output = try await Self.run(
+            root: root,
+            arguments: ["--provider", provider, "--source", "cli", "--json"],
+            acceptsNonZeroExit: true)
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [[String: Any]])
+        let error = try #require(payload.first?["error"] as? [String: Any])
+        #expect(error["kind"] as? String == kind)
+        #expect(error["code"] as? Int == 1)
+    }
+
+    private static func run(
+        root: URL,
+        arguments: [String],
+        acceptsNonZeroExit: Bool = false) async throws -> String
+    {
         let environment = [
             "CODEXBAR_CONFIG": root.appendingPathComponent("config.json").path,
             "HOME": root.path,
@@ -177,7 +199,8 @@ struct CLIConfigSourceCommandTests {
             binary: TestBuildProducts.executableURL(named: "CodexBarCLI").path,
             arguments: ["config", "set-source"] + arguments,
             environment: environment,
-            timeout: 15,
+            timeout: .infinity,
+            acceptsNonZeroExit: acceptsNonZeroExit,
             label: "synthetic config set source")
         return result.stdout
     }

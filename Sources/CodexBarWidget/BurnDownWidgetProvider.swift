@@ -120,6 +120,11 @@ enum BurnProviderChoice: String, AppEnum {
     case tripo
     case googledeveloper
     case trustedrouter
+    case morse
+    case meshy
+    case higgsfield
+    case googleaiultra
+    case lumo
 
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Provider")
 
@@ -130,7 +135,7 @@ enum BurnProviderChoice: String, AppEnum {
         .azureopenai: DisplayRepresentation(title: "Azure OpenAI"),
         .claude: DisplayRepresentation(title: "Claude"),
         .clinepass: DisplayRepresentation(title: "ClinePass"),
-        .cursor: DisplayRepresentation(title: "Cursor"),
+        .cursor: DisplayRepresentation(title: "Grok Build"),
         .opencode: DisplayRepresentation(title: "OpenCode"),
         .opencodego: DisplayRepresentation(title: "OpenCode Go"),
         .alibaba: DisplayRepresentation(title: "Alibaba"),
@@ -242,6 +247,11 @@ enum BurnProviderChoice: String, AppEnum {
         .tripo: DisplayRepresentation(title: "Tripo"),
         .googledeveloper: DisplayRepresentation(title: "Google Developer Program"),
         .trustedrouter: DisplayRepresentation(title: "TrustedRouter"),
+        .morse: DisplayRepresentation(title: "Morse"),
+        .meshy: DisplayRepresentation(title: "Meshy"),
+        .higgsfield: DisplayRepresentation(title: "Higgsfield"),
+        .googleaiultra: DisplayRepresentation(title: "Google AI Ultra"),
+        .lumo: DisplayRepresentation(title: "Proton Lumo"),
     ]
 
     var provider: UsageProvider {
@@ -416,10 +426,6 @@ struct BurnDownState {
         guard self.secondaryGloballyCapsPrimary, let secondary = self.sourceWindow(for: .weekly),
               secondary.usedPercent.isFinite, !secondary.isSyntheticPlaceholder else { return false }
         return secondary.remainingPercent <= 0 && (secondary.resetsAt.map { $0 > self.now } ?? true)
-    }
-
-    var primaryWindow: RateWindow? {
-        self.window(for: .session)
     }
 
     var secondaryWindow: RateWindow? {

@@ -39,14 +39,51 @@ extension UsageStore {
         ]
         return lanes.compactMap { name, window in
             guard let window, !window.isSyntheticPlaceholder, window.usedPercent.isFinite else { return nil }
-            return PlanUtilizationSeriesSample(
-                name: name,
-                windowMinutes: 0,
-                entry: PlanUtilizationHistoryEntry(
-                    capturedAt: capturedAt,
-                    usedPercent: min(100, max(0, window.usedPercent)),
-                    resetsAt: window.resetsAt))
+            return self.antigravitySample(name, minutes: 0, window: window, capturedAt: capturedAt)
         }
+    }
+
+    nonisolated static func antigravityExtraQuotaSamples(
+        snapshot: UsageSnapshot,
+        capturedAt: Date) -> [PlanUtilizationSeriesSample]
+    {
+        self.antigravityClaudeGPTQuotaSummarySamples(snapshot: snapshot, capturedAt: capturedAt)
+            + self.antigravityQuotaObservationSamples(snapshot: snapshot, capturedAt: capturedAt)
+    }
+
+    nonisolated static func antigravityClaudeGPTQuotaSummarySamples(
+        snapshot: UsageSnapshot,
+        capturedAt: Date) -> [PlanUtilizationSeriesSample]
+    {
+        let lanes: [(PlanUtilizationSeriesName, Int)] = [
+            (.antigravityClaudeGPTSession, self.sessionWindowMinutes),
+            (.antigravityClaudeGPTWeekly, self.weeklyWindowMinutes),
+        ]
+        return lanes.compactMap { name, minutes in
+            let match = snapshot.extraRateWindows?.first { row in
+                guard row.usageKnown, !row.window.isSyntheticPlaceholder, row.window.usedPercent.isFinite,
+                      let rawMinutes = row.window.windowMinutes,
+                      name.canonicalWindowMinutes(rawMinutes) == minutes else { return false }
+                return AntigravityQuotaFamilyVisibility.knownFamily(windowID: row.id, title: row.title) == .claudeGPT
+            }
+            guard let window = match?.window else { return nil }
+            return self.antigravitySample(name, minutes: minutes, window: window, capturedAt: capturedAt)
+        }
+    }
+
+    private nonisolated static func antigravitySample(
+        _ name: PlanUtilizationSeriesName,
+        minutes: Int,
+        window: RateWindow,
+        capturedAt: Date) -> PlanUtilizationSeriesSample
+    {
+        PlanUtilizationSeriesSample(
+            name: name,
+            windowMinutes: minutes,
+            entry: PlanUtilizationHistoryEntry(
+                capturedAt: capturedAt,
+                usedPercent: min(100, max(0, window.usedPercent)),
+                resetsAt: window.resetsAt))
     }
 
     private nonisolated static func hasSupportedAntigravityQuotaSummary(_ snapshot: UsageSnapshot) -> Bool {

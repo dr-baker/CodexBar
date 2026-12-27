@@ -4,6 +4,39 @@ import Testing
 
 struct ProviderFetchErrorTests {
     @Test
+    func `missing manual Devin token and unconfigured sources explain how to recover`() async {
+        let context = ProviderFetchTestFixture.make(
+            runtime: .app,
+            sourceMode: .web,
+            settings: .make(devin: .init(cookieSource: .manual, manualBearerToken: nil, organization: nil)))
+        let outcome = await DevinProviderDescriptor.descriptor.fetchPlan.pipeline.fetch(
+            context: context,
+            provider: .devin)
+        guard case let .failure(error) = outcome.result else {
+            Issue.record("Expected an unavailable manual source")
+            return
+        }
+        #expect(error.localizedDescription == "Paste an Authorization Bearer token from app.devin.ai.")
+        #expect(ProviderFetchError.noAvailableStrategy(.minimax).localizedDescription ==
+            "Check the usage source and sign-in details for MiniMax.")
+    }
+
+    @Test
+    func `default strategy policy attempts the fetch and stops at its error`() async {
+        let pipeline = ProviderFetchPipeline(resolveStrategies: { _ in
+            [DefaultPolicyFixtureStrategy(), TerminalFixtureStrategy(id: "unreachable", error: nil)]
+        })
+        let outcome = await pipeline.fetch(context: Self.context(), provider: .neuralwatt)
+        guard case let .failure(error) = outcome.result else {
+            Issue.record("Expected the first strategy's failure")
+            return
+        }
+        #expect(error as? TerminalFixtureFailure == .first)
+        #expect(outcome.attempts.count == 1)
+        #expect(outcome.attempts.first?.wasAvailable == true)
+    }
+
+    @Test
     func `missing kiro strategy explains cli requirement`() {
         let message = ProviderFetchError.noAvailableStrategy(.kiro).localizedDescription
 
@@ -156,6 +189,15 @@ struct ProviderFetchErrorTests {
             fetcher: UsageFetcher(environment: [:]),
             claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection),
             browserDetection: browserDetection)
+    }
+}
+
+private struct DefaultPolicyFixtureStrategy: ProviderFetchStrategy {
+    let id = "default-policy"
+    let kind: ProviderFetchKind = .apiToken
+
+    func fetch(_: ProviderFetchContext) async throws -> ProviderFetchResult {
+        throw TerminalFixtureFailure.first
     }
 }
 

@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "燃料パック";
 "Gemini Models" = "Geminiモデル";
+"Included API" = "プランに含まれるAPI枠";
 "Inference" = "推論";
 "Key allowance" = "この API キーの使用許可";
 "Kilo Pass" = "Kilo パス";
@@ -126,7 +127,6 @@
 "Refill" = "リフィル";
 "Remaining budget compared with an ideal steady burn rate." = "理想的な安定した燃焼速度と比較した残りの予算。";
 "Requests" = "リクエスト";
-"Reset: %@" = "リセット: %@";
 "Resets %@" = "%@ にリセット";
 "Resets in" = "でリセットします";
 "Resets in %@" = "%@ 後にリセット";
@@ -165,6 +165,7 @@
 "Total" = "合計";
 "Two quota burn-down charts in one tile." = "1 つのタイルに 2 つの クォータ バーンダウン チャート。";
 "Unavailable account" = "アカウント: 利用不可";
+"Unlimited" = "無制限";
 "Usage" = "使用量";
 "Usage history chart with recent totals." = "最近の合計を含む使用履歴グラフ。";
 "Usage limit" = "利用制限";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "毎週（7日間）";
 "Weekly Window" = "毎週のウィンドウ";
 "Weekly quota" = "週刊 クォータ";
-"Weekly tokens" = "週刊 トークン";
 "Window" = "利用窓口";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "リセット後";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "クォータ 予算を使い果たしました";
 "conserving" = "節約ペース";

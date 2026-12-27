@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Паливний пакет";
 "Gemini Models" = "Моделі Gemini";
+"Included API" = "Ліміт API у тарифі";
 "Inference" = "Інференс";
 "Key allowance" = "Ліміт ключа";
 "Kilo Pass" = "Kilo Pass";
@@ -126,7 +127,6 @@
 "Refill" = "Поповнення";
 "Remaining budget compared with an ideal steady burn rate." = "Залишок бюджету порівняно з рівномірним очікуваним темпом витрат.";
 "Requests" = "Запити";
-"Reset: %@" = "Скидання: %@";
 "Resets %@" = "Скидання %@";
 "Resets in" = "Скидання через";
 "Resets in %@" = "Скидання через %@";
@@ -165,6 +165,7 @@
 "Total" = "Усього";
 "Two quota burn-down charts in one tile." = "Два графіки вичерпання квоти в одному віджеті.";
 "Unavailable account" = "Обліковий запис недоступний";
+"Unlimited" = "Без обмежень";
 "Usage" = "Використання";
 "Usage history chart with recent totals." = "Графік історії використання з останніми підсумками.";
 "Usage limit" = "Ліміт використання";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Тижневий (7 днів)";
 "Weekly Window" = "Тижневе вікно";
 "Weekly quota" = "Тижнева квота";
-"Weekly tokens" = "Токени за тиждень";
 "Window" = "Вікно використання";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "після скидання";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "витрачено з бюджету";
 "conserving" = "заощадження квоти";

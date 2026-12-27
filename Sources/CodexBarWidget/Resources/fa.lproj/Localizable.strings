@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "پک سوخت";
 "Gemini Models" = "مدل های Gemini";
+"Included API" = "سهمیهٔ API گنجانده‌شده";
 "Inference" = "استنتاج";
 "Key allowance" = "میزان استفاده از این کلید API";
 "Kilo Pass" = "پاس Kilo";
@@ -126,7 +127,6 @@
 "Refill" = "دوباره پر کنید";
 "Remaining budget compared with an ideal steady burn rate." = "بودجه باقی مانده در مقایسه با نرخ سوزاندن ثابت ایده آل.";
 "Requests" = "درخواست ها";
-"Reset: %@" = "تنظیم مجدد: %@";
 "Resets %@" = "ریست %@";
 "Resets in" = "بازنشانی می شود";
 "Resets in %@" = "ریست ها در %@";
@@ -165,6 +165,7 @@
 "Total" = "مجموع";
 "Two quota burn-down charts in one tile." = "دو نمودار سوختگی سهمیه در یک کاشی.";
 "Unavailable account" = "حساب: در دسترس نیست";
+"Unlimited" = "نامحدود";
 "Usage" = "کاربرد";
 "Usage history chart with recent totals." = "نمودار تاریخچه استفاده با مجموع اخیر.";
 "Usage limit" = "محدودیت استفاده";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "هفتگی (7 روزه)";
 "Weekly Window" = "پنجره هفتگی";
 "Weekly quota" = "هفتگی سهمیه";
-"Weekly tokens" = "هفتگی توکن ها";
 "Window" = "پنجره استفاده";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "پس از تنظیم مجدد";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "بودجه سهمیه تمام شده است";
 "conserving" = "حفظ سهمیه";

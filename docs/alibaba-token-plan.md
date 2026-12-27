@@ -14,6 +14,10 @@ The Alibaba Token Plan provider tracks Team credits and Personal/Solo rolling-wi
 
 - **Token-plan usage display**: Shows used, total, and remaining token-plan credits when Bailian returns quota totals.
 - **Personal/Solo windows**: Shows reported 5-hour, 7-day, and monthly usage, reset times, and tier-specific quota totals. A monthly-only plan uses the primary usage bar; alongside rolling windows, monthly usage appears as a separate Monthly row.
+- **Add-on credits**: Active Personal/Solo packs share a separate bar showing credits used out of the purchased total.
+  The balance shows remaining credits and the next pack expiry when available. Choose **Balance** in **Settings → Menu Bar**
+  to display the remaining amount. An exhausted month still shows in Auto and on the icon. Pack expiry and
+  depletion do not trigger plan resets or quota warnings.
 - **Bailian CLI auth**: Reuses a configured `bl` executable without importing browser cookies. Team requires
   read-only AccessKey credentials; Personal/Solo uses a console login.
 - **Cookie-based auth**: Uses the shared supported-browser order and access gate, or a pasted `Cookie:` header.
@@ -84,7 +88,21 @@ replace the pasted header with one from a fresh quota request.
   console and parses the credit pool without probing Personal endpoints.
 - Personal/Solo variants fetch `usage`, `subscription`, and `quota-config` from the rolling-window API. International
   uses `bailian-singapore-cs.alibabacloud.com`; mainland uses `bailian-cs.console.aliyun.com`.
-- Refreshes reuse one HTTP connection pool, keeping dashboard and quota cookie routing and redirect diagnostics separate for each fetch.
+- After Personal/Solo usage succeeds, both sources reuse the same login for one regional `addon/summary` request.
+  No active packs or an unavailable summary leaves the bar and balance absent. Team skips this request, and so do
+  `codexbar guard`, `codexbar diagnose`, and the app when **Show optional credits, spending & billing details** is off.
+- Refreshes reuse one base HTTP session; an explicit network proxy uses routed sessions. The session keeps no shared
+  cookies or credentials. Redirects to another origin, including a different port, allow only credential-free
+  GET or HEAD requests without a body.
+- Browser import skips profiles without a ticket and account for the selected quota host. Team uses the console
+  host and Personal/Solo uses the regional quota host. Endpoint overrides bypass the regional browser cache.
+  Older cached headers lack endpoint information. After upgrading, refresh manually if CodexBar cannot
+  import the selected browser session in the background.
+  The CLI can use `ALIBABA_TOKEN_PLAN_COOKIE` in Web mode without a browser. A rejected environment cookie
+  does not trigger a browser retry or clear the browser cache.
+- A browser session is saved only after the selected plan returns usage. Cancelling a web refresh stops token lookup,
+  optional metadata requests and retries. Credit totals appear separately from reset times in the menu and CLI.
+  If Team seats have different cycle end times, no reset is shown.
 - Browser cookies are rebuilt independently for the dashboard and quota hosts. Personal/Solo requests use the
   quota-host cookie header. The dashboard `sec_token` is resolved best-effort and appended when available
   (some accounts get `BailianGateway.Workspace.NotAuthorised` without it); requests still proceed without it.
@@ -100,6 +118,11 @@ replace the pasted header with one from a fresh quota request.
 - Live provider auth is not exercised by the test suite; endpoint changes rely on reporter confirmation after release
 
 ## Troubleshooting
+
+### Expired Personal/Solo CLI login
+
+Run `bl auth login --oauth`, adding `--console-site international` for the international gateway.
+Older versions of `bl` may request `--console` instead of `--oauth`. Team still requires OpenAPI credentials.
 
 ### "No Alibaba Token Plan session cookies found in browsers"
 

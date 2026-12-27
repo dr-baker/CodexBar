@@ -49,29 +49,52 @@ enum CodexCostHomeScope {
 }
 
 extension CostUsageScanner {
+    /// The primary trace database comes first; its cursor is the only one saved with the ledger.
+    static func codexPriorityDatabaseURLs(options: Options) -> [URL] {
+        func trace(_ home: URL) -> URL {
+            home.appendingPathComponent("logs_2.sqlite", isDirectory: false)
+        }
+        let homes = options.codexCombinedHomes
+        let primary = options.codexTraceDatabaseURL ?? homes.map { trace($0.ambient) }
+        return [self.resolvedCodexPriorityDatabaseURL(primary)] + (homes?.additional ?? []).map(trace)
+    }
+
     static func resolveCombinedCodexPriorityTurns(
         databases: [URL],
         cache: CostUsageCache,
         range: CostUsageDayRange,
         forceRescan: Bool) -> CodexPriorityTurnsResolution
     {
-        let primary = databases[0]
-        if !forceRescan {
-            Self.seedCodexPriorityTurnsMemoIfEmpty(cache.codexPriorityTurnsCursor, databaseURL: primary)
+        if forceRescan {
+            databases.forEach { Self.dropCodexPriorityTurnsMemo(databaseURL: $0) }
+        } else {
+            seedCodexPriorityTurnsMemoIfEmpty(cache.codexPriorityTurnsCursor, databaseURL: databases[0])
         }
-        var resolution = CodexPriorityTurnsResolution(turns: [:], validationPending: false)
+        let observed = Set(cache.codexPriorityMetadataKey?.components(separatedBy: "|") ?? [])
+        return Self.resolveCodexPriorityTurns(
+            databases: databases,
+            sinceDayKey: range.scanSinceKey,
+            untilDayKey: range.scanUntilKey,
+            expectsDatabase: { observed.contains("sqlite:\($0.standardizedFileURL.path)") })
+    }
+
+    /// Turns from every home. An earlier home wins if two of them recorded the same turn.
+    static func resolveCodexPriorityTurns(
+        databases: [URL],
+        sinceDayKey: String,
+        untilDayKey: String,
+        expectsDatabase: (URL) -> Bool = { _ in false }) -> CodexPriorityTurnsResolution
+    {
+        var combined = CodexPriorityTurnsResolution(turns: [:], validationPending: false)
         for databaseURL in databases {
-            if forceRescan { Self.dropCodexPriorityTurnsMemo(databaseURL: databaseURL) }
-            let previous = cache.codexPriorityMetadataKey?.components(separatedBy: "|")
-                .contains("sqlite:\(databaseURL.standardizedFileURL.path)") == true
-            let additional = Self.resolveCodexPriorityTurns(
+            let resolution = Self.resolveCodexPriorityTurns(
                 databaseURL: databaseURL,
-                sinceDayKey: range.scanSinceKey,
-                untilDayKey: range.scanUntilKey,
-                expectExistingDatabase: previous)
-            resolution.turns.merge(additional.turns) { existing, _ in existing }
-            if additional.validationPending { resolution.validationPending = true }
+                sinceDayKey: sinceDayKey,
+                untilDayKey: untilDayKey,
+                expectExistingDatabase: expectsDatabase(databaseURL))
+            combined.turns.merge(resolution.turns) { existing, _ in existing }
+            combined.validationPending = combined.validationPending || resolution.validationPending
         }
-        return resolution
+        return combined
     }
 }

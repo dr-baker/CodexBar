@@ -36,6 +36,8 @@ read_when:
 
 CLI path diagnostics in **Settings → Debug** load when that pane opens. Startup still captures the login-shell PATH for normal provider commands; the Debug pane waits for that capture before resolving its diagnostic paths.
 
+Debug provider pickers sort by localized display name, with the provider ID breaking ties. Capability filters retain the same members, and selections still use stable provider IDs.
+
 ## Plural format validation
 
 Plural references share printf argument positions with ordinary values and star width/precision arguments. For example, `%d: %#@count@` can be translated as `%2$#@count@ (%1$d)`; swapping the count to `%1$#@count@` is invalid even though both arguments are integers. Run `node --test Scripts/test_localization_formats.mjs` for focused validator tests and `node Scripts/check-app-locales.mjs` for the catalogs.
@@ -56,6 +58,12 @@ builds retain the menu-backed workaround for disabled picker items when SDK 26 b
 (#1904, #1936). The compiler check is a proxy for that paired toolchain, not an SDK-linkage check. Custom
 compiler/SDK combinations need separate validation. Keep the workaround until both SDK 26-linked and
 SDK 27-linked builds have verified interactive, persisted selection.
+
+Keep the native picker's option builder independent of its selection binding. SwiftUI caches the tagged
+list through that binding, so capturing the whole picker in `ForEach` keeps its option views alive after
+Settings closes. `SettingsWindowLifetimeTests` checks that the selection is released on teardown.
+
+Usage & Spend measures the ideal width of its time-range and detail pickers. Segmented controls are used when all labels fit; narrower panes use pop-up menus with the same choices and selection bindings. Check the 800-point Settings window with both the default and widest sidebar, and widen it to verify the segmented presentation returns.
 
 Keep large initializer and `#expect` expressions simple: bind intermediate values
 to explicitly typed locals when the type checker struggles. Use
@@ -259,6 +267,11 @@ Keep reset, expiry, and persisted-key assertions inside that scope; nested tasks
 The gates retain their normal production defaults domain. Continue serializing shared gate state and same-host
 full-suite runs: isolating these preferences does not isolate every test dependency.
 
+Use `InMemoryUserDefaults` for ordinary settings and migration fixtures. macOS can persist even a UUID suite
+outside a temporary home. Where a test needs cross-process preferences, use an absolute suite path in its
+temporary directory. Pass explicit cache roots or stub the dashboard loaders for synthetic accounts. With the
+test file isolation flags set, debug builds trap on the live Claude OAuth defaults and dashboard ledger paths.
+
 `make test` and `make check` require a `python3` that provides `os.waitid` with `WNOWAIT`. Some macOS Python
 builds, including Apple's `/usr/bin/python3`, do not provide it. The test runner then stops before its initial
 Swift discovery/build and names the interpreter path, its version, and the missing attributes. Earlier
@@ -343,7 +356,32 @@ Menu fixtures use `enableTestProviders` to arrange their initial provider select
 already-correct config entries. The real setter still handles changed flags and selected-provider cleanup. Keep
 provider-toggle actions under test on the production setter; the fixture helper is for setup before observing changes.
 
+### Subprocess timeout fixtures
+
+`SubprocessRunner` shares the direct `SpawnedProcessGroup` launcher with PTY/pipe probes. Child exit is observed
+with `waitid`/`waitpid`, independently of output EOF. Swift Foundation's Linux `Process` passes a lifecycle socket
+into its child; an inheriting sibling or descendant can keep it open after the command exits and cause false
+timeouts. The shared launcher closes unrelated descriptors, while preserving explicit stdin and working directories.
+Owned waiter threads keep blocking `waitid` calls off the timeout worker pool. Timeout/cancellation cleanup reserves
+the unreaped leader through escalation, so its process-group ID cannot be reused while descendants are terminated.
+
+Port-discovery policy tests inject lsof results and errors instead of racing shell startup against a short deadline.
+The injected runner checks the executable, arguments, and forwarded budget, and yields a fixed amount of work;
+CLI readiness advances its synthetic clock with discovery attempts. The Linux listener test still reads real procfs.
+
+Ownership timeout fixtures use the task-local `SubprocessRunner.scheduleTimeout` seam to retain the real termination
+handler and fire it only after the child acknowledges readiness. The scheduler records callbacks without blocking
+a queue or cooperative executor. Success and nonzero-exit fixtures disable the command timer; suite deadlines and
+readiness/cleanup watchdogs guard hangs. Real timer tests hold stdin open in `cat`, so natural completion cannot
+mask a missing timeout. Production timer scheduling and termination budgets are unchanged.
+CLI print timeout/cancellation tests use the same scheduler and PID readiness gate for both version-probe and
+print-report phases; their held child has no natural expiry that could conceal missing termination.
+
 ### Cost scanner CPU regressions
+
+Claude request reconciliation accepts an initial printable ASCII byte as proof that an identifier is not blank; other inputs keep Foundation's whitespace predicate. The original identifier bytes, duplicate winners, and provider scoping are unchanged. `CostUsageClaudeIdentityWorkTests` pins Foundation trim counts and checks whitespace, Unicode, and empty identities against the original predicate.
+
+Claude projects with one conversation reuse its report instead of repricing the same rows again. Projects with multiple conversations still aggregate in reconciled row order. `CostUsageClaudeSessionProjectTests` pins the repricing count on a changed refresh containing both shapes and checks their partition of the native report.
 
 Native cache loads decode each file's saved details once, at cache conversion, rather than decoding its request ledger again just to admit usage rows. The read-work counter guards this per-file decode count. Malformed details still exclude the file from the restored cache, and persisted row counts remain intact. Storage-only changes do not alter the parser hash or invalidate existing accounting.
 
@@ -512,8 +550,8 @@ launch-count, isolation, and stale-artifact assertions remain independent of the
 Ordinary tests deny Codex credential-file access at the Codex-owned I/O boundaries, before reads,
 existence probes, or writes. Detection uses the actual process name/environment, independently of
 the credential environment under test. `HOME`, `CODEX_HOME`, `XDG_DATA_HOME`, and
-`CODEXBAR_ALLOW_TEST_KEYCHAIN_ACCESS` do not authorize files. The disabled live-account test remains
-disabled; neither `LIVE_TEST` nor Keychain permission alone bypasses this boundary.
+`CODEXBAR_ALLOW_TEST_KEYCHAIN_ACCESS` do not authorize files. Neither live-test flags nor Keychain
+permission alone bypass this boundary.
 
 Use `CodexCredentialFileAccess.withFixtureScope(.init(files: [...], roots: [...]))` for an explicitly
 owned fixture. Synchronous and asynchronous forms restore the previous scope on return or throw.
@@ -548,15 +586,15 @@ The optimized child-policy proof above also verifies this fallback, independentl
 
 ### Provider session fixtures
 
-Cursor, Augment, Factory, and Notion session stores select a process-local temporary directory under Swift Testing
-or XCTest, before creating directories, loading saved files, or repairing permissions. The runtime guard is also
-compiled in release builds; allowing real Keychain access does not disable this file isolation. Production filenames
-and owner-only persistence remain unchanged.
+The Claude CLI probe workspace and Cursor, Augment, Factory, and Notion session stores use a process-local
+temporary directory under Swift Testing or XCTest. Isolation applies before creating directories, loading saved
+files, or repairing permissions. This path selection also applies in release builds, even when tests allow real
+Keychain access. Production filenames and owner-only persistence remain unchanged.
 
 Persistence tests should construct stores with an explicitly owned `fileURL` and clean up that fixture. Use fresh
 writer/reader instances to prove disk reloads. The sharded runner exports `CODEXBAR_TEST_SESSION_FILE_ISOLATION=1`
-for child processes; direct test commands that launch children should export it too. This covers these four default
-session stores, not arbitrary file access or provider-owned credential databases.
+for child processes. Direct test commands that launch children should export it too. This covers the probe
+workspace and four default session stores. Provider-owned credential databases need their own isolation.
 
 `bash Scripts/test_provider_session_file_isolation.sh` compiles the actual path policy and runtime detector with
 optimization and without `DEBUG`, then verifies inherited child isolation and unchanged production-relative paths
@@ -620,20 +658,30 @@ swiftlint --strict
 
 ### Allocator policy
 
-The packaged app sets `LSEnvironment.MallocLargeCache=0` before LaunchServices starts it. On recent xzone
-allocators (macOS 26.3 and later published sources), this disables huge-allocation caching and deferred
-reclamation of freed large, tiny, and small storage. Three paired synthetic whole-app runs on macOS 27 reduced
-mean refresh/settled physical footprint by 38%/36%, with less than 1% additional busy CPU. This reduces freed
-allocator storage; it does not establish or fix every memory-growth report.
+The packaged app sets `LSEnvironment.MallocSpaceEfficient=1` before LaunchServices starts it. A cost refresh
+allocates and frees a few hundred megabytes. By default the allocator keeps many of those pages, macOS counts them
+as the app's memory, and `malloc_zone_pressure_relief` returns nothing on macOS 27. This policy hands them back as
+soon as they are free, so the app no longer asks for them after each refresh. It replaced `MallocLargeCache=0`,
+which did less on macOS 27 and nothing on macOS 14.
 
-`MallocLargeCache` is an undocumented Apple allocator control whose meaning varies by OS. On macOS 14/15,
-and the magazine path in 26.0, it only disables the large last-free cache; 26.0's xzone initializer does not
-read it. Those older runtimes have not been benchmarked. Recheck the policy when updating the SDK or OS baseline.
+| One launch with a long local history, macOS 27 | `MallocLargeCache=0` | `MallocSpaceEfficient=1` |
+| --- | ---: | ---: |
+| Physical footprint at rest | 78 MB | 46–50 MB |
+| Peak | 164 MB | 142 MB |
+| CPU, user plus system | 13.0 s | 13.7 s |
+
+A synthetic allocation test on macOS 14.8 (Intel) and macOS 27 (Apple silicon) kept 1–3 MB after freeing
+everything, against 6–47 MB before. One thread ran at about the same speed. Eight threads that did nothing but
+allocate took about half again as long, so keep heavy scans off many parallel threads.
+
+`MallocSpaceEfficient` is an undocumented Apple allocator control. Recheck the policy when updating the SDK or OS
+baseline.
 
 malloc reads the policy before `main`; the app then removes the variable before constructing provider environments,
 so provider CLIs and the HTTP helper retain their normal allocator policy. The separately launched widget has no
 override. Sparkle relaunches through LaunchServices. Direct binary execution does not apply `LSEnvironment`;
-explicitly pass `MallocLargeCache=0` when reproducing the packaged allocator policy from a shell.
+explicitly pass `MallocSpaceEfficient=1` when reproducing the packaged allocator policy from a shell.
+`codexbar serve` has no launch configuration of its own, so on macOS it restarts itself in place with the same policy.
 
 ### Local Development Build
 ```bash
@@ -735,27 +783,32 @@ group executes. Local runs with missing helpers, unsupported toolchains, or Linu
 SwiftPM path with a diagnostic. On CI, requesting direct workers requires a verified direct runtime:
 capability failures also fail the job instead of falling back to serial execution.
 
-Hosted macOS CI runs the complete inventory with two direct workers on one `xcode-27` (Xcode 27)
+Hosted macOS CI runs the complete inventory with four direct workers on one `xcode-27` (Xcode 27)
 runner, retaining the 75-minute test step and 90-minute job limits. All groups are required:
 discovery, admission, helper crashes, unrecovered timeouts and test failures fail the job. Group size remains
 eight with a 120-second suite timeout and no retries for ordinary test failures. Timed-out groups retain
-the existing isolated-selection retry policy; each retry has its own deadline. Three independent
-hosted complete-inventory runs validated this mode before enabling it.
+the existing isolated-selection retry policy; each retry has its own deadline.
+Discovery and plugin goldens use `Scripts/ci_swift.sh` for native SwiftPM debug builds without
+indexing or debug symbols. Keep the wrapper in the cache context when changing build options.
 Both serial and direct modes print ordered selection groups and timing summaries.
 Discovery-home cleanup unmounts volumes Xcode mounted beneath that temporary home before deleting it,
 without following symlinks. Unmount, traversal, and deletion errors still fail discovery.
 
 Each macOS job restores a compiled SwiftPM cache bound to its toolchain, SDK, architecture,
-package state and build scripts/options. The helper verifies tracked input contents and permissions
-before restoring unchanged file timestamps. Changed contents invalidate preserved or backdated
-timestamps; added/deleted package paths or changed package symlink targets require clean products.
+package state and build scripts/options. Preserve subsecond product and dependency timestamps
+with POSIX tar. The helper verifies tracked file contents and permissions before restoring unchanged
+timestamps and invalidates changed files even when backdated. Native SwiftPM replans added,
+renamed and deleted regular Swift files within existing targets, including test discovery. Keep
+the resource roots in `Scripts/ci_swiftpm_cache.py` aligned with `Package.swift`. Removing or
+renaming a resource discards its target's debug bundle, since SwiftPM can leave stale files in place.
+A changed manifest, target set, package symlink or unrecognized path change requires clean products.
 Missing, invalid or unverifiable metadata also cleans products before rebuilding. Symlink payloads
 are checked without following them; reuse requires each package link to name a regular tracked file
 in both snapshots, whose contents are verified separately. External, untracked, chained and directory
 targets, including noncanonical paths that could conceal a symlink ancestor, require clean products
 without reading or modifying the target. Only successful main jobs with a clean tracked tree
-save new snapshots, and cleanup keeps one snapshot per active lane and deletes retired lanes. The first main run seeds the cache;
-a cache miss or a changed input graph still requires a cold build.
+save shared snapshots, and cleanup keeps one snapshot per active lane and deletes retired lanes. The first main run seeds the cache;
+a cache miss still requires a cold build.
 
 The adapter includes both public and private platform framework search paths and disables Swift
 Testing during XCTest discovery, matching SwiftPM's launcher. Probe failures print the helper,
@@ -773,9 +826,22 @@ The TTY runner retains its slave descriptor until it has harvested output after 
 before checking EOF. The fast-exit regression waits for child exit before the first read, without a timed delay.
 Compare working directories after resolving symlinks.
 
+Synchronous version and shell fixtures inject the exit wait or polling clock. Advance a timeout only after
+fixture readiness; wait for captured output before exercising inherited-pipe draining. Publish descendant
+PID files atomically and keep helpers alive until signaled, so startup speed cannot select the result.
+The version coalescing fixture releases its probe after every competing caller reaches the pending result;
+these blocking fixtures use XCTest and dedicated threads, outside Swift's cooperative pool.
+CLI config command tests use an infinite subprocess deadline with a suite cancellation watchdog and the
+runner's process containment. Production command deadlines and termination grace periods stay unchanged.
+
 Detached SIGTERM-ignoring fixtures use `KiroProcessTestSupport` to watch the test process with kqueue
 `NOTE_EXIT`, with a 120-second backstop. Watch the test process rather than a short-lived fixture parent;
 heartbeat loops also retain an absolute deadline so they cannot wait forever while the owner remains alive.
+
+Serial and direct groups check Swift Testing output after process cleanup. Exit zero requires a passing summary
+for each run and a terminal event for every started test. An explicit cancellation finishes a test. Incomplete
+output follows the existing non-timeout failure policy. Direct XCTest-only commands retain their own exit status.
+
 Test output is buffered per group. A direct runtime failure after execution begins fails the run;
 it does not silently rerun the suite through a different runtime. This opt-in adapter depends on
 SwiftPM's toolchain helper contract and needs compatibility validation when updating Xcode.

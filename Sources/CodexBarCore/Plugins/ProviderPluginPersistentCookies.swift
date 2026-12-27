@@ -35,7 +35,10 @@ final class ProviderPluginPersistentCookies {
         self.provider = provider
         self.policy = policy
         self.background = background
-        self.file = policy.sessionFile.map { ProviderPluginSessionFile(provider: provider, policy: $0, url: fileURL) }
+        // The legacy file has no browser identity. Pinned sessions use only their scoped cache.
+        self.file = BrowserCookieSelection.current == nil ? policy.sessionFile.map {
+            ProviderPluginSessionFile(provider: provider, policy: $0, url: fileURL)
+        } : nil
     }
 
     func next(domain: String, cachedOnly: Bool, importer: ProviderPluginCookieBroker.JarImporter) throws
@@ -169,10 +172,9 @@ final class ProviderPluginPersistentCookies {
         }
         // Native single-origin caches store the plain header; paired-host caches use headersByHost above.
         guard self.policy.requestHosts.count == 1,
-              let header = CookieHeaderNormalizer.normalize(raw), !CookieHeaderNormalizer.pairs(from: header).isEmpty
-        else { return nil }
-        guard self.policy.requiredCookies.isSubset(of: Set(CookieHeaderNormalizer.pairs(from: header).map(\.name)))
-        else { return nil }
+              let header = CookieHeaderNormalizer.normalize(raw) else { return nil }
+        let pairs = CookieHeaderNormalizer.pairs(from: header)
+        guard !pairs.isEmpty, self.policy.requiredCookies.isSubset(of: Set(pairs.map(\.name))) else { return nil }
         return Payload(headersByHost: [domain: header])
     }
 

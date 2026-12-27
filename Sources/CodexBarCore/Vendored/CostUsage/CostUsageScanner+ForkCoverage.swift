@@ -19,12 +19,13 @@ extension CostUsageScanner {
     /// coverage can show the gap instead of silently dropping the session.
     static func unresolvedForkUnmeteredCounts(
         cache: CostUsageCache,
-        range: CostUsageDayRange) -> [String: Int]
+        range: CostUsageDayRange,
+        sessions: [String: CodexReportSums]? = nil) -> [String: Int]
     {
         var counts: [String: Int] = [:]
-        for usage in cache.files.values {
+        for (path, usage) in cache.files {
             guard self.isUnresolvedMissingParentFork(usage),
-                  !self.codexFileHasBilledTokens(usage)
+                  !(sessions?[path]?.hasBilledTokens ?? self.codexFileHasBilledTokens(usage))
             else { continue }
             let unixMs = usage.codexSession?.startedAtUnixMs
                 ?? usage.codexSession?.latestActivityUnixMs
@@ -50,7 +51,9 @@ extension CostUsageScanner {
     }
 
     static func codexFileHasBilledTokens(_ usage: CostUsageFileUsage) -> Bool {
-        if (usage.codexRows ?? []).contains(where: { $0.input > 0 || $0.cached > 0 || $0.output > 0 }) {
+        if (usage.codexRequests?.requiredRows ?? [])
+            .contains(where: { $0.input > 0 || $0.cached > 0 || $0.output > 0 })
+        {
             return true
         }
         return usage.days.values.contains { models in
@@ -58,18 +61,24 @@ extension CostUsageScanner {
         }
     }
 
-    struct CodexReportDayPricingContext {
-        var rowsByDayModel: [String: [String: [CodexUsageRow]]]
-        var unresolvedRowGroups: Set<CodexDayModelKey>
-        var modeOwnershipMismatchGroups: Set<CodexDayModelKey>
-        var requestPricingEvidenceGroups: Set<CodexDayModelKey>
-        var incompletePricingEvidenceGroups: Set<CodexDayModelKey>
-        var authoritativeCostEvidenceGroups: Set<CodexDayModelKey>
-        var priorityTurns: [String: CodexPriorityTurnMetadata]
-        var modelsDevCatalog: ModelsDevCatalog
-        var modelsDevCacheRoot: URL?
-        var customPricing: CostUsageCustomPricing
-        var pricingResolver: CostUsagePricing.CodexResolver
+    /// What reports need from one session, or from all sessions they combine.
+    struct CodexReportSums {
+        var groups: [CodexDayModelKey: CodexReportGroup] = [:]
+        var unresolvedRowGroups = Set<CodexDayModelKey>()
+        var modeOwnershipMismatchGroups = Set<CodexDayModelKey>()
+        var requestPricingEvidenceGroups = Set<CodexDayModelKey>()
+        var incompletePricingEvidenceGroups = Set<CodexDayModelKey>()
+        var authoritativeCostEvidenceGroups = Set<CodexDayModelKey>()
+        var turnPerformance: [CostUsageTurnPerformanceSample] = []
+        var hasBilledTokens = false
+    }
+
+    struct CodexReportPricing {
+        let priorityTurns: [String: CodexPriorityTurnMetadata]
+        let modelsDevCatalog: ModelsDevCatalog
+        let modelsDevCacheRoot: URL?
+        let customPricing: CostUsageCustomPricing
+        let pricingResolver: CostUsagePricing.CodexResolver
     }
 
     static func unmeteredForkReportEntry(day: String, unmetered: Int) -> CostUsageDailyReport.Entry? {
@@ -89,7 +98,8 @@ extension CostUsageScanner {
         day: String,
         models: [String: [Int]],
         unmetered: Int,
-        pricing: CodexReportDayPricingContext) -> CostUsageDailyReport.Entry?
+        sums: CodexReportSums,
+        pricing: CodexReportPricing) -> CostUsageDailyReport.Entry?
     {
         let modelNames = models.keys
             .filter { OpenCodexRouteDispatcher.countsTowardCodexSubscription(modelName: $0) }
@@ -104,6 +114,7 @@ extension CostUsageScanner {
         var breakdown: [CostUsageDailyReport.ModelBreakdown] = []
         var dayCost: Double = 0
         var dayCostSeen = false
+        var cacheSavings = CostUsageCacheSavings()
         var dayPricedRequests = 0
         var dayUnpricedRequests = 0
 
@@ -114,42 +125,35 @@ extension CostUsageScanner {
             let cached = packed[safe: 1] ?? 0
             let output = packed[safe: 2] ?? 0
             let totalTokens = CheckedSum.integers([input, output])
-            let rows = pricing.rowsByDayModel[day]?[model] ?? []
-            let reasoning = CheckedSum.integers(rows.compactMap(\.reasoning))
+            let group = CodexDayModelKey(day: day, model: model)
+            let requests = sums.groups[group]
+            let rowCost = requests?.costs
 
             dayInput.add(input)
             dayCacheRead.add(cached)
             dayOutput.add(output)
-            for row in rows {
-                dayReasoning.add(row.reasoning)
-            }
+            if let requests { dayReasoning.merge(requests.reasoning) }
 
-            let rowCost = rows.isEmpty ? nil : Self.codexRowCostBreakdown(
-                rows: rows,
-                priorityTurns: pricing.priorityTurns,
-                modelsDevCatalog: pricing.modelsDevCatalog,
-                modelsDevCacheRoot: pricing.modelsDevCacheRoot,
-                customPricing: pricing.customPricing,
-                pricingResolver: pricing.pricingResolver)
-            let group = CodexDayModelKey(day: day, model: model)
             // A combined token counter can overflow while each source class and its supplied
             // monetary amount remain valid. Never replace authoritative dollars with repricing.
-            let authoritativeOverflowCost = totalTokens == nil && !rows.isEmpty
-                && rows.allSatisfy { $0.knownCostNanos != nil && ($0.unpricedTokens ?? 0) == 0 }
-                && CheckedSum.integers(rows.map(\.input)) == input
-                && CheckedSum.integers(rows.map(\.cached)) == cached
-                && CheckedSum.integers(rows.map(\.output)) == output
-            let rowsCoverGroup = !pricing.unresolvedRowGroups.contains(group)
-                && !pricing.modeOwnershipMismatchGroups.contains(group)
+            let authoritativeOverflowCost = totalTokens == nil
+                && requests?.vendorPricedTokens == .init(input: input, cached: cached, output: output)
+            let rowsCoverGroup = !sums.unresolvedRowGroups.contains(group)
+                && !sums.modeOwnershipMismatchGroups.contains(group)
                 && (authoritativeOverflowCost
                     || totalTokens.map { rowCost?.coversGroup(canonicalTotalTokens: $0) == true } == true)
+            if rowsCoverGroup {
+                cacheSavings.merge(requests?.savings ?? .init())
+            } else {
+                cacheSavings.isPartial = true
+            }
             let rowCostIsTrusted = rowsCoverGroup && rowCost?.hasIncompletePricing != true
             // Rows that cover the group but include unknown requests report the subtotal of the priced ones.
             let partialRowCost = rowsCoverGroup && !rowCostIsTrusted ? rowCost : nil
-            let aggregateCost = pricing.requestPricingEvidenceGroups.contains(group)
-                || pricing.incompletePricingEvidenceGroups.contains(group)
-                || (pricing.unresolvedRowGroups.contains(group)
-                    && pricing.authoritativeCostEvidenceGroups.contains(group))
+            let aggregateCost = sums.requestPricingEvidenceGroups.contains(group)
+                || sums.incompletePricingEvidenceGroups.contains(group)
+                || (sums.unresolvedRowGroups.contains(group)
+                    && sums.authoritativeCostEvidenceGroups.contains(group))
                 || rowCost?.hasIncompletePricing == true
                 ? nil
                 : CostUsagePricing.codexCostUSD(
@@ -186,7 +190,7 @@ extension CostUsageScanner {
                     inputTokens: input,
                     outputTokens: output,
                     cacheReadTokens: cached > 0 ? cached : nil,
-                    reasoningTokens: reasoning.flatMap { $0 > 0 ? $0 : nil },
+                    reasoningTokens: requests?.reasoning.value.flatMap { $0 > 0 ? $0 : nil },
                     standardCostUSD: hasModeSplit ? rowCost?.optionalStandardCostUSD : nil,
                     priorityCostUSD: hasModeSplit ? rowCost?.optionalPriorityCostUSD : nil,
                     standardTokens: hasModeSplit ? rowCost?.optionalStandardTokens : nil,
@@ -201,7 +205,7 @@ extension CostUsageScanner {
         dayTokens.merge(dayOutput)
         let dayTotal = dayTokens.value
         let entryCost = dayCostSeen && dayCost.isFinite ? dayCost : nil
-        return CostUsageDailyReport.Entry(
+        var entry = CostUsageDailyReport.Entry(
             date: day,
             inputTokens: dayInput.value,
             outputTokens: dayOutput.value,
@@ -216,6 +220,9 @@ extension CostUsageScanner {
                 : entryCost == nil && (dayTotal ?? 1) > 0 ? 1 : nil,
             unmeteredRequestCount: unmetered > 0 ? unmetered : nil,
             pricedRequestCount: dayUnpricedRequests > 0 && entryCost != nil ? dayPricedRequests : nil)
+        cacheSavings.isPartial = cacheSavings.isPartial || unmetered > 0
+        entry.cacheSavings = cacheSavings
+        return entry
     }
 }
 

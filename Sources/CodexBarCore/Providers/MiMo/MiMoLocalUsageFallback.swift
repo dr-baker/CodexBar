@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local tracker fallback for MiMo when Xiaomi platform.xiaomimimo.com cookie is unavailable.
+/// Local tracker fallback for MiMo when the MiMo console cookie is unavailable.
 ///
 /// Reads the JSON cache produced by `Scripts/mimo-usage.py` which scans
 /// `~/.claude-envs/mimo/.claude/projects/**/*.jsonl` and aggregates token usage
@@ -29,10 +29,6 @@ public enum MiMoLocalUsageFallback {
 
     public static func cacheExists(environment: [String: String]) -> Bool {
         FileManager.default.fileExists(atPath: self.cachePath(environment: environment))
-    }
-
-    public static func snapshot(now: Date = Date()) -> MiMoUsageSnapshot? {
-        self.snapshot(cachePath: self.defaultCachePath(), now: now)
     }
 
     public static func snapshot(cachePath: String, now: Date = Date()) -> MiMoUsageSnapshot? {

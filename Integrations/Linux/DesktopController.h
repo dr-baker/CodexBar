@@ -23,6 +23,7 @@ class DesktopController : public QObject {
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool costBusy READ costBusy NOTIFY changed)
+    Q_PROPERTY(bool costRetryPending READ costRetryPending NOTIFY changed)
     Q_PROPERTY(bool stale READ stale NOTIFY changed)
     Q_PROPERTY(QString updated READ updated NOTIFY changed)
 
@@ -41,8 +42,11 @@ public:
     QString costError() const { return m_costError; }
     QString configError() const { return m_configError; }
     QString summary() const { return m_summary; }
+    // Rows the tray meter draws for the first provider; see headlineRows in Shared/Usage.js.
+    QVariantList trayWindows() const { return m_trayWindows; }
     bool busy() const { return m_usageBatch || m_usage.state() != QProcess::NotRunning; }
     bool costBusy() const { return m_cost.state() != QProcess::NotRunning; }
+    bool costRetryPending() const { return m_costRetry.isActive(); }
     bool stale() const;
     QString updated() const;
     Q_INVOKABLE void refresh();
@@ -51,6 +55,7 @@ public:
     Q_INVOKABLE bool saveSettings(const QVariantMap &changes);
     Q_INVOKABLE void copySummary();
     Q_INVOKABLE void fitQuickView(QWindow *window, bool compact);
+    Q_INVOKABLE void updateQuickViewMask(QWindow *window, bool compact);
     QJsonObject snapshot() const;
 
 signals:
@@ -69,11 +74,14 @@ private:
     void nextProvider();
     void loadProviders();
     void updateLabels();
-    QTimer m_poll, m_clock;
+    QTimer m_poll, m_clock, m_costRetry;
+    int m_costRetriesLeft = 0;
+    void scanCosts();
     QLocalServer m_server;
     QVariantMap m_settings;
     QVariantList m_entries, m_spending;
     QJsonArray m_barEntries;
+    QVariantList m_trayWindows;
     QString m_configPath, m_error, m_costError, m_configError, m_summary;
     qint64 m_updated = 0, m_costUpdated = 0, m_costRequested = 0;
     int m_generation = 0;

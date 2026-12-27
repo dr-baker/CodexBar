@@ -42,13 +42,7 @@ struct ProviderChangelogLinkTests {
         suite: String,
         changelogLinksEnabled: Bool = false) -> MenuDescriptor
     {
-        let defaults = UserDefaults(testSuite: suite)!
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: suite)
         settings.statusChecksEnabled = false
         settings.providerChangelogLinksEnabled = changelogLinksEnabled
 
@@ -62,7 +56,6 @@ struct ProviderChangelogLinkTests {
         return MenuDescriptor.build(
             provider: provider,
             store: store,
-            settings: settings,
             account: fetcher.loadAccountInfo(),
             updateReady: false,
             includeContextualActions: true)

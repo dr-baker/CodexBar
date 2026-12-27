@@ -40,19 +40,6 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
             browserDetection: BrowserDetection(cacheTTL: 0))
     }
 
-    private func makeCredentialsData(accessToken: String) -> Data {
-        let expiresAt = Int(Date(timeIntervalSinceNow: 3600).timeIntervalSince1970 * 1000)
-        return Data("""
-        {
-          "claudeAiOauth": {
-            "accessToken": "\(accessToken)",
-            "expiresAt": \(expiresAt),
-            "scopes": ["user:profile"]
-          }
-        }
-        """.utf8)
-    }
-
     // MARK: - Consent choke point
 
     @Test
@@ -87,10 +74,8 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
     // MARK: - Consent storage
 
     @Test
-    func `stored consent defaults to off and honors an explicit opt in`() throws {
-        let suiteName = "codexbar-consent-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suiteName))
-        defer { defaults.removeTestDomain(forName: suiteName) }
+    func `stored consent defaults to off and honors an explicit opt in`() {
+        let defaults = InMemoryUserDefaults()
 
         #expect(ClaudeOAuthDirectKeychainReadConsent.isGranted(userDefaults: defaults) == false)
         defaults.set(true, forKey: ClaudeOAuthDirectKeychainReadConsent.userDefaultsKey)
@@ -162,11 +147,11 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
             accountOrganization: nil,
             loginMethod: nil,
             rawText: nil)
-        let degraded = ClaudeOAuthFetchStrategy._snapshotForTesting(from: usage, dataConfidence: .percentOnly)
+        let degraded = ClaudeOAuthFetchStrategy.snapshot(from: usage, dataConfidence: .percentOnly)
         #expect(degraded.dataConfidence == .percentOnly)
         let card = ClaudeUsageDetailTestSupport.model(snapshot: degraded)
         #expect(card.usageNotes == [L("claude_limited_usage_detail")])
-        let oauth = ClaudeOAuthFetchStrategy._snapshotForTesting(from: usage)
+        let oauth = ClaudeOAuthFetchStrategy.snapshot(from: usage)
         #expect(oauth.dataConfidence == .unknown)
         #expect(ClaudeUsageDetailTestSupport.model(snapshot: oauth).usageNotes.isEmpty)
     }
@@ -175,15 +160,8 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
 
     @Test
     @MainActor
-    func `revoking consent drops codexbar cached claude credentials and reroutes to the cli fallback`() throws {
-        let suite = "codexbar-consent-revocation-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `revoking consent drops codexbar cached claude credentials and reroutes to the cli fallback`() {
+        let settings = testSettingsStore(suiteName: "codexbar-consent-revocation")
 
         let memory = ClaudeOAuthCredentialsStore.MemoryCacheStore()
         let revocationStore = ClaudeOAuthCredentialsStore.DirectKeychainReadConsentRevocationMarkerStore()
@@ -225,15 +203,8 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
 
     @Test
     @MainActor
-    func `revoking consent retires cached credentials for every claude config profile`() throws {
-        let suite = "codexbar-consent-multi-profile-revocation-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `revoking consent retires cached credentials for every claude config profile`() {
+        let settings = testSettingsStore(suiteName: "codexbar-consent-multi-profile-revocation")
         let service = "com.steipete.codexbar.cache.consent-tests.\(UUID().uuidString)"
         let pendingStore = ClaudeOAuthCredentialsStore.PendingCacheClearMemoryStore()
         let revocationStore = ClaudeOAuthCredentialsStore.DirectKeychainReadConsentRevocationMarkerStore()
@@ -262,14 +233,14 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
                                 KeychainCacheStore.store(
                                     key: keyA,
                                     entry: ClaudeOAuthCredentialsStore.CacheEntry(
-                                        data: self.makeCredentialsData(accessToken: "profile-a-token"),
+                                        data: ClaudeCredentialTestFixture.data(accessToken: "profile-a-token"),
                                         storedAt: Date(),
                                         owner: .claudeCLI,
                                         profileIdentifier: profileA))
                                 KeychainCacheStore.store(
                                     key: keyB,
                                     entry: ClaudeOAuthCredentialsStore.CacheEntry(
-                                        data: self.makeCredentialsData(accessToken: "profile-b-token"),
+                                        data: ClaudeCredentialTestFixture.data(accessToken: "profile-b-token"),
                                         storedAt: Date(),
                                         owner: .claudeCLI,
                                         profileIdentifier: profileB))

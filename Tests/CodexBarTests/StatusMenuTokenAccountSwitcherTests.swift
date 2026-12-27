@@ -148,9 +148,7 @@ final class StatusMenuTokenAccountSwitcherTests: XCTestCase {
 
         let selectionTask = try XCTUnwrap(switcher._test_select(index: 1))
         XCTAssertEqual(settings.tokenAccountsData(for: .claude)?.clampedActiveIndex(), 1)
-        for _ in 0..<40 {
-            await Task.yield()
-        }
+        await yieldForPendingTasks(40)
         let startedBeforeDrain = await blocker.startedCallCount()
         XCTAssertEqual(startedBeforeDrain, 1)
 
@@ -494,34 +492,34 @@ final class StatusMenuTokenAccountSwitcherTests: XCTestCase {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.multiAccountMenuLayout = .segmented
-        self.enableOnly(.antigravity, settings)
-        settings.addTokenAccount(provider: .antigravity, label: "Primary", token: "p1")
-        settings.addTokenAccount(provider: .antigravity, label: "Secondary", token: "p2")
-        settings.setActiveTokenAccountIndex(0, for: .antigravity)
+        self.enableOnly(.claude, settings)
+        settings.addTokenAccount(provider: .claude, label: "Primary", token: "p1")
+        settings.addTokenAccount(provider: .claude, label: "Secondary", token: "p2")
+        settings.setActiveTokenAccountIndex(0, for: .claude)
 
         let store = UsageStore(
             fetcher: UsageFetcher(),
             browserDetection: BrowserDetection(cacheTTL: 0),
             settings: settings)
-        self.installRotatingProvider(on: store, provider: .antigravity, rotatedToken: "n1")
+        self.installRotatingProvider(on: store, provider: .claude, rotatedToken: "n1")
 
-        await store.refreshProvider(.antigravity)
-        let accountsAfterPrimaryRefresh = settings.tokenAccounts(for: .antigravity)
+        await store.refreshProvider(.claude)
+        let accountsAfterPrimaryRefresh = settings.tokenAccounts(for: .claude)
         XCTAssertEqual(accountsAfterPrimaryRefresh[0].token, "n1")
-        XCTAssertEqual(store.snapshot(for: .antigravity)?.primary?.usedPercent, 37)
+        XCTAssertEqual(store.snapshot(for: .claude)?.primary?.usedPercent, 37)
         XCTAssertEqual(
-            store.accountSnapshots[.antigravity]?.first?.cacheKey,
-            store.tokenAccountSnapshotCacheKey(provider: .antigravity, account: accountsAfterPrimaryRefresh[0]))
+            store.accountSnapshots[.claude]?.first?.cacheKey,
+            store.tokenAccountSnapshotCacheKey(provider: .claude, account: accountsAfterPrimaryRefresh[0]))
 
-        settings.setActiveTokenAccountIndex(1, for: .antigravity)
-        await store.refreshProvider(.antigravity)
-        settings.setActiveTokenAccountIndex(0, for: .antigravity)
+        settings.setActiveTokenAccountIndex(1, for: .claude)
+        await store.refreshProvider(.claude)
+        settings.setActiveTokenAccountIndex(0, for: .claude)
         store.activateCachedTokenAccountSnapshot(
-            provider: .antigravity,
+            provider: .claude,
             accountID: accountsAfterPrimaryRefresh[0].id)
 
-        XCTAssertEqual(store.snapshot(for: .antigravity)?.primary?.usedPercent, 37)
-        XCTAssertEqual(store.accountSnapshots[.antigravity]?.count, 2)
+        XCTAssertEqual(store.snapshot(for: .claude)?.primary?.usedPercent, 37)
+        XCTAssertEqual(store.accountSnapshots[.claude]?.count, 2)
     }
 
     func test_tokenAccountUpdaterDropsWritebackWhenCredentialChangedDuringFetch() async throws {
@@ -530,26 +528,26 @@ final class StatusMenuTokenAccountSwitcherTests: XCTestCase {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.multiAccountMenuLayout = .segmented
-        self.enableOnly(.antigravity, settings)
-        settings.addTokenAccount(provider: .antigravity, label: "Primary", token: "p1")
-        settings.setActiveTokenAccountIndex(0, for: .antigravity)
-        let accountID = try XCTUnwrap(settings.tokenAccounts(for: .antigravity).first?.id)
+        self.enableOnly(.claude, settings)
+        settings.addTokenAccount(provider: .claude, label: "Primary", token: "p1")
+        settings.setActiveTokenAccountIndex(0, for: .claude)
+        let accountID = try XCTUnwrap(settings.tokenAccounts(for: .claude).first?.id)
 
         let store = UsageStore(
             fetcher: UsageFetcher(),
             browserDetection: BrowserDetection(cacheTTL: 0),
             settings: settings)
-        self.installRotatingProvider(on: store, provider: .antigravity, rotatedToken: "n1") {
+        self.installRotatingProvider(on: store, provider: .claude, rotatedToken: "n1") {
             // Simulate the user re-authorizing the account while a fetch is in flight.
             await MainActor.run {
-                settings.updateTokenAccount(provider: .antigravity, accountID: accountID, token: "edited-mid-run")
+                settings.updateTokenAccount(provider: .claude, accountID: accountID, token: "edited-mid-run")
             }
         }
 
-        await store.refreshProvider(.antigravity)
+        await store.refreshProvider(.claude)
 
         // The writeback must not clobber the credential saved during the fetch.
-        XCTAssertEqual(settings.tokenAccounts(for: .antigravity).first?.token, "edited-mid-run")
+        XCTAssertEqual(settings.tokenAccounts(for: .claude).first?.token, "edited-mid-run")
     }
 
     func test_tokenAccountSwitchDefersOpenMenuRebuildUntilAfterSwitcherAction() async throws {
@@ -601,17 +599,15 @@ final class StatusMenuTokenAccountSwitcherTests: XCTestCase {
         let selectionTask = try XCTUnwrap(switcher._test_select(index: 1))
 
         XCTAssertEqual(rebuildCount, 0)
-        for _ in 0..<20 where rebuildCount == 0 {
-            await Task.yield()
-        }
+        let firstRebuild = await pollUntil { rebuildCount > 0 }
+        XCTAssertTrue(firstRebuild)
         XCTAssertEqual(rebuildCount, 1)
 
         await blocker.waitUntilStarted(count: 1)
         await blocker.resumeAll(with: .success(self.snapshot(percent: 17)))
         await selectionTask.value
-        for _ in 0..<20 where rebuildCount < 2 {
-            await Task.yield()
-        }
+        let secondRebuild = await pollUntil { rebuildCount >= 2 }
+        XCTAssertTrue(secondRebuild)
         XCTAssertEqual(rebuildCount, 2)
     }
 
@@ -1058,47 +1054,24 @@ private enum RotatingTokenAccountTestError: Error {
 }
 
 private actor BlockingTokenAccountFetchStrategy {
-    private var waiters: [CheckedContinuation<Result<UsageSnapshot, Error>, Never>] = []
-    private var startedWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private var resolvedResult: Result<UsageSnapshot, Error>?
-    private var startedCount = 0
+    private let gate = TestGate()
+    private var result: Result<UsageSnapshot, Error>?
 
     func awaitResult() async throws -> UsageSnapshot {
-        if let resolvedResult {
-            self.startedCount += 1
-            self.resumeStartedWaiters()
-            return try resolvedResult.get()
-        }
-        let result = await withCheckedContinuation { continuation in
-            self.waiters.append(continuation)
-            self.startedCount += 1
-            self.resumeStartedWaiters()
-        }
-        return try result.get()
+        await self.gate.wait()
+        let result = self.result
+        return try XCTUnwrap(result).get()
     }
 
-    func waitUntilStarted(count: Int) async {
-        if self.startedCount >= count {
-            return
-        }
-        await withCheckedContinuation { continuation in
-            self.startedWaiters.append((count: count, continuation: continuation))
-        }
+    func waitUntilStarted(count: Int, file: StaticString = #filePath, line: UInt = #line) async {
+        let arrived = await pollUntil { self.gate.arrivals >= count }
+        XCTAssertTrue(arrived, "Expected \(count) token fetches", file: file, line: line)
     }
 
-    func startedCallCount() -> Int {
-        self.startedCount
-    }
+    func startedCallCount() -> Int { self.gate.arrivals }
 
     func resumeAll(with result: Result<UsageSnapshot, Error>) {
-        self.resolvedResult = result
-        self.waiters.forEach { $0.resume(returning: result) }
-        self.waiters.removeAll()
-    }
-
-    private func resumeStartedWaiters() {
-        let ready = self.startedWaiters.filter { self.startedCount >= $0.count }
-        self.startedWaiters.removeAll { self.startedCount >= $0.count }
-        ready.forEach { $0.continuation.resume() }
+        self.result = result
+        self.gate.open()
     }
 }

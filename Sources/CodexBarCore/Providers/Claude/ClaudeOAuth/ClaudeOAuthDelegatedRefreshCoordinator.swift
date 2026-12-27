@@ -180,7 +180,7 @@ public enum ClaudeOAuthDelegatedRefreshCoordinator {
         #endif
         let task = Task.detached(priority: .utility) {
             #if DEBUG
-            return await ClaudeOAuthKeychainPromptPreference.withTaskOverrideForTesting(configuration.promptMode) {
+            await ClaudeOAuthKeychainPromptPreference.withTaskOverrideForTesting(configuration.promptMode) {
                 await ClaudeOAuthCredentialsStore.withSecurityCLIReadOverrideForTesting(securityCLIReadOverride) {
                     await self.performAttempt(
                         now: now,
@@ -209,85 +209,85 @@ public enum ClaudeOAuthDelegatedRefreshCoordinator {
         configuration: AttemptConfiguration,
         state: AttemptStateStorage) async -> AttemptResult
     {
-        let profileIdentifier = configuration.profileIdentifier
+        await ClaudeOAuthCredentialsStore.$claudeKeychainService.withValue(
+            ClaudeOAuthCredentialsStore.keychainServiceName(environment: configuration.environment))
+        {
+            let profileIdentifier = configuration.profileIdentifier
 
-        guard self.isClaudeCLIAvailable(environment: configuration.environment, configuration: configuration) else {
-            self.log.info("Claude OAuth delegated refresh skipped: claude CLI unavailable")
-            return AttemptResult(.cliUnavailable)
-        }
+            guard self.isClaudeCLIAvailable(environment: configuration.environment, configuration: configuration)
+            else {
+                self.log.info("Claude OAuth delegated refresh skipped: claude CLI unavailable")
+                return AttemptResult(.cliUnavailable)
+            }
 
-        // Atomically reserve an attempt under the lock so concurrent callers don't race past isInCooldown() and start
-        // multiple touches/poll loops.
-        guard self.reserveAttemptIfNotInCooldown(
-            now: now,
-            bypassCooldown: true,
-            profileIdentifier: profileIdentifier,
-            state: state)
-        else {
-            self.log.debug("Claude OAuth delegated refresh skipped by cooldown")
-            return AttemptResult(.skippedByCooldown)
-        }
-
-        let baseline = self.currentKeychainChangeObservationBaseline(
-            readStrategy: configuration.readStrategy,
-            keychainAccessDisabled: configuration.keychainAccessDisabled,
-            configuration: configuration)
-        var touchError: Error?
-
-        do {
-            try await self.touchOAuthAuthPath(
-                timeout: timeout,
-                environment: configuration.environment,
-                configuration: configuration)
-        } catch {
-            touchError = error
-        }
-
-        // "Touch succeeded" must mean we actually observed the Claude keychain entry change.
-        // Otherwise we end up in a long cooldown with still-expired credentials.
-        let changed = await self.waitForClaudeKeychainChange(
-            from: baseline,
-            readStrategy: configuration.readStrategy,
-            keychainAccessDisabled: configuration.keychainAccessDisabled,
-            configuration: configuration,
-            timeout: min(max(timeout, 1), 2))
-        if changed {
             self.recordAttempt(
                 now: now,
-                cooldown: self.defaultCooldownInterval,
+                cooldown: self.shortCooldownInterval,
                 profileIdentifier: profileIdentifier,
                 state: state)
-            self.log.info("Claude OAuth delegated refresh touch succeeded")
-            return AttemptResult(.attemptedSucceeded)
-        }
 
-        // A touch *error* deliberately stays retryable even when nothing is readable: the error may be transient,
-        // and on older Claude Code a retried touch can still create the credentials file. Only the
-        // completes-cleanly-but-unobservable variant is provably terminal.
-        let unreadable = touchError == nil
-            && self.isRefreshResultUnreadable(configuration: configuration)
-        self.recordAttempt(
-            now: now,
-            cooldown: unreadable ? self.defaultCooldownInterval : self.shortCooldownInterval,
-            profileIdentifier: profileIdentifier,
-            state: state)
-        if unreadable {
-            self.log.warning("Claude OAuth delegated refresh produced no readable credential source")
-            return AttemptResult(
-                .attemptedFailed("No readable Claude credential source after the Claude CLI touch."),
-                isUnreadableAfterRefresh: true)
-        }
-        if let touchError {
-            let errorType = String(describing: type(of: touchError))
-            self.log.warning(
-                "Claude OAuth delegated refresh touch failed",
-                metadata: ["errorType": errorType])
-            self.log.debug("Claude OAuth delegated refresh touch error: \(touchError.localizedDescription)")
-            return AttemptResult(.attemptedFailed(touchError.localizedDescription))
-        }
+            let baseline = self.currentKeychainChangeObservationBaseline(
+                readStrategy: configuration.readStrategy,
+                keychainAccessDisabled: configuration.keychainAccessDisabled,
+                configuration: configuration)
+            var touchError: Error?
 
-        self.log.warning("Claude OAuth delegated refresh touch did not update Claude keychain")
-        return AttemptResult(.attemptedFailed("Claude keychain did not update after Claude CLI touch."))
+            do {
+                try await self.touchOAuthAuthPath(
+                    timeout: timeout,
+                    environment: configuration.environment,
+                    configuration: configuration)
+            } catch {
+                touchError = error
+            }
+
+            // "Touch succeeded" must mean we actually observed the Claude keychain entry change.
+            // Otherwise we end up in a long cooldown with still-expired credentials.
+            let changed = await self.waitForClaudeKeychainChange(
+                from: baseline,
+                readStrategy: configuration.readStrategy,
+                keychainAccessDisabled: configuration.keychainAccessDisabled,
+                configuration: configuration,
+                timeout: min(max(timeout, 1), 2))
+            if changed {
+                self.recordAttempt(
+                    now: now,
+                    cooldown: self.defaultCooldownInterval,
+                    profileIdentifier: profileIdentifier,
+                    state: state)
+                self.log.info("Claude OAuth delegated refresh touch succeeded")
+                return AttemptResult(.attemptedSucceeded)
+            }
+
+            // A touch *error* deliberately stays retryable even when nothing is readable: the error may be
+            // transient,
+            // and on older Claude Code a retried touch can still create the credentials file. Only the
+            // completes-cleanly-but-unobservable variant is provably terminal.
+            let unreadable = touchError == nil
+                && self.isRefreshResultUnreadable(configuration: configuration)
+            self.recordAttempt(
+                now: now,
+                cooldown: unreadable ? self.defaultCooldownInterval : self.shortCooldownInterval,
+                profileIdentifier: profileIdentifier,
+                state: state)
+            if unreadable {
+                self.log.warning("Claude OAuth delegated refresh produced no readable credential source")
+                return AttemptResult(
+                    .attemptedFailed("No readable Claude credential source after the Claude CLI touch."),
+                    isUnreadableAfterRefresh: true)
+            }
+            if let touchError {
+                let errorType = String(describing: type(of: touchError))
+                self.log.warning(
+                    "Claude OAuth delegated refresh touch failed",
+                    metadata: ["errorType": errorType])
+                self.log.debug("Claude OAuth delegated refresh touch error: \(touchError.localizedDescription)")
+                return AttemptResult(.attemptedFailed(touchError.localizedDescription))
+            }
+
+            self.log.warning("Claude OAuth delegated refresh touch did not update Claude keychain")
+            return AttemptResult(.attemptedFailed("Claude keychain did not update after Claude CLI touch."))
+        }
     }
 
     public static func isInCooldown(
@@ -403,8 +403,7 @@ public enum ClaudeOAuthDelegatedRefreshCoordinator {
                 // /usr/bin/security output only.
                 // If baseline capture failed (nil), treat observation as inconclusive and do not infer a change from
                 // a later successful read.
-                guard let dataBefore else { return false }
-                guard let current = self.currentClaudeKeychainDataViaSecurityCLIForObservation(
+                guard let dataBefore, let current = self.currentClaudeKeychainDataViaSecurityCLIForObservation(
                     readStrategy: readStrategy,
                     keychainAccessDisabled: keychainAccessDisabled,
                     interaction: .background)
@@ -445,12 +444,6 @@ public enum ClaudeOAuthDelegatedRefreshCoordinator {
         return ClaudeOAuthCredentialsStore.currentClaudeKeychainFingerprintWithoutPromptForAuthGate()
     }
 
-    private static func currentClaudeKeychainFingerprintForObservation() -> ClaudeOAuthCredentialsStore
-        .ClaudeKeychainFingerprint?
-    {
-        self.currentClaudeKeychainFingerprintForObservation(configuration: nil)
-    }
-
     private static func currentClaudeKeychainFingerprintForObservation(
         configuration: AttemptConfiguration?) -> ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint?
     {
@@ -482,8 +475,8 @@ public enum ClaudeOAuthDelegatedRefreshCoordinator {
     }
 
     private static func isRefreshResultUnreadable(configuration: AttemptConfiguration) -> Bool {
-        guard !configuration.keychainReadAllowed else { return false }
-        guard !configuration.hasSelectedProfileOAuthCredentialsFile else { return false }
+        guard !configuration.keychainReadAllowed,
+              !configuration.hasSelectedProfileOAuthCredentialsFile else { return false }
         // Ask again: the captured value predates the touch, which on older Claude Code writes the file itself.
         return !ClaudeOAuthCredentialsStore.hasSelectedProfileOAuthCredentialsFile(
             environment: configuration.environment)
@@ -518,41 +511,6 @@ public enum ClaudeOAuthDelegatedRefreshCoordinator {
             cooldown,
             forKey: self.profileKey(self.cooldownIntervalDefaultsKey, profileIdentifier: profileIdentifier))
         self.removeLegacyCooldownIfDefaultProfile(profileIdentifier, defaults: defaults)
-    }
-
-    private static func reserveAttemptIfNotInCooldown(
-        now: Date,
-        bypassCooldown: Bool,
-        profileIdentifier: String,
-        state: AttemptStateStorage) -> Bool
-    {
-        state.lock.lock()
-        defer { state.lock.unlock() }
-        self.loadCooldownIfNeededLocked(profileIdentifier: profileIdentifier, state: state)
-
-        let profileState = state.cooldownByProfile[profileIdentifier]
-        let cooldown = profileState?.interval ?? self.defaultCooldownInterval
-        if !bypassCooldown,
-           let lastAttemptAt = profileState?.lastAttemptAt,
-           now.timeIntervalSince(lastAttemptAt) < cooldown
-        {
-            return false
-        }
-
-        // Reserve with a short cooldown; the final outcome will extend or keep it short.
-        state.cooldownByProfile[profileIdentifier] = CooldownState(
-            lastAttemptAt: now,
-            interval: self.shortCooldownInterval)
-        guard state.persistsCooldown else { return true }
-        let defaults = state.defaults ?? .standard
-        defaults.set(
-            now.timeIntervalSince1970,
-            forKey: self.profileKey(self.cooldownDefaultsKey, profileIdentifier: profileIdentifier))
-        defaults.set(
-            self.shortCooldownInterval,
-            forKey: self.profileKey(self.cooldownIntervalDefaultsKey, profileIdentifier: profileIdentifier))
-        self.removeLegacyCooldownIfDefaultProfile(profileIdentifier, defaults: defaults)
-        return true
     }
 
     private static func loadCooldownIfNeededLocked(

@@ -139,13 +139,14 @@ struct ProviderPluginTransportTests {
                 Error,
             >) in
                 worker.fetch(
-                    settings: [:],
-                    secrets: [:],
-                    now: Date(),
-                    timeZone: .current,
-                    contextOptions: .production,
-                    cookieResolver: nil,
-                    instanceCookieResolver: nil,
+                    ProviderPluginFetchInput(
+                        settings: [:],
+                        secrets: [:],
+                        now: Date(),
+                        timeZone: .current,
+                        contextOptions: .production,
+                        cookieResolver: nil,
+                        instanceCookieResolver: nil),
                     completion: { continuation.resume(with: $0) })
             }
         }
@@ -172,6 +173,21 @@ struct ProviderPluginTransportTests {
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(await iterator.next() == "cancelled")
         continuation.finish()
+    }
+
+    @Test(arguments: Self.engines)
+    func `completed fetch cancels its watchdog`(engine: ProviderPluginEngineKind) async throws {
+        let (stopped, signal) = AsyncStream<Bool>.makeStream()
+        defer { signal.finish() }
+        var options = ProviderPluginContextOptions.production
+        options.waitForFetchDeadline = { _ in
+            defer { signal.yield(Task.isCancelled) }
+            try await Task.sleep(for: .seconds(5))
+        }
+        let runtime = try Self.runtime(engine, body: "return {empty: true};", contextOptions: options)
+        _ = try await runtime.fetchUsage()
+        var iterator = stopped.makeAsyncIterator()
+        #expect(await iterator.next() == true)
     }
 
     @Test(arguments: Self.engines)

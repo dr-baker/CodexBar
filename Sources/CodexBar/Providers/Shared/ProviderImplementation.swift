@@ -14,9 +14,6 @@ protocol ProviderImplementation: Sendable {
     func presentation(context: ProviderPresentationContext) -> ProviderPresentation
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore)
-
-    @MainActor
     func isAvailable(context: ProviderAvailabilityContext) -> Bool
 
     @MainActor
@@ -91,11 +88,6 @@ protocol ProviderImplementation: Sendable {
     @MainActor
     func applyTokenAccountCookieSource(settings: SettingsStore)
 
-    /// Optional provider-specific menu entries for the usage section.
-    @MainActor
-    func appendUsageMenuEntries(
-        context: ProviderMenuUsageContext, entries: inout [ProviderMenuEntry])
-
     /// Optional provider-specific menu entries for the actions section.
     @MainActor
     func appendActionMenuEntries(
@@ -122,22 +114,14 @@ extension ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        guard ProviderDescriptorRegistry.descriptor(for: self.id).settingsSection.cookieContribution != nil else {
-            return
-        }
-        _ = settings.resolvedCookieSource(provider: self.id, fallback: .auto)
-        _ = settings[providerConfig: self.id, field: .cookieHeader]
-    }
-
-    @MainActor
     func isAvailable(context _: ProviderAvailabilityContext) -> Bool {
         true
     }
 
     @MainActor
-    func defaultSourceLabel(context _: ProviderSourceLabelContext) -> String? {
-        nil
+    func defaultSourceLabel(context: ProviderSourceLabelContext) -> String? {
+        guard context.settings.providerConfig(for: self.id)?.source != nil else { return nil }
+        return context.store.sourceMode(for: self.id).rawValue
     }
 
     @MainActor
@@ -146,8 +130,10 @@ extension ProviderImplementation {
     }
 
     @MainActor
-    func sourceMode(context _: ProviderSourceModeContext) -> ProviderSourceMode {
-        .auto
+    func sourceMode(context: ProviderSourceModeContext) -> ProviderSourceMode {
+        guard let stored = context.settings.providerConfig(for: self.id)?.source else { return .auto }
+        let supported = ProviderDescriptorRegistry.descriptor(for: self.id).fetchPlan.sourceModes
+        return supported.contains(stored) ? stored : .auto
     }
 
     func detectVersion(context: ProviderVersionContext) async -> String? {
@@ -232,11 +218,13 @@ extension ProviderImplementation {
     }
 
     @MainActor
-    func applyTokenAccountCookieSource(settings _: SettingsStore) {}
-
-    @MainActor
-    func appendUsageMenuEntries(
-        context _: ProviderMenuUsageContext, entries _: inout [ProviderMenuEntry]) {}
+    func applyTokenAccountCookieSource(settings: SettingsStore) {
+        guard let account = settings.selectedTokenAccount(for: self.id),
+              let support = TokenAccountSupportCatalog.support(for: self.id),
+              support.isPassive(account, cookieSource: settings.providerConfig(for: self.id)?.cookieSource)
+        else { return }
+        settings.setCookieSource(.manual, provider: self.id)
+    }
 
     @MainActor
     func appendActionMenuEntries(

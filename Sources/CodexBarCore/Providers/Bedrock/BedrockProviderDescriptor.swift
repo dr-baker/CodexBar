@@ -39,8 +39,6 @@ public enum BedrockProviderDescriptor {
                 cliName: "bedrock",
                 defaultEnabled: false,
                 widgetSelectable: false,
-                isPrimaryProvider: false,
-                usesAccountFallback: false,
                 debugLogUnavailableMessage: "Bedrock debug log not yet implemented",
                 dashboardURL: "https://console.aws.amazon.com/bedrock",
                 statusPageURL: nil,
@@ -122,12 +120,7 @@ struct BedrockAPIFetchStrategy: ProviderFetchStrategy {
     let kind: ProviderFetchKind = .apiToken
 
     func isAvailable(_ context: ProviderFetchContext) async -> Bool {
-        switch BedrockSettingsReader.authMode(environment: context.env) {
-        case .keys:
-            BedrockSettingsReader.hasCredentials(environment: context.env)
-        case .profile:
-            BedrockSettingsReader.profile(environment: context.env) != nil
-        }
+        BedrockSettingsReader.hasCredentials(environment: context.env)
     }
 
     func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
@@ -144,9 +137,5 @@ struct BedrockAPIFetchStrategy: ProviderFetchStrategy {
         return self.makeResult(
             usage: usage.toUsageSnapshot(),
             sourceLabel: "api")
-    }
-
-    func shouldFallback(on _: any Error, context _: ProviderFetchContext) -> Bool {
-        false
     }
 }

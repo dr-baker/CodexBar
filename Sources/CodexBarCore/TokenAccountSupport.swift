@@ -12,9 +12,7 @@ public struct TokenAccountSupport: Sendable {
     public let injection: TokenAccountInjection
     public let requiresManualCookieSource: Bool
     public let cookieName: String?
-    public let environmentKeysToScrub: [String]
     public let minimumDelayBetweenAccountRefreshes: Duration?
-    public let selectedAccountRequiresManualCookieSource: Bool
     public let passiveSourceModes: [ProviderSourceMode]
     public let clearsAPIKeyOnMutation: Bool
     public let showsOrganizationField: Bool
@@ -33,7 +31,6 @@ public struct TokenAccountSupport: Sendable {
         cookieName: String?,
         environmentKeysToScrub: [String] = [],
         minimumDelayBetweenAccountRefreshes: Duration? = nil,
-        selectedAccountRequiresManualCookieSource: Bool = false,
         passiveSourceModes: [ProviderSourceMode] = [],
         clearsAPIKeyOnMutation: Bool = false,
         showsOrganizationField: Bool = false,
@@ -49,9 +46,7 @@ public struct TokenAccountSupport: Sendable {
         self.injection = injection
         self.requiresManualCookieSource = requiresManualCookieSource
         self.cookieName = cookieName
-        self.environmentKeysToScrub = environmentKeysToScrub
         self.minimumDelayBetweenAccountRefreshes = minimumDelayBetweenAccountRefreshes
-        self.selectedAccountRequiresManualCookieSource = selectedAccountRequiresManualCookieSource
         self.passiveSourceModes = passiveSourceModes
         self.clearsAPIKeyOnMutation = clearsAPIKeyOnMutation
         self.showsOrganizationField = showsOrganizationField
@@ -62,8 +57,9 @@ public struct TokenAccountSupport: Sendable {
             return [key: token]
         }
         self.environmentScrubber = environmentScrubber ?? { environment, _ in
-            guard case let .environment(key) = injection else { return }
-            environment.removeValue(forKey: key)
+            if case let .environment(key) = injection {
+                environment.removeValue(forKey: key)
+            }
             for key in environmentKeysToScrub {
                 environment.removeValue(forKey: key)
             }
@@ -77,6 +73,12 @@ public struct TokenAccountSupport: Sendable {
             }
             return "\(cookieName)=\(trimmed)"
         }
+    }
+
+    /// Mixed account lists can also hold config directories or keys projected into the environment.
+    package func isPassive(_ account: ProviderTokenAccount, cookieSource: ProviderCookieSource?) -> Bool {
+        cookieSource == .auto && self.requiresManualCookieSource &&
+            account.claudeConfigDirectory == nil && self.envOverride(token: account.token) == nil
     }
 
     public func envOverride(token: String) -> [String: String]? {
@@ -114,10 +116,6 @@ public enum TokenAccountSupportCatalog {
             return token.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return support.normalizedCookieHeader(token: token)
-    }
-
-    public static func isClaudeOAuthToken(_ token: String) -> Bool {
-        ClaudeCredentialRouting.resolve(tokenAccountToken: token, manualCookieHeader: nil).isOAuth
     }
 
     public static func normalizedCookieHeader(_ token: String, support: TokenAccountSupport) -> String {

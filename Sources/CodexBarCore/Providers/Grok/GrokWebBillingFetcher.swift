@@ -7,11 +7,6 @@ import FoundationNetworking
 public struct GrokProductUsage: Sendable, Equatable {
     public let product: String
     public let usedPercent: Double
-
-    public init(product: String, usedPercent: Double) {
-        self.product = product
-        self.usedPercent = usedPercent
-    }
 }
 
 extension GrokProductUsage {
@@ -26,54 +21,28 @@ extension GrokProductUsage {
 }
 
 public struct GrokWebBillingSnapshot: Sendable, Equatable {
-    public let usedPercent: Double?
-    public let resetsAt: Date?
+    public internal(set) var usedPercent: Double?
+    public internal(set) var resetsAt: Date?
     /// Full duration measured from provider period bounds, never from time remaining until reset.
-    public let windowMinutes: Int?
-    public let subscriptionTier: String?
+    public internal(set) var windowMinutes: Int?
+    public internal(set) var subscriptionTier: String?
     /// False when `usedPercent` was inferred rather than read off the wire. The credits frame can
     /// describe a billing period while carrying no percentage field at all, and that shape is
     /// reported as 0 for the surface's own no-usage-yet contract. A caller that merges two billing
     /// surfaces must not promote such a value to a published percent.
-    public let usedPercentIsWirePublished: Bool
+    public internal(set) var usedPercentIsWirePublished = true
     /// The parser validated an active current period with an omitted proto3 usage scalar.
-    public let usedPercentIsImplicitZero: Bool
+    public internal(set) var usedPercentIsImplicitZero = false
     /// Shares compose this snapshot's credit `usedPercent` from the same payload before clamping; empty if unverified.
-    public let productUsage: [GrokProductUsage]
+    public internal(set) var productUsage: [GrokProductUsage] = []
     /// Purchased credits from the CLI proxy, denominated in USD separately from the included quota.
-    public let prepaidBalanceUSD: Double?
-
-    public init(
-        usedPercent: Double?,
-        resetsAt: Date?,
-        windowMinutes: Int? = nil,
-        subscriptionTier: String? = nil,
-        usedPercentIsWirePublished: Bool = true,
-        usedPercentIsImplicitZero: Bool = false,
-        productUsage: [GrokProductUsage] = [],
-        prepaidBalanceUSD: Double? = nil)
-    {
-        self.usedPercent = usedPercent
-        self.resetsAt = resetsAt
-        self.windowMinutes = windowMinutes
-        self.subscriptionTier = subscriptionTier
-        self.usedPercentIsWirePublished = usedPercentIsWirePublished
-        self.usedPercentIsImplicitZero = usedPercentIsImplicitZero
-        self.productUsage = productUsage
-        self.prepaidBalanceUSD = prepaidBalanceUSD
-    }
+    public internal(set) var prepaidBalanceUSD: Double?
 
     /// Overlay the CLI settings plan name. Usage percent stays on the existing credits rules.
     func applying(subscriptionTier raw: String?) -> GrokWebBillingSnapshot {
-        GrokWebBillingSnapshot(
-            usedPercent: self.usedPercent,
-            resetsAt: self.resetsAt,
-            windowMinutes: self.windowMinutes,
-            subscriptionTier: GrokPlan.displayName(from: raw) ?? self.subscriptionTier,
-            usedPercentIsWirePublished: self.usedPercentIsWirePublished,
-            usedPercentIsImplicitZero: self.usedPercentIsImplicitZero,
-            productUsage: self.productUsage,
-            prepaidBalanceUSD: self.prepaidBalanceUSD)
+        var snapshot = self
+        snapshot.subscriptionTier = GrokPlan.displayName(from: raw) ?? self.subscriptionTier
+        return snapshot
     }
 
     /// Keep period and plan metadata a second billing surface did not publish. Usage percent
@@ -81,15 +50,14 @@ public struct GrokWebBillingSnapshot: Sendable, Equatable {
     /// never backfilled from another response. Product shares compose that same payload's
     /// `usedPercent` and are never borrowed from another billing surface.
     func completing(with other: GrokWebBillingSnapshot) -> GrokWebBillingSnapshot {
-        GrokWebBillingSnapshot(
-            usedPercent: self.usedPercent,
-            resetsAt: other.resetsAt ?? self.resetsAt,
-            windowMinutes: other.resetsAt == nil ? self.windowMinutes : other.windowMinutes,
-            subscriptionTier: self.subscriptionTier ?? other.subscriptionTier,
-            usedPercentIsWirePublished: self.usedPercentIsWirePublished,
-            usedPercentIsImplicitZero: self.usedPercentIsImplicitZero,
-            productUsage: self.productUsage,
-            prepaidBalanceUSD: self.prepaidBalanceUSD ?? other.prepaidBalanceUSD)
+        var snapshot = self
+        if let resetsAt = other.resetsAt {
+            snapshot.resetsAt = resetsAt
+            snapshot.windowMinutes = other.windowMinutes
+        }
+        snapshot.subscriptionTier = self.subscriptionTier ?? other.subscriptionTier
+        snapshot.prepaidBalanceUSD = self.prepaidBalanceUSD ?? other.prepaidBalanceUSD
+        return snapshot
     }
 }
 
@@ -167,12 +135,7 @@ public enum GrokWebBillingFetcher {
         session transport: any ProviderHTTPTransport = ProviderHTTPClient.shared,
         endpoint: URL = Self.defaultEndpoint) async throws -> GrokWebBillingSnapshot
     {
-        try await self.fetch(
-            authorizationHeader: "Bearer \(credentials.accessToken)",
-            cookieHeader: nil,
-            principalType: credentials.isExpired ? nil : credentials.principalType,
-            transport: transport,
-            endpoint: endpoint)
+        try await self.fetch(credentials: credentials, cookieHeader: nil, transport: transport, endpoint: endpoint)
     }
 
     public static func fetch(
@@ -180,87 +143,52 @@ public enum GrokWebBillingFetcher {
         session transport: any ProviderHTTPTransport = ProviderHTTPClient.shared,
         endpoint: URL = Self.defaultEndpoint) async throws -> GrokWebBillingSnapshot
     {
-        try await self.fetch(
-            cookieHeader: cookieHeader,
-            credentials: nil,
-            session: transport,
-            endpoint: endpoint)
-    }
-
-    public static func fetch(
-        cookieHeader: String,
-        credentials: GrokCredentials?,
-        session transport: any ProviderHTTPTransport = ProviderHTTPClient.shared,
-        endpoint: URL = Self.defaultEndpoint) async throws -> GrokWebBillingSnapshot
-    {
-        let authorizationHeader = credentials.flatMap { credential in
-            credential.isExpired ? nil : "Bearer \(credential.accessToken)"
-        }
-        return try await self.fetch(
-            authorizationHeader: authorizationHeader,
-            cookieHeader: cookieHeader,
-            principalType: credentials.flatMap { $0.isExpired ? nil : $0.principalType },
-            transport: transport,
-            endpoint: endpoint)
+        try await self.fetch(credentials: nil, cookieHeader: cookieHeader, transport: transport, endpoint: endpoint)
     }
 
     private static func fetch(
-        authorizationHeader: String?,
+        credentials: GrokCredentials?,
         cookieHeader: String?,
-        principalType: String?,
         transport: any ProviderHTTPTransport,
         endpoint: URL) async throws -> GrokWebBillingSnapshot
     {
-        do {
-            return try await self.fetchOnce(
-                authorizationHeader: authorizationHeader,
-                cookieHeader: cookieHeader,
-                transport: transport,
-                endpoint: endpoint)
-        } catch {
-            if self.shouldRetry(error) {
-                do {
-                    return try await self.fetchOnce(
-                        authorizationHeader: authorizationHeader,
-                        cookieHeader: cookieHeader,
-                        transport: transport,
-                        endpoint: endpoint)
-                } catch {
-                    throw self.classified(error, principalType: principalType)
+        var request = self.grpcRequest(
+            endpoint: endpoint,
+            timeout: Self.requestTimeoutSeconds,
+            credentials: credentials,
+            cookieHeader: cookieHeader)
+        request.httpBody = Data([0x00, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00])
+        let isTeam = credentials.map { !$0.isExpired && $0.isTeamPrincipal } ?? false
+        var canRetry = true
+        while true {
+            do {
+                let data = try await self.grpcResponse(for: request, transport: transport)
+                try self.validateGRPCWebTrailers(data)
+                return try self.parseGRPCWebResponse(data)
+            } catch {
+                if canRetry, self.shouldRetry(error) {
+                    canRetry = false
+                    continue
                 }
+                if isTeam, case let GrokWebBillingError.rpcFailed(status, message) = error,
+                   self.isTeamBillingUnavailable(status: status, message: message)
+                {
+                    throw GrokWebBillingError.teamUsageUnsupported
+                }
+                throw error
             }
-            throw self.classified(error, principalType: principalType)
         }
     }
 
-    private static func classified(_ error: Error, principalType: String?) -> Error {
-        guard
-            principalType?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare("team") == .orderedSame,
-                case let GrokWebBillingError.rpcFailed(status, message) = error,
-                self.isTeamBillingUnavailable(status: status, message: message)
-        else {
-            return error
-        }
-        return GrokWebBillingError.teamUsageUnsupported
-    }
-
-    private static func fetchOnce(
-        authorizationHeader: String?,
-        cookieHeader: String?,
-        transport: any ProviderHTTPTransport,
-        endpoint: URL) async throws -> GrokWebBillingSnapshot
+    static func grpcRequest(
+        endpoint: URL,
+        timeout: TimeInterval,
+        credentials: GrokCredentials?,
+        cookieHeader: String?) -> URLRequest
     {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = Self.requestTimeoutSeconds
-        request.httpBody = Data([0x00, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00])
-        if let authorizationHeader {
-            request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        }
-        if let cookieHeader {
-            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        }
+        request.timeoutInterval = timeout
         request.setValue("https://grok.com", forHTTPHeaderField: "Origin")
         request.setValue("https://grok.com/?_s=usage", forHTTPHeaderField: "Referer")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -268,24 +196,35 @@ public enum GrokWebBillingFetcher {
         request.setValue("1", forHTTPHeaderField: "x-grpc-web")
         request.setValue("connect-es/2.1.1", forHTTPHeaderField: "x-user-agent")
         request.setValue("CodexBar", forHTTPHeaderField: "User-Agent")
+        if let credentials {
+            request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+        }
+        if let cookieHeader, !cookieHeader.isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        return request
+    }
 
+    static func grpcResponse(for request: URLRequest, transport: any ProviderHTTPTransport) async throws -> Data {
+        let response = try await self.billingResponse(for: request, transport: transport)
+        try Self.validateGRPCStatusFields(Self.grpcHeaderFields(from: response.response.allHeaderFields))
+        return response.data
+    }
+
+    static func billingResponse(
+        for request: URLRequest, transport: any ProviderHTTPTransport) async throws -> ProviderHTTPResponse
+    {
         let response: ProviderHTTPResponse
         do {
             response = try await transport.response(for: request)
         } catch let error as URLError where error.code == .badServerResponse {
             throw GrokWebBillingError.invalidResponse
-        } catch {
-            throw error
         }
         guard response.statusCode == 200 else {
             let body = String(data: response.data.prefix(400), encoding: .utf8) ?? ""
             throw GrokWebBillingError.requestFailed(response.statusCode, body)
         }
-        try Self.validateGRPCStatusFields(
-            Self.grpcHeaderFields(from: response.response.allHeaderFields))
-        try Self.validateGRPCWebTrailers(response.data)
-
-        return try Self.parseGRPCWebResponse(response.data)
+        return response
     }
 
     private static func shouldRetry(_ error: Error) -> Bool {
@@ -312,15 +251,12 @@ public enum GrokWebBillingFetcher {
     static func parseGRPCWebResponse(_ data: Data, now: Date = Date()) throws
         -> GrokWebBillingSnapshot
     {
-        var payloads = Self.grpcWebDataFrames(from: data)
-        if payloads.isEmpty, Self.looksLikeProtobufPayload(data) {
-            payloads = [data]
-        }
+        let payloads = Self.protobufPayloads(from: data)
         guard !payloads.isEmpty else { throw GrokWebBillingError.emptyResponse }
 
         var scan = ProtobufScan()
         for payload in payloads {
-            scan.merge(Self.scanProtobuf(payload, depth: 0))
+            scan.read(Array(payload), path: [], frameStart: scan.fixed32Fields.count)
         }
 
         let parsedPercentField = scan.fixed32Fields
@@ -347,17 +283,16 @@ public enum GrokWebBillingFetcher {
                 .map(\.date)
                 .min()
 
-        let hasUsagePeriod = scan.varintFields.contains { field in
-            field.path.starts(with: [1, 6])
-                || (field.path == [1, 8, 1] && (field.value == 1 || field.value == 2))
+        let hasPeriodType = scan.varintFields.contains {
+            $0.path == [1, 8, 1] && ($0.value == 1 || $0.value == 2)
         }
+        let hasUsagePeriod = hasPeriodType || scan.varintFields.contains { $0.path.starts(with: [1, 6]) }
         let noUsageYet =
             parsedPercent == nil && scan.fixed32Fields.isEmpty && reset != nil && hasUsagePeriod
         let currentPeriodStart = resetFields.first { $0.path == [1, 8, 2, 1] }?.date
         let currentPeriodEnd = resetFields.first { $0.path == [1, 8, 3, 1] }?.date
-        let hasActiveCurrentPeriod = scan.varintFields.contains {
-            $0.path == [1, 8, 1] && ($0.value == 1 || $0.value == 2)
-        } && currentPeriodStart.map { $0 <= now } == true && currentPeriodEnd.map { $0 > now } == true
+        let hasActiveCurrentPeriod = hasPeriodType
+            && currentPeriodStart.map { $0 <= now } == true && currentPeriodEnd.map { $0 > now } == true
         guard let percent = parsedPercent ?? (noUsageYet ? 0 : nil) else {
             throw GrokWebBillingError.parseFailed
         }
@@ -377,6 +312,11 @@ public enum GrokWebBillingFetcher {
             productUsage: productUsage)
     }
 
+    static func protobufPayloads(from data: Data) -> [Data] {
+        let frames = self.grpcWebDataFrames(from: data)
+        return frames.isEmpty && self.looksLikeProtobufPayload(data) ? [data] : frames
+    }
+
     static func looksLikeProtobufPayload(_ data: Data) -> Bool {
         guard let first = data.first else { return false }
         let fieldNumber = first >> 3
@@ -384,28 +324,25 @@ public enum GrokWebBillingFetcher {
         return fieldNumber > 0 && (wireType == 0 || wireType == 1 || wireType == 2 || wireType == 5)
     }
 
-    static func grpcWebDataFrames(from data: Data) -> [Data] {
+    /// gRPC-web frames in order; `isComplete` is false when trailing bytes do not form a whole frame.
+    private static func grpcWebFrames(in data: Data) -> (frames: [(flags: UInt8, payload: Data)], isComplete: Bool) {
         let bytes = [UInt8](data)
-        var frames: [Data] = []
+        var frames: [(flags: UInt8, payload: Data)] = []
         var index = 0
-        while index < bytes.count {
-            guard index + 5 <= bytes.count else { return [] }
-            let flags = bytes[index]
-            guard flags == 0 || flags == 0x80 else { return [] }
-            let length =
-                (Int(bytes[index + 1]) << 24)
-                | (Int(bytes[index + 2]) << 16)
-                | (Int(bytes[index + 3]) << 8)
-                | Int(bytes[index + 4])
+        while index + 5 <= bytes.count {
+            let length = bytes[(index + 1)..<(index + 5)].reduce(0) { $0 << 8 | Int($1) }
             let start = index + 5
-            let end = start + length
-            guard length >= 0, end <= bytes.count else { return [] }
-            if flags & 0x80 == 0 {
-                frames.append(Data(bytes[start..<end]))
-            }
-            index = end
+            guard length <= bytes.count - start else { break }
+            frames.append((bytes[index], Data(bytes[start..<(start + length)])))
+            index = start + length
         }
-        return frames
+        return (frames, index == bytes.count)
+    }
+
+    static func grpcWebDataFrames(from data: Data) -> [Data] {
+        let (frames, isComplete) = self.grpcWebFrames(in: data)
+        guard isComplete, frames.allSatisfy({ $0.flags == 0 || $0.flags == 0x80 }) else { return [] }
+        return frames.filter { $0.flags == 0 }.map(\.payload)
     }
 
     static func validateGRPCWebTrailers(_ data: Data) throws {
@@ -444,33 +381,16 @@ public enum GrokWebBillingFetcher {
     }
 
     static func grpcWebTrailerFields(from data: Data) -> [String: String] {
-        let bytes = [UInt8](data)
         var fields: [String: String] = [:]
-        var index = 0
-        while index + 5 <= bytes.count {
-            let flags = bytes[index]
-            let length =
-                (Int(bytes[index + 1]) << 24)
-                | (Int(bytes[index + 2]) << 16)
-                | (Int(bytes[index + 3]) << 8)
-                | Int(bytes[index + 4])
-            let start = index + 5
-            let end = start + length
-            guard length >= 0, end <= bytes.count else { break }
-            if flags & 0x80 != 0, let text = String(data: Data(bytes[start..<end]), encoding: .utf8) {
-                for line in text.components(separatedBy: .newlines) where !line.isEmpty {
-                    guard let separator = line.firstIndex(of: ":") else { continue }
-                    let key = line[..<separator]
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .lowercased()
-                    let value =
-                        line[line.index(after: separator)...]
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                            .removingPercentEncoding ?? ""
-                    fields[key] = value
-                }
+        for frame in self.grpcWebFrames(in: data).frames where frame.flags & 0x80 != 0 {
+            guard let text = String(data: frame.payload, encoding: .utf8) else { continue }
+            for line in text.components(separatedBy: .newlines) {
+                guard let separator = line.firstIndex(of: ":") else { continue }
+                let key = line[..<separator].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                fields[key] = line[line.index(after: separator)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .removingPercentEncoding ?? ""
             }
-            index = end
         }
         return fields
     }
@@ -491,48 +411,24 @@ public enum GrokWebBillingFetcher {
         var varintFields: [VarintField] = []
         var isComplete = true
 
-        mutating func merge(_ other: ProtobufScan) {
-            self.fixed32Fields.append(contentsOf: other.fixed32Fields)
-            self.varintFields.append(contentsOf: other.varintFields)
-            self.isComplete = self.isComplete && other.isComplete
-        }
-    }
-
-    private static func scanProtobuf(_ data: Data, depth: Int) -> ProtobufScan {
-        self.scanProtobuf(data, depth: depth, path: [], order: 0).scan
-    }
-
-    private static func scanProtobuf(
-        _ data: Data,
-        depth: Int,
-        path: [UInt64],
-        order: Int) -> (scan: ProtobufScan, order: Int)
-    {
-        let bytes = [UInt8](data)
-        var scan = ProtobufScan()
-        var index = 0
-        var nextOrder = order
-
-        while index < bytes.count {
-            guard let field = GrokProtobufField.read(bytes, index: &index) else {
-                scan.isComplete = false
-                return (scan, nextOrder)
-            }
-            let fieldPath = path + [field.number]
-            if let value = field.varint {
-                scan.varintFields.append(ProtobufScan.VarintField(path: fieldPath, value: value))
-            } else if let message = field.message, depth < 4, Self.isKnownBillingMessage(path: fieldPath) {
-                let nested = Self.scanProtobuf(
-                    Data(message), depth: depth + 1, path: fieldPath, order: nextOrder)
-                scan.merge(nested.scan)
-                nextOrder = nested.order
-            } else if let value = field.fixed32 {
-                scan.fixed32Fields.append(ProtobufScan.Fixed32Field(path: fieldPath, value: value, order: nextOrder))
-                nextOrder += 1
+        mutating func read(_ bytes: [UInt8], path: [UInt64], frameStart: Int) {
+            var index = 0
+            while index < bytes.count {
+                guard let field = GrokProtobufField.read(bytes, index: &index) else {
+                    self.isComplete = false
+                    return
+                }
+                let fieldPath = path + [field.number]
+                if let value = field.varint {
+                    self.varintFields.append(VarintField(path: fieldPath, value: value))
+                } else if let message = field.message, GrokWebBillingFetcher.isKnownBillingMessage(path: fieldPath) {
+                    self.read(message, path: fieldPath, frameStart: frameStart)
+                } else if let value = field.fixed32 {
+                    let order = self.fixed32Fields.count - frameStart
+                    self.fixed32Fields.append(Fixed32Field(path: fieldPath, value: value, order: order))
+                }
             }
         }
-
-        return (scan, nextOrder)
     }
 
     private static func isKnownBillingMessage(path: [UInt64]) -> Bool {

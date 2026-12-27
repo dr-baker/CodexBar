@@ -6,6 +6,81 @@ import Testing
 #if canImport(JavaScriptCore)
 struct UserPluginQuotaPresentationTests {
     @Test
+    func `plugin window pace keeps deficit color while following the fill direction`() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = RateWindow(
+            usedPercent: 26,
+            windowMinutes: 43200,
+            resetsAt: now.addingTimeInterval(43200 * 60 * 0.9),
+            resetDescription: nil)
+        for showUsed in [false, true] {
+            let presentation = UserPluginQuotaPresentation.make(
+                title: "Monthly", window: window, showUsed: showUsed, resetStyle: .countdown, now: now)
+            #expect(presentation.percent == (showUsed ? 26 : 74))
+            #expect(try abs(#require(presentation.pacePercent) - (showUsed ? 10 : 90)) < 0.0001)
+            #expect(!presentation.paceOnTop)
+        }
+        let hidden = UserPluginQuotaPresentation.make(
+            title: "Monthly",
+            window: window,
+            showUsed: false,
+            resetStyle: .countdown,
+            paceVisible: false,
+            now: now)
+        #expect(hidden.percent == 74)
+        #expect(hidden.pacePercent == nil)
+        let reserve = UserPluginQuotaPresentation.make(
+            title: "Session",
+            window: RateWindow(
+                usedPercent: 5,
+                windowMinutes: 300,
+                resetsAt: now.addingTimeInterval(300 * 60 * 0.9),
+                resetDescription: nil),
+            showUsed: false,
+            resetStyle: .countdown,
+            now: now)
+        #expect(reserve.pacePercent != nil)
+        #expect(reserve.paceOnTop)
+        let exhausted = UserPluginQuotaPresentation.make(
+            title: "Monthly",
+            window: RateWindow(
+                usedPercent: 100,
+                windowMinutes: window.windowMinutes,
+                resetsAt: window.resetsAt,
+                resetDescription: nil),
+            showUsed: false,
+            resetStyle: .countdown,
+            now: now)
+        #expect(exhausted.percent == 0)
+        #expect(exhausted.pacePercent == nil)
+    }
+
+    @Test
+    func `plugin window pace requires a known active duration and reset`() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let windows = [
+            RateWindow(
+                usedPercent: 26,
+                windowMinutes: nil,
+                resetsAt: now.addingTimeInterval(60),
+                resetDescription: nil),
+            RateWindow(usedPercent: 26, windowMinutes: 300, resetsAt: nil, resetDescription: nil),
+            RateWindow(usedPercent: 26, windowMinutes: 300, resetsAt: now, resetDescription: nil),
+            RateWindow(
+                usedPercent: 26,
+                windowMinutes: 300,
+                resetsAt: now.addingTimeInterval(86400),
+                resetDescription: nil),
+        ]
+        for window in windows {
+            let presentation = UserPluginQuotaPresentation.make(
+                title: "Primary", window: window, showUsed: false, resetStyle: .countdown, now: now)
+            #expect(presentation.percent == 74)
+            #expect(presentation.pacePercent == nil)
+        }
+    }
+
+    @Test
     func `plugin meters preserve primary and secondary windows independently of the switcher metric`() {
         let snapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 20, windowMinutes: 300, resetsAt: nil, resetDescription: nil),
@@ -111,28 +186,15 @@ struct UserPluginQuotaPresentationTests {
             snapshot: snapshot(nil, nil, nil), showUsed: true) == nil)
     }
 
-    @Test
-    func `remaining mode aligns plugin label and bar`() {
+    @Test(arguments: [(false, 96.0, "96% left"), (true, 4.0, "4% used")])
+    func `plugin label and bar follow the fill mode`(showUsed: Bool, percent: Double, text: String) {
         let presentation = UserPluginQuotaPresentation.make(
             title: "Primary",
             window: RateWindow(usedPercent: 4, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            showUsed: false,
+            showUsed: showUsed,
             resetStyle: .countdown)
-
-        #expect(presentation.percent == 96)
-        #expect(presentation.text == "96% left")
-    }
-
-    @Test
-    func `used mode aligns plugin label and bar`() {
-        let presentation = UserPluginQuotaPresentation.make(
-            title: "Primary",
-            window: RateWindow(usedPercent: 4, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            showUsed: true,
-            resetStyle: .countdown)
-
-        #expect(presentation.percent == 4)
-        #expect(presentation.text == "4% used")
+        #expect(presentation.percent == percent)
+        #expect(presentation.text == text)
     }
 
     @Test
@@ -182,33 +244,16 @@ struct UserPluginQuotaPresentationTests {
     @MainActor
     @Test
     func `plugin height fingerprint includes rendered titles and reset text`() {
-        let first = UsageSnapshot(
-            primary: RateWindow(
-                usedPercent: 20,
-                windowMinutes: nil,
-                resetsAt: nil,
-                resetDescription: "tomorrow",
-                title: "Requests"),
-            secondary: nil,
-            updatedAt: .distantPast)
-        let second = UsageSnapshot(
-            primary: RateWindow(
-                usedPercent: 20,
-                windowMinutes: nil,
-                resetsAt: nil,
-                resetDescription: "tomorrow",
-                title: "A longer allowance title"),
-            secondary: nil,
-            updatedAt: .distantPast)
-        let third = UsageSnapshot(
-            primary: RateWindow(
-                usedPercent: 20,
-                windowMinutes: nil,
-                resetsAt: nil,
-                resetDescription: "on Monday",
-                title: "Requests"),
-            secondary: nil,
-            updatedAt: .distantPast)
+        func snapshot(title: String = "Requests", reset: String = "tomorrow") -> UsageSnapshot {
+            UsageSnapshot(
+                primary: RateWindow(
+                    usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: reset, title: title),
+                secondary: nil,
+                updatedAt: .distantPast)
+        }
+        let first = snapshot()
+        let second = snapshot(title: "A longer allowance title")
+        let third = snapshot(reset: "on Monday")
         let fingerprint = UserPluginMenuCardView.fingerprint(snapshot: first, error: nil, resetStyle: .countdown)
         #expect(fingerprint != UserPluginMenuCardView.fingerprint(snapshot: second, error: nil, resetStyle: .countdown))
         #expect(fingerprint != UserPluginMenuCardView.fingerprint(snapshot: third, error: nil, resetStyle: .countdown))

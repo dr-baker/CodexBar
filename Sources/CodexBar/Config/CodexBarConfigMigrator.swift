@@ -1,7 +1,7 @@
 import CodexBarCore
 import Foundation
 
-struct CodexBarConfigMigrator {
+enum CodexBarConfigMigrator {
     struct LegacyStores {
         let zaiTokenStore: any ZaiTokenStoring
         let syntheticTokenStore: any SyntheticTokenStoring
@@ -32,12 +32,16 @@ struct CodexBarConfigMigrator {
         configStore: CodexBarConfigStore,
         userDefaults: UserDefaults,
         keychainAccessDisabled: Bool,
-        stores: LegacyStores) throws -> CodexBarConfig
+        stores: LegacyStores) throws -> (config: CodexBarConfig, data: Data?)
     {
         let log = CodexBarLog.logger(LogCategories.configMigration)
-        let existing = try configStore.load()
+        let snapshot = try configStore.loadSnapshot()
+        let existing = snapshot.config
+        var baseline = snapshot.data
         var config = (existing ?? CodexBarConfig.makeDefault()).normalized()
-        var state = MigrationState()
+        let retirementKey = "codexbar.antigravitySupportedCLIMigrated." + configStore.fileURL.standardizedFileURL.path
+        // Provider normalization retires Antigravity accounts and source choices before any fetch.
+        var state = MigrationState(didUpdate: !userDefaults.bool(forKey: retirementKey))
 
         // applyLegacyCookieSources reads only UserDefaults — cheap, runs unconditionally so
         // newly-added cookie-source keys are picked up on every launch.
@@ -65,36 +69,37 @@ struct CodexBarConfigMigrator {
 
         if state.didUpdate {
             do {
-                try configStore.save(config)
+                baseline = try configStore.save(config, ifUnchanged: baseline)
+            } catch CodexBarConfigStoreError.configChanged {
+                let current = try configStore.loadSnapshot()
+                return (current.config ?? CodexBarConfig.makeDefault().normalized(), current.data)
             } catch {
                 log.error("Failed to persist config: \(error)")
-                return config.normalized()
+                return (config.normalized(), baseline)
             }
         }
 
+        userDefaults.set(true, forKey: retirementKey)
+
         // A disabled Keychain read looks empty to legacy stores, not successfully migrated.
         // Keep permitted file/default imports, but preserve cleanup and completion for a later retry.
-        guard !keychainAccessDisabled else {
-            return config.normalized()
+        guard !keychainAccessDisabled, !migrationCompleted else {
+            return (config.normalized(), baseline)
         }
 
         guard state.legacyLoadFailures.isEmpty else {
             log.error(
                 "Legacy migration deferred because one or more sources were unreadable",
                 metadata: ["stores": state.legacyLoadFailures.joined(separator: ",")])
-            return config.normalized()
+            return (config.normalized(), baseline)
         }
 
-        if state.sawLegacySecrets || state.sawLegacyAccounts {
-            let cleared = self.clearLegacyStores(stores: stores, sawAccounts: state.sawLegacyAccounts, log: log)
-            if cleared {
-                userDefaults.set(true, forKey: Self.legacyMigrationCompletedKey)
-            }
-        } else if !migrationCompleted {
+        let needsCleanup = state.sawLegacySecrets || state.sawLegacyAccounts
+        if !needsCleanup || self.clearLegacyStores(stores: stores, sawAccounts: state.sawLegacyAccounts, log: log) {
             userDefaults.set(true, forKey: Self.legacyMigrationCompletedKey)
         }
 
-        return config.normalized()
+        return (config.normalized(), baseline)
     }
 
     private static func preserveClaudeResetCreditVisibility(
@@ -140,14 +145,23 @@ struct CodexBarConfigMigrator {
         state: inout MigrationState)
     {
         if let order = userDefaults.stringArray(forKey: "providerOrder"), !order.isEmpty {
-            config = self.applyProviderOrder(order, config: config)
+            var remaining = Dictionary(uniqueKeysWithValues: config.providers.map { ($0.id, $0) })
+            let ordered = order.compactMap { raw in
+                ProviderInstanceID(rawValue: raw).flatMap { remaining.removeValue(forKey: $0) }
+            }
+            config.providers = ordered + UsageProvider.allCases.compactMap { remaining[$0.instanceID] }
             state.didUpdate = true
         }
-        let toggles = userDefaults.dictionary(forKey: "providerToggles") as? [String: Bool] ?? [:]
-        if !toggles.isEmpty {
-            config = self.applyProviderToggles(toggles, config: config)
-            state.didUpdate = true
+        guard let toggles = userDefaults.dictionary(forKey: "providerToggles") as? [String: Bool],
+              !toggles.isEmpty else { return }
+        for index in config.providers.indices {
+            guard let provider = config.providers[index].id.firstPartyProvider else { continue }
+            let meta = ProviderDescriptorRegistry.descriptor(for: provider).metadata
+            if let value = toggles[meta.cliName] {
+                config.providers[index].enabled = value
+            }
         }
+        state.didUpdate = true
     }
 
     static func legacySecretSources(stores: LegacyStores)
@@ -183,16 +197,24 @@ struct CodexBarConfigMigrator {
         log: CodexBarLogger)
     {
         for (provider, store, loader, field) in self.legacySecretSources(stores: stores) {
-            var value = self.loadLegacyString(provider: provider, store: store, state: &state, log: log, loader: loader)
+            var value: String?
+            do {
+                value = try loader()
+            } catch {
+                self.recordLegacyLoadFailure(provider: provider, store: store, error: error, state: &state, log: log)
+            }
             // Provider-specific by design: Kimi also accepted a cookie in UserDefaults.
             if provider == .kimi, value?.isEmpty ?? true {
                 value = userDefaults.string(forKey: "kimiManualCookieHeader")
             }
-            if value != nil {
-                state.sawLegacySecrets = true
-            }
+            guard let value else { continue }
+            state.sawLegacySecrets = true
+            let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { continue }
             self.updateProvider(provider, config: &config, state: &state) { entry in
-                self.setIfEmpty(&entry[keyPath: field], value)
+                guard entry[keyPath: field]?.isEmpty ?? true else { return false }
+                entry[keyPath: field] = cleaned
+                return true
             }
         }
 
@@ -282,32 +304,13 @@ struct CodexBarConfigMigrator {
         }
         guard !accounts.isEmpty else { return }
         state.sawLegacyAccounts = true
-        for (provider, data) in accounts where !data.accounts.isEmpty {
+        // Provider-specific by design: retired Antigravity credentials must never be imported again.
+        for (provider, data) in accounts where provider != .antigravity && !data.accounts.isEmpty {
             self.updateProvider(provider, config: &config, state: &state) { entry in
                 guard entry.tokenAccounts == nil else { return false }
                 entry.tokenAccounts = data
                 return true
             }
-        }
-    }
-
-    private static func loadLegacyString(
-        provider: UsageProvider,
-        store: String,
-        state: inout MigrationState,
-        log: CodexBarLogger,
-        loader: () throws -> String?) -> String?
-    {
-        do {
-            return try loader()
-        } catch {
-            self.recordLegacyLoadFailure(
-                provider: provider,
-                store: store,
-                error: error,
-                state: &state,
-                log: log)
-            return nil
         }
     }
 
@@ -335,25 +338,11 @@ struct CodexBarConfigMigrator {
         mutate: (inout ProviderConfig) -> Bool)
     {
         guard let index = config.providers.firstIndex(where: { $0.id == provider.instanceID }) else { return }
-        var entry = config.providers[index]
-        let changed = mutate(&entry)
-        if changed {
-            config.providers[index] = entry
+        if mutate(&config.providers[index]) {
             state.didUpdate = true
         }
     }
 
-    private static func setIfEmpty(_ value: inout String?, _ replacement: String?) -> Bool {
-        let cleaned = replacement?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let cleaned, !cleaned.isEmpty else { return false }
-        if value == nil || value?.isEmpty == true {
-            value = cleaned
-            return true
-        }
-        return false
-    }
-
-    @discardableResult
     private static func clearLegacyStores(
         stores: LegacyStores,
         sawAccounts: Bool,
@@ -387,44 +376,5 @@ struct CodexBarConfigMigrator {
         }
 
         return success
-    }
-
-    private static func applyProviderOrder(_ raw: [String], config: CodexBarConfig) -> CodexBarConfig {
-        let configsByID = Dictionary(uniqueKeysWithValues: config.providers.map { ($0.id, $0) })
-        var seen: Set<ProviderInstanceID> = []
-        var ordered: [ProviderConfig] = []
-        ordered.reserveCapacity(config.providers.count)
-
-        for rawValue in raw {
-            guard let instanceID = ProviderInstanceID(rawValue: rawValue),
-                  let entry = configsByID[instanceID],
-                  !seen.contains(instanceID)
-            else { continue }
-            seen.insert(instanceID)
-            ordered.append(entry)
-        }
-
-        for provider in UsageProvider.allCases where !seen.contains(provider.instanceID) {
-            ordered.append(configsByID[provider.instanceID] ?? ProviderConfig(id: provider.instanceID))
-        }
-
-        var updated = config
-        updated.providers = ordered
-        return updated
-    }
-
-    private static func applyProviderToggles(
-        _ toggles: [String: Bool],
-        config: CodexBarConfig) -> CodexBarConfig
-    {
-        var updated = config
-        for index in updated.providers.indices {
-            guard let provider = updated.providers[index].id.firstPartyProvider else { continue }
-            let meta = ProviderDescriptorRegistry.descriptor(for: provider).metadata
-            if let value = toggles[meta.cliName] {
-                updated.providers[index].enabled = value
-            }
-        }
-        return updated
     }
 }

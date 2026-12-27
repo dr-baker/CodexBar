@@ -124,7 +124,9 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
                                 entry: ClaudeOAuthCredentialsStore.CacheEntry(
                                     data: expiredData,
                                     storedAt: Date(timeIntervalSinceNow: 60),
-                                    owner: .codexbar))
+                                    owner: .codexbar,
+                                    profileIdentifier: ClaudeOAuthCredentialsStore
+                                        .credentialsProfileIdentifier(environment: environment)))
 
                             var tokenRefreshRequestCount = 0
                             let refreshed = try await self.withClaudeOAuthTokenRefreshStub(handler: { request in
@@ -158,15 +160,15 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
                                 return (response, Data(json.utf8))
                             }, operation: {
                                 try await ClaudeOAuthRefreshFailureGate.$shouldAttemptOverride.withValue(true) {
-                                    try await ClaudeOAuthCredentialsStore.loadWithAutoRefresh(
+                                    try await ClaudeOAuthCredentialsStore.loadRecordWithAutoRefresh(
                                         environment: environment,
                                         allowKeychainPrompt: false,
                                         respectKeychainPromptCooldown: true)
                                 }
                             })
 
-                            #expect(refreshed.accessToken == "fresh-codexbar-token")
-                            #expect(refreshed.refreshToken == "fresh-refresh-token")
+                            #expect(refreshed.credentials.accessToken == "fresh-codexbar-token")
+                            #expect(refreshed.credentials.refreshToken == "fresh-refresh-token")
                             #expect(tokenRefreshRequestCount == 1)
 
                             switch KeychainCacheStore.load(
@@ -261,7 +263,9 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
                             entry: ClaudeOAuthCredentialsStore.CacheEntry(
                                 data: expiredData,
                                 storedAt: Date(),
-                                owner: .codexbar))
+                                owner: .codexbar,
+                                profileIdentifier: ClaudeOAuthCredentialsStore
+                                    .credentialsProfileIdentifier(environment: environment)))
 
                         let refreshedRecord = try await ClaudeOAuthCredentialsStore
                             .withIsolatedMemoryCacheForTesting {
@@ -421,7 +425,7 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
 
                             await ClaudeOAuthRefreshFailureGate.$shouldAttemptOverride.withValue(false) {
                                 do {
-                                    _ = try await ClaudeOAuthCredentialsStore.loadWithAutoRefresh(
+                                    _ = try await ClaudeOAuthCredentialsStore.loadRecordWithAutoRefresh(
                                         environment: [:],
                                         allowKeychainPrompt: false,
                                         respectKeychainPromptCooldown: true)
@@ -475,11 +479,13 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
                                 entry: ClaudeOAuthCredentialsStore.CacheEntry(
                                     data: expiredData,
                                     storedAt: Date(timeIntervalSinceNow: 60),
-                                    owner: .codexbar))
+                                    owner: .codexbar,
+                                    profileIdentifier: ClaudeOAuthCredentialsStore
+                                        .credentialsProfileIdentifier(environment: environment)))
 
                             await ClaudeOAuthRefreshFailureGate.$shouldAttemptOverride.withValue(false) {
                                 do {
-                                    _ = try await ClaudeOAuthCredentialsStore.loadWithAutoRefresh(
+                                    _ = try await ClaudeOAuthCredentialsStore.loadRecordWithAutoRefresh(
                                         environment: environment,
                                         allowKeychainPrompt: false,
                                         respectKeychainPromptCooldown: true)
@@ -679,7 +685,7 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
                                 do {
                                     _ = try await ClaudeOAuthKeychainPromptPreference
                                         .withTaskOverrideForTesting(.always) {
-                                            try await ClaudeOAuthCredentialsStore.loadWithAutoRefresh(
+                                            try await ClaudeOAuthCredentialsStore.loadRecordWithAutoRefresh(
                                                 environment: [:],
                                                 allowKeychainPrompt: false,
                                                 respectKeychainPromptCooldown: true)
@@ -696,7 +702,7 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
 
                                 do {
                                     _ = try await ProviderInteractionContext.$current.withValue(.userInitiated) {
-                                        try await ClaudeOAuthCredentialsStore.loadWithAutoRefresh(
+                                        try await ClaudeOAuthCredentialsStore.loadRecordWithAutoRefresh(
                                             environment: [:],
                                             allowKeychainPrompt: false,
                                             respectKeychainPromptCooldown: true)
@@ -750,7 +756,7 @@ struct ClaudeOAuthCredentialsStoreCLIStorageOwnershipTests {
                                 {
                                     do {
                                         _ = try await ProviderInteractionContext.$current.withValue(.background) {
-                                            try await ClaudeOAuthCredentialsStore.loadWithAutoRefresh(
+                                            try await ClaudeOAuthCredentialsStore.loadRecordWithAutoRefresh(
                                                 environment: environment,
                                                 allowKeychainPrompt: false,
                                                 respectKeychainPromptCooldown: true)

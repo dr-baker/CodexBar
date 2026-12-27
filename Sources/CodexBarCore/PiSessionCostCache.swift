@@ -1,82 +1,47 @@
-#if canImport(CryptoKit)
-import CryptoKit
-#else
-import Crypto
-#endif
 import Foundation
 
 enum PiSessionCostCacheIO {
     /// Artifact schema version. Pricing changes are tracked separately by `pricingKey`.
-    /// v10 adds per-session project, title and last-reply metadata, which requires one full reparse.
-    static let artifactVersion = 10
-
-    /// A scope check still reads the artifact. Its bytes can change without a change in file metadata.
-    private struct SavedScope {
-        let digest: SHA256.Digest
-        let fingerprint: String
-
-        init?(cache: PiSessionCostCache, digest: @autoclosure () -> SHA256.Digest) {
-            // The fingerprint contains actual paths. Oversized scopes use the normal decoder.
-            guard cache.version == PiSessionCostCacheIO.artifactVersion,
-                  let fingerprint = cache.sessionRootsFingerprint,
-                  fingerprint.utf8.count <= 64 * 1024
-            else { return nil }
-            self.fingerprint = fingerprint
-            self.digest = digest()
-        }
-    }
-
-    private static let savedScope = CostUsageScanExecutor.LockedState<SavedScope?>(nil)
+    /// v11 packs the replies, which requires one full reparse. Releases up to 0.88.3 keep using their v10 file.
+    static let artifactVersion = 11
 
     private static func defaultCacheRoot() -> URL {
         let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         return root.appendingPathComponent("CodexBar", isDirectory: true)
     }
 
-    static func cacheFileURL(cacheRoot: URL? = nil) -> URL {
+    static func cacheFileURL(cacheRoot: URL? = nil, version: Int = Self.artifactVersion) -> URL {
         let root = cacheRoot ?? self.defaultCacheRoot()
         return root
             .appendingPathComponent("cost-usage", isDirectory: true)
-            .appendingPathComponent("pi-sessions-v\(Self.artifactVersion).json", isDirectory: false)
+            .appendingPathComponent("pi-sessions-v\(version).json", isDirectory: false)
     }
 
     static func load(cacheRoot: URL? = nil) -> PiSessionCostCache {
         let url = self.cacheFileURL(cacheRoot: cacheRoot)
-        return self.decode(try? Data(contentsOf: url))
-    }
-
-    static func loadSessionRootsFingerprint(cacheRoot: URL?) -> String? {
-        let url = self.cacheFileURL(cacheRoot: cacheRoot)
-        let data = try? Data(contentsOf: url)
-        let digest = data.map { SHA256.hash(data: $0) }
-        if let digest, let saved = self.savedScope.withLock({ $0 }), saved.digest == digest {
-            return saved.fingerprint
-        }
-        // After a restart or an external write, validate the entire ledger once before reuse.
-        let cache = self.decode(data)
-        if let digest {
-            let scope = SavedScope(cache: cache, digest: digest)
-            self.savedScope.withLock { $0 = scope }
-        }
-        return cache.sessionRootsFingerprint
-    }
-
-    private static func decode(_ data: Data?) -> PiSessionCostCache {
-        guard let data,
+        guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(PiSessionCostCache.self, from: data),
               decoded.version == Self.artifactVersion
         else {
-            self.savedScope.withLock { $0 = nil }
-            return PiSessionCostCache()
-        }
-        self.savedScope.withLock { saved in
-            if let previous = saved,
-               decoded.sessionRootsFingerprint?.utf8.elementsEqual(previous.fingerprint.utf8) != true
-            {
-                saved = nil
-            }
+            return self.scopeOfReleasedCache(cacheRoot: cacheRoot)
         }
         return decoded
+    }
+
+    /// Only the last cache still knows the session folders of processes that have ended.
+    private static func scopeOfReleasedCache(cacheRoot: URL?) -> PiSessionCostCache {
+        struct Scope: Decodable {
+            let timeZoneIdentifier: String?
+            let sessionRootsFingerprint: String?
+        }
+        var cache = PiSessionCostCache()
+        if let data = try? Data(contentsOf: self.cacheFileURL(cacheRoot: cacheRoot, version: 10)),
+           let scope = try? JSONDecoder().decode(Scope.self, from: data)
+        {
+            cache.timeZoneIdentifier = scope.timeZoneIdentifier
+            cache.sessionRootsFingerprint = scope.sessionRootsFingerprint
+        }
+        return cache
     }
 
     static func save(
@@ -90,15 +55,9 @@ enum PiSessionCostCacheIO {
 
         var cache = cache
         cache.timeZoneIdentifier = calendar.timeZone.identifier
+        guard let data = try? JSONEncoder().encode(cache) else { return }
         // Write at the final path: FileManager replacement can lose the destination on Linux.
-        guard let data = try? JSONEncoder().encode(cache),
-              (try? data.write(to: url, options: [.atomic])) != nil
-        else {
-            self.savedScope.withLock { $0 = nil }
-            return
-        }
-        let scope = SavedScope(cache: cache, digest: SHA256.hash(data: data))
-        self.savedScope.withLock { $0 = scope }
+        try? data.write(to: url, options: [.atomic])
     }
 }
 
@@ -129,54 +88,46 @@ struct PiSessionUsage: Codable, Equatable {
     var contributions: [String: [String: [String: PiPackedUsage]]]
 }
 
+/// The replies of a file that a scan left out, as the days closest to its period. A later scan has to read the file
+/// again only if its period reaches one of them.
+struct PiSkippedDays: Codable, Equatable {
+    var lastBefore: String?
+    var firstAfter: String?
+
+    mutating func skip(_ day: String, outside range: CostUsageScanner.CostUsageDayRange) {
+        if day < range.scanSinceKey {
+            self.lastBefore = max(self.lastBefore ?? day, day)
+        } else {
+            self.firstAfter = min(self.firstAfter ?? day, day)
+        }
+    }
+
+    func isReached(by range: CostUsageScanner.CostUsageDayRange) -> Bool {
+        if let lastBefore, lastBefore >= range.scanSinceKey { return true }
+        if let firstAfter, firstAfter <= range.scanUntilKey { return true }
+        return false
+    }
+}
+
 struct PiSessionFileUsage: Codable {
     var mtimeUnixMs: Int64
     var size: Int64
     var parsedBytes: Int64
-    var fileIdentity: String?
+    var fileIdentity: String
     var sessionID: String?
     var projectPath: String?
     var title: String?
     var lastModelContext: PiModelContext?
-    /// Newest assistant reply in the scan window; nil in early v10 artifacts or when no reply has a timestamp.
+    /// Newest assistant reply in the scan window; nil when no reply has a timestamp.
     var lastAssistantUnixMs: Int64?
-    var contributions: [String: [String: [String: PiPackedUsage]]]
-    var unkeyedContributions: [String: [String: [String: PiPackedUsage]]]
-    var entryUsages: [String: PiSessionEntryUsage]
-    var unsupportedAssistantDayKeys: Set<String>
-    var hasUndatedUnsupportedAssistant: Bool
-
-    init(
-        mtimeUnixMs: Int64,
-        size: Int64,
-        parsedBytes: Int64,
-        fileIdentity: String? = nil,
-        sessionID: String? = nil,
-        projectPath: String? = nil,
-        title: String? = nil,
-        lastModelContext: PiModelContext?,
-        lastAssistantUnixMs: Int64? = nil,
-        contributions: [String: [String: [String: PiPackedUsage]]],
-        unkeyedContributions: [String: [String: [String: PiPackedUsage]]] = [:],
-        entryUsages: [String: PiSessionEntryUsage] = [:],
-        unsupportedAssistantDayKeys: Set<String> = [],
-        hasUndatedUnsupportedAssistant: Bool = false)
-    {
-        self.mtimeUnixMs = mtimeUnixMs
-        self.size = size
-        self.parsedBytes = parsedBytes
-        self.fileIdentity = fileIdentity
-        self.sessionID = sessionID
-        self.projectPath = projectPath
-        self.title = title
-        self.lastModelContext = lastModelContext
-        self.lastAssistantUnixMs = lastAssistantUnixMs
-        self.contributions = contributions
-        self.unkeyedContributions = unkeyedContributions
-        self.entryUsages = entryUsages
-        self.unsupportedAssistantDayKeys = unsupportedAssistantDayKeys
-        self.hasUndatedUnsupportedAssistant = hasUndatedUnsupportedAssistant
-    }
+    /// What the file adds as the only one of its session.
+    var contributions: [String: [String: [String: PiPackedUsage]]] = [:]
+    /// The part of it without entry IDs.
+    var unkeyedContributions: [String: [String: [String: PiPackedUsage]]] = [:]
+    var replies = PiSessionReplies([:])
+    var unsupportedAssistantDayKeys: Set<String> = []
+    var hasUndatedUnsupportedAssistant = false
+    var skippedDays = PiSkippedDays()
 
     var requiresFullReparseOnChange: Bool {
         self.hasUndatedUnsupportedAssistant || !self.unsupportedAssistantDayKeys.isEmpty ||
@@ -186,13 +137,6 @@ struct PiSessionFileUsage: Codable {
                 }
             }
     }
-}
-
-struct PiSessionEntryUsage: Codable, Equatable {
-    var providerRawValue: String
-    var dayKey: String
-    var modelName: String
-    var usage: PiPackedUsage
 }
 
 struct PiModelContext: Codable, Equatable {

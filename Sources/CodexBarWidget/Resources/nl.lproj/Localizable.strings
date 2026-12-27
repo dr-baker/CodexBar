@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Brandstofpakket";
 "Gemini Models" = "Gemini-modellen";
+"Included API" = "Inbegrepen API-tegoed";
 "Inference" = "Gevolgtrekking";
 "Key allowance" = "Gebruikslimiet voor deze API-sleutel";
 "Kilo Pass" = "Kilo-pas";
@@ -126,7 +127,6 @@
 "Refill" = "Bijvullen";
 "Remaining budget compared with an ideal steady burn rate." = "Resterend budget vergeleken met een ideale stabiele brandsnelheid.";
 "Requests" = "Verzoeken";
-"Reset: %@" = "Resetten: %@";
 "Resets %@" = "Reset %@";
 "Resets in" = "Reset binnen";
 "Resets in %@" = "Resetten over %@";
@@ -165,6 +165,7 @@
 "Total" = "Totaal";
 "Two quota burn-down charts in one tile." = "Twee Quotum burn-down charts in één tegel.";
 "Unavailable account" = "Account: Niet beschikbaar";
+"Unlimited" = "Onbeperkt";
 "Usage" = "Gebruik";
 "Usage history chart with recent totals." = "Gebruiksgeschiedenisgrafiek met recente totalen.";
 "Usage limit" = "Gebruikslimiet";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Wekelijks (7 dagen)";
 "Weekly Window" = "Wekelijks venster";
 "Weekly quota" = "Wekelijks Quotum";
-"Weekly tokens" = "Wekelijks tokens";
 "Window" = "Gebruiksvenster";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "na resetten";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Quotum-budget is op";
 "conserving" = "behoud van Quotum";

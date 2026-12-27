@@ -20,8 +20,8 @@ struct ClaudeSwapSwitchErrorTimingTests {
         """#
         try script.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let gate = RefreshGate()
-        gate.release()
+        let gate = TestGate()
+        gate.open()
         fixture.store._test_providerRefreshOverride = { provider in
             #expect(provider == .claude)
             await gate.wait()
@@ -51,13 +51,13 @@ struct ClaudeSwapSwitchErrorTimingTests {
         fixture.store.switchClaudeSwapAccount(account.id)
         if !supportsAccountSwitching {
             #expect(fixture.store.claudeSwapTransientState.task == nil)
-            #expect(!gate.entered)
+            #expect(gate.arrivals == 0)
             #expect(!FileManager.default.fileExists(atPath: executable.path + ".calls"))
             return
         }
         let task = try #require(fixture.store.claudeSwapTransientState.task)
         await task.value
-        #expect(gate.entered)
+        #expect(gate.arrivals == 1)
         #expect(try String(contentsOfFile: executable.path + ".calls", encoding: .utf8) == "--switch-to\n1\n--json\n")
         #expect(fixture.store.claudeSwapTransientState.lastError == nil)
         #expect(fixture.store.claudeSwapTransientState.task == nil)
@@ -92,13 +92,13 @@ struct ClaudeSwapSwitchErrorTimingTests {
             snapshot: nil,
             error: nil,
             sourceLabel: ClaudeSwapAccountProjection.sourceLabel)]
-        let gate = RefreshGate()
+        let gate = TestGate()
         fixture.store._test_providerRefreshOverride = { provider in
             #expect(provider == .claude)
             await gate.wait()
         }
         defer {
-            gate.release()
+            gate.open()
             fixture.store._test_providerRefreshOverride = nil
         }
         let progress = ProgressRecorder()
@@ -109,11 +109,8 @@ struct ClaudeSwapSwitchErrorTimingTests {
         #expect(fixture.store.claudeSwapTransientState.switchPhase == .activating)
         #expect(progress.phases == [.activating])
         let startedRevision = fixture.store.claudeSwapRevision
-        let deadline = Date().addingTimeInterval(30)
-        while !gate.entered, Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(gate.entered)
+        await gate.waitForArrival()
+        #expect(gate.isWaiting)
         #expect(fixture.store.claudeSwapRevision > startedRevision)
         #expect(fixture.store.claudeSwapTransientState.lastError?.contains("credentials missing") == true)
         #expect(fixture.store.claudeSwapTransientState.lastErrorAccountID == accountID)
@@ -140,7 +137,7 @@ struct ClaudeSwapSwitchErrorTimingTests {
             #expect(fixture.store.claudeSwapTransientState.lastError == nil)
             fixture.store.switchClaudeSwapAccount(accountID)
         }
-        gate.release()
+        gate.open()
         await task.value
         let calls = try String(contentsOfFile: executable.path + ".calls", encoding: .utf8)
         #expect(calls == "--switch-to\n2\n--json\n")
@@ -191,13 +188,13 @@ struct ClaudeSwapSwitchErrorTimingTests {
             }))
         fixture.store.claudeSwapAccountSnapshots = accounts
         let target = try #require(accounts.first { $0.id.opaqueID == "2" })
-        let gate = RefreshGate()
+        let gate = TestGate()
         fixture.store._test_providerRefreshOverride = { provider in
             #expect(provider == .claude)
             await gate.wait()
         }
         defer {
-            gate.release()
+            gate.open()
             fixture.store._test_providerRefreshOverride = nil
         }
         let progress = ProgressRecorder()
@@ -217,9 +214,9 @@ struct ClaudeSwapSwitchErrorTimingTests {
             #expect(fixture.store.claudeSwapTransientState.switchingAccountID == nil)
             #expect(fixture.store.claudeSwapTransientState.switchPhase == nil)
             fixture.store.switchClaudeSwapAccount(target.id)
-            gate.release()
+            gate.open()
             await task.value
-            #expect(!gate.entered)
+            #expect(gate.arrivals == 0)
             #expect(progress.phases == [.activating])
             #expect(fixture.store.claudeSwapTransientState.task == nil)
             #expect(fixture.store.claudeSwapTransientState.switchPhase == nil)
@@ -228,11 +225,8 @@ struct ClaudeSwapSwitchErrorTimingTests {
                 "--switch-to\n2\n--json\n")
             return
         }
-        let deadline = Date().addingTimeInterval(30)
-        while !gate.entered, Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(gate.entered)
+        await gate.waitForArrival()
+        #expect(gate.isWaiting)
         #expect(progress.phases == [.activating, .reconciling])
         #expect(fixture.store.claudeSwapTransientState.task != nil)
         #expect(fixture.store.claudeSwapTransientState.switchingAccountID == target.id)
@@ -241,7 +235,7 @@ struct ClaudeSwapSwitchErrorTimingTests {
         let targetSnapshot = fixture.store.claudeSwapAccountSnapshots.first { $0.id == target.id }?.snapshot
         #expect(targetSnapshot?.primary?.usedPercent == 34)
         fixture.store.switchClaudeSwapAccount(target.id)
-        gate.release()
+        gate.open()
         await task.value
         #expect(progress.phases == [.activating, .reconciling, nil])
         #expect(fixture.store.claudeSwapTransientState.task == nil)
@@ -277,24 +271,5 @@ struct ClaudeSwapSwitchErrorTimingTests {
         case unchanged
         case differentPath
         case disabledThenRestored
-    }
-
-    @MainActor
-    private final class RefreshGate {
-        var entered = false
-        private var released = false
-        private var continuation: CheckedContinuation<Void, Never>?
-
-        func wait() async {
-            self.entered = true
-            guard !self.released else { return }
-            await withCheckedContinuation { self.continuation = $0 }
-        }
-
-        func release() {
-            self.released = true
-            self.continuation?.resume()
-            self.continuation = nil
-        }
     }
 }

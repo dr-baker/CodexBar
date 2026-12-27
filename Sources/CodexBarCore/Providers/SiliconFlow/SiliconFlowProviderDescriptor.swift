@@ -17,14 +17,19 @@ public enum SiliconFlowProviderDescriptor {
 
     public static let descriptor = Self.spec.makeDescriptor(fetchPlan: ProviderFetchPlan(
         sourceModes: [.auto, .web, .api],
+        hasDirectWebSource: { context in
+            // Auto is API-only, even when the key is missing.
+            context.sourceMode == .auto ||
+                context.settings?[SiliconFlowProviderSettingsKey.self]?.cookieSource == .manual
+        },
         pipeline: ProviderFetchPipeline(resolveStrategies: { context in
             // Auto must retain API-key authority; browser identity requires explicit Web selection.
-            let china = SiliconFlowSettingsReader.baseURL(environment: context.env)
-                == SiliconFlowSettingsReader.chinaOrigin
             switch context.sourceMode {
             case .auto, .api: return [Self.spec.makeStrategy()]
-            case .web: return china ? [Self.webStrategy(context)] : []
-            case .cli, .oauth: return []
+            case .web:
+                let origin = SiliconFlowSettingsReader.baseURL(environment: context.env)
+                return origin == SiliconFlowSettingsReader.internationalOrigin ? [] : [Self.webStrategy(context)]
+            case .cli, .oauth, .statusline: return []
             }
         })))
 
@@ -36,6 +41,7 @@ public enum SiliconFlowProviderDescriptor {
             sourceLabel: "web",
             kind: .web,
             timeout: context.webTimeout,
+            validateContext: self.spec.validateContext,
             resolveValues: { .init(settings: Self.spec.scriptSettings($0)) },
             isEnabled: { _ in true })
     }
@@ -79,9 +85,6 @@ public enum SiliconFlowProviderDescriptor {
         webSource: .init(
             settingsSection: .init(SiliconFlowProviderSettingsKey.self, cookieSettings: CookieProviderSettings.self),
             browserCookieOrder: ProviderBrowserCookieDefaults.defaultImportOrder,
-            browserSupportExemption: { _, _, settings in
-                settings?[SiliconFlowProviderSettingsKey.self]?.cookieSource == .manual
-            },
             field: .init(
                 id: "siliconflow-cookie-header",
                 title: "Cookie header",

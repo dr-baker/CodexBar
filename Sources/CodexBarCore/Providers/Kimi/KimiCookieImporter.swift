@@ -4,13 +4,6 @@ import Foundation
 import SweetCookieKit
 
 public enum KimiCookieImporter {
-    public static func desktopAuthToken(
-        region: KimiRegion = .china,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> String?
-    {
-        self.desktopCredential(region: region, homeDirectory: homeDirectory)?.token
-    }
-
     static func desktopCredential(
         region: KimiRegion = .china,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> KimiWebCredential?
@@ -123,18 +116,6 @@ public enum KimiCookieImporter {
             throw KimiCookieImportError.noCookies
         }
         return first
-    }
-
-    public static func hasSession(
-        region: KimiRegion = .china,
-        browserDetection: BrowserDetection = BrowserDetection(),
-        logger: ((String) -> Void)? = nil) -> Bool
-    {
-        do {
-            return try !self.importSessions(region: region, browserDetection: browserDetection, logger: logger).isEmpty
-        } catch {
-            return false
-        }
     }
 
     private static func emit(_ message: String, logger: ((String) -> Void)?) {

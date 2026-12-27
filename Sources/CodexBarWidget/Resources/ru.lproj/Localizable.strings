@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Топливный пакет";
 "Gemini Models" = "Модели Gemini";
+"Included API" = "Лимит API в тарифе";
 "Inference" = "Вывод";
 "Key allowance" = "Допуск на использование этого ключа API";
 "Kilo Pass" = "Kilo Пропуск";
@@ -126,7 +127,6 @@
 "Refill" = "Пополнить";
 "Remaining budget compared with an ideal steady burn rate." = "Оставшийся бюджет по сравнению с идеальной постоянной скоростью расходования средств.";
 "Requests" = "Запросы";
-"Reset: %@" = "Сброс: %@";
 "Resets %@" = "Сброс %@";
 "Resets in" = "Сбрасывается через";
 "Resets in %@" = "Сбрасывается через %@";
@@ -165,6 +165,7 @@
 "Total" = "Всего";
 "Two quota burn-down charts in one tile." = "Две диаграммы сгорания Квота в одной плитке.";
 "Unavailable account" = "Аккаунт: Недоступно";
+"Unlimited" = "Без ограничений";
 "Usage" = "Использование";
 "Usage history chart with recent totals." = "Диаграмма истории использования с последними итогами.";
 "Usage limit" = "Лимит использования";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Еженедельно (7 дней)";
 "Weekly Window" = "Еженедельное окно";
 "Weekly quota" = "Еженедельно Квота";
-"Weekly tokens" = "Еженедельно токены";
 "Window" = "Окно использования";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "после сброса";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Бюджет Квота исчерпан";
 "conserving" = "сохранение Квота";

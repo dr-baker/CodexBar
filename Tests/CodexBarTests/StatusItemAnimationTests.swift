@@ -7,19 +7,6 @@ import Testing
 @Suite(.serialized)
 // swiftlint:disable:next type_body_length
 struct StatusItemAnimationTests {
-    private func maxAlpha(in rep: NSBitmapImageRep) -> CGFloat {
-        var maxAlpha: CGFloat = 0
-        for x in 0..<rep.pixelsWide {
-            for y in 0..<rep.pixelsHigh {
-                let alpha = (rep.colorAt(x: x, y: y) ?? .clear).alphaComponent
-                if alpha > maxAlpha {
-                    maxAlpha = alpha
-                }
-            }
-        }
-        return maxAlpha
-    }
-
     private func makeStatusBarForTesting() -> NSStatusBar {
         // Use the real system status bar in tests. Creating standalone NSStatusBar instances
         // has caused AppKit teardown crashes under swiftpm-testing-helper.
@@ -41,15 +28,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         store._setSnapshotForTesting(nil, provider: .claude)
@@ -83,15 +62,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .gemini, metadata: geminiMeta, enabled: false)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let snapshot = UsageSnapshot(
@@ -174,8 +145,8 @@ struct StatusItemAnimationTests {
         #expect(alpha > 0.05)
     }
 
-    @Test
-    func `warp no bonus layout is preserved in show used mode when bonus is exhausted`() {
+    @Test(arguments: [(100.0, 25, 9), (0.0, 31, 25)])
+    func `warp used mode preserves exhausted and unused bonus layouts`(bonusUsed: Double, x: Int, y: Int) {
         let settings = SettingsStore(
             configStore: testConfigStore(suiteName: "StatusItemAnimationTests-warp-no-bonus-used"),
             zaiTokenStore: NoopZaiTokenStore(),
@@ -191,21 +162,12 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .warp, metadata: warpMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
-        // Primary used=10%. Bonus exhausted: used=100% (remaining=0%).
         let snapshot = UsageSnapshot(
             primary: RateWindow(usedPercent: 10, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
+            secondary: RateWindow(usedPercent: bonusUsed, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
             updatedAt: Date())
         store._setSnapshotForTesting(snapshot, provider: .warp)
         store._setErrorForTesting(nil, provider: .warp)
@@ -222,68 +184,13 @@ struct StatusItemAnimationTests {
         #expect(rep != nil)
         guard let rep else { return }
 
-        // In the Warp "no bonus/exhausted bonus" layout, the bottom bar is a dimmed track.
-        // A pixel near the right side of the bottom bar should remain subdued (not fully opaque).
-        let alpha = (rep.colorAt(x: 25, y: 9) ?? .clear).alphaComponent
+        // Exhausted bonus: bottom track stays dim. Unused bonus: the 10%-used top bar must not become full.
+        let alpha = (rep.colorAt(x: x, y: y) ?? .clear).alphaComponent
         #expect(alpha < 0.6)
     }
 
-    @Test
-    func `warp bonus lane is preserved in show used mode when bonus is unused`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-warp-unused-bonus-used"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = false
-        settings.menuBarShowsBrandIconWithPercent = false
-        settings.usageBarsShowUsed = true
-
-        let registry = ProviderRegistry.shared
-        if let warpMeta = registry.metadata[.warp] {
-            settings.setProviderEnabled(provider: .warp, metadata: warpMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-        defer { controller.releaseStatusItemsForTesting() }
-
-        // Bonus exists but is unused: used=0% (remaining=100%).
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 10, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 0, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-        store._setSnapshotForTesting(snapshot, provider: .warp)
-        store._setErrorForTesting(nil, provider: .warp)
-
-        controller.applyIcon(for: .warp, phase: nil)
-
-        guard let image = controller.statusItems[.warp]?.button?.image else {
-            #expect(Bool(false))
-            return
-        }
-        let rep = image.representations.compactMap { $0 as? NSBitmapImageRep }.first(where: {
-            $0.pixelsWide == 36 && $0.pixelsHigh == 36
-        })
-        #expect(rep != nil)
-        guard let rep else { return }
-
-        // When we incorrectly treat "0 used" as "no bonus", the Warp branch makes the top bar full (100%).
-        // A pixel near the right side of the top bar should remain in the track-only range for 10% usage.
-        let alpha = (rep.colorAt(x: 31, y: 25) ?? .clear).alphaComponent
-        #expect(alpha < 0.6)
-    }
-
-    @Test
-    func `open router without key limit uses meter icon when brand percent is disabled`() {
+    @Test(arguments: [true, false])
+    func `open router without a key limit keeps a meter icon`(keyDataFetched: Bool) {
         let settings = SettingsStore(
             configStore: testConfigStore(suiteName: "StatusItemAnimationTests-openrouter-no-limit-meter"),
             zaiTokenStore: NoopZaiTokenStore(),
@@ -299,15 +206,7 @@ struct StatusItemAnimationTests {
         }
         settings[providerConfig: .openrouter, field: .apiKey] = "or-token"
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let snapshot = OpenRouterUsageSnapshot(
@@ -315,7 +214,7 @@ struct StatusItemAnimationTests {
             totalUsage: 45,
             balance: 5,
             usedPercent: 90,
-            keyDataFetched: true,
+            keyDataFetched: keyDataFetched,
             keyLimit: nil,
             keyUsage: nil,
             updatedAt: Date()).toUsageSnapshot()
@@ -332,9 +231,12 @@ struct StatusItemAnimationTests {
 
         #expect(image.size.width == 18)
         #expect(image.size.height == 18)
-        #expect(snapshot.detailRow(label: "API key limit")?.value == "No limit configured")
-        #expect(controller.statusItems[.openrouter]?.button?.title.isEmpty == true)
-        #expect(MenuBarDisplayText.percentText(window: snapshot.primary, showUsed: false) == nil)
+        #expect(snapshot.detailRow(label: "API key limit")?
+            .value == (keyDataFetched ? "No limit configured" : "Unavailable right now"))
+        if keyDataFetched {
+            #expect(controller.statusItems[.openrouter]?.button?.title.isEmpty == true)
+            #expect(MenuBarDisplayText.percentText(window: snapshot.primary, showUsed: false) == nil)
+        }
 
         // With no key limit, the primary bar has no fill — just the dim track.
         // A brand logo would be fully opaque here; the track is not.
@@ -348,108 +250,129 @@ struct StatusItemAnimationTests {
         }
     }
 
-    @Test
-    func `open router key data not fetched still uses meter icon when brand percent is disabled`() {
+    @Test(arguments: [
+        MetricCase(
+            name: "uses configured metric",
+            provider: .codex,
+            preference: .secondary,
+            primary: 12,
+            secondary: 42,
+            tertiary: nil,
+            expected: 42),
+        MetricCase(
+            name: "automatic prefers rate limit for kimi",
+            provider: .kimi,
+            preference: .automatic,
+            primary: 12,
+            secondary: 42,
+            tertiary: nil,
+            expected: 42,
+            secondaryMinutes: 300),
+        MetricCase(
+            name: "uses average for gemini",
+            provider: .gemini,
+            preference: .average,
+            primary: 20,
+            secondary: 60,
+            tertiary: nil,
+            expected: 40),
+        MetricCase(
+            name: "automatic keeps gemini primary over higher tertiary",
+            provider: .gemini,
+            preference: .automatic,
+            primary: 20,
+            secondary: 40,
+            tertiary: 95,
+            expected: 20),
+        MetricCase(
+            name: "automatic picks highest cursor lane including api",
+            provider: .cursor,
+            preference: .automatic,
+            primary: 10,
+            secondary: 25,
+            tertiary: 90,
+            expected: 90),
+        MetricCase(
+            name: "automatic falls back to purchased perplexity lane when bonus is exhausted",
+            provider: .perplexity,
+            preference: .automatic,
+            primary: nil,
+            secondary: 100,
+            tertiary: 20,
+            expected: 20),
+        MetricCase(
+            name: "automatic falls through after recurring perplexity credits are exhausted",
+            provider: .perplexity,
+            preference: .automatic,
+            primary: 100,
+            secondary: 100,
+            tertiary: 32,
+            expected: 32),
+        MetricCase(
+            name: "automatic prefers purchased perplexity credits before bonus",
+            provider: .perplexity,
+            preference: .automatic,
+            primary: 100,
+            secondary: 20,
+            tertiary: 45,
+            expected: 45),
+        MetricCase(
+            name: "primary preference stays on recurring perplexity credits",
+            provider: .perplexity,
+            preference: .primary,
+            primary: 100,
+            secondary: 100,
+            tertiary: 32,
+            expected: 100),
+        MetricCase(
+            name: "tertiary preference uses purchased perplexity lane",
+            provider: .perplexity,
+            preference: .tertiary,
+            primary: nil,
+            secondary: 100,
+            tertiary: 28,
+            expected: 28),
+        MetricCase(
+            name: "tertiary preference uses api lane for cursor",
+            provider: .cursor,
+            preference: .tertiary,
+            primary: 10,
+            secondary: 20,
+            tertiary: 72,
+            expected: 72),
+        MetricCase(
+            name: "tertiary preference falls back to automatic when cursor api lane is missing",
+            provider: .cursor,
+            preference: .tertiary,
+            primary: 10,
+            secondary: 72,
+            tertiary: nil,
+            expected: 72),
+    ])
+    func `menu bar metric selects the configured provider window`(scenario: MetricCase) {
         let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-openrouter-no-fetch-meter"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = false
-        settings.menuBarShowsBrandIconWithPercent = false
-
-        let registry = ProviderRegistry.shared
-        if let openRouterMeta = registry.metadata[.openrouter] {
-            settings.setProviderEnabled(provider: .openrouter, metadata: openRouterMeta, enabled: true)
-        }
-        settings[providerConfig: .openrouter, field: .apiKey] = "or-token"
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-        defer { controller.releaseStatusItemsForTesting() }
-
-        let snapshot = OpenRouterUsageSnapshot(
-            totalCredits: 50,
-            totalUsage: 45,
-            balance: 5,
-            usedPercent: 90,
-            keyDataFetched: false,
-            keyLimit: nil,
-            keyUsage: nil,
-            updatedAt: Date()).toUsageSnapshot()
-
-        store._setSnapshotForTesting(snapshot, provider: .openrouter)
-        store._setErrorForTesting(nil, provider: .openrouter)
-
-        controller.applyIcon(for: .openrouter, phase: nil)
-
-        guard let image = controller.statusItems[.openrouter]?.button?.image else {
-            #expect(Bool(false))
-            return
-        }
-
-        #expect(image.size.width == 18)
-        #expect(image.size.height == 18)
-        #expect(snapshot.detailRow(label: "API key limit")?.value == "Unavailable right now")
-
-        // Even with no key data, OpenRouter still renders a meter rather than the brand logo.
-        // A brand logo would be fully opaque here; the unfilled track is not.
-        let rep = image.representations.compactMap { $0 as? NSBitmapImageRep }.first(where: {
-            $0.pixelsWide == 36 && $0.pixelsHigh == 36
-        })
-        #expect(rep != nil)
-        if let rep {
-            let alpha = (rep.colorAt(x: 8, y: 25) ?? .clear).alphaComponent
-            #expect(alpha < 0.5)
-        }
-    }
-
-    @Test
-    func `menu bar percent uses configured metric`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-metric"),
+            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-\(scenario.name)"),
             zaiTokenStore: NoopZaiTokenStore())
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        settings.selectedMenuProvider = .codex
-        settings.setMenuBarMetricPreference(.secondary, for: .codex)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
+        settings.selectedMenuProvider = scenario.provider.instanceID
+        settings.setMenuBarMetricPreference(scenario.preference, for: scenario.provider)
+        if let metadata = ProviderRegistry.shared.metadata[scenario.provider] {
+            settings.setProviderEnabled(provider: scenario.provider, metadata: metadata, enabled: true)
         }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
-
         let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 12, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 42, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
+            primary: Self.window(scenario.primary),
+            secondary: Self.window(scenario.secondary, minutes: scenario.secondaryMinutes),
+            tertiary: Self.window(scenario.tertiary),
             updatedAt: Date())
+        store._setSnapshotForTesting(snapshot, provider: scenario.provider)
+        store._setErrorForTesting(nil, provider: scenario.provider)
 
-        store._setSnapshotForTesting(snapshot, provider: .codex)
-        store._setErrorForTesting(nil, provider: .codex)
-
-        let window = controller.menuBarMetricWindow(for: .codex, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 42)
+        let window = controller.menuBarMetricWindow(for: scenario.provider, snapshot: snapshot)
+        #expect(window?.usedPercent == scenario.expected)
     }
 
     @Test
@@ -468,15 +391,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let snapshot = UsageSnapshot(
@@ -491,448 +406,6 @@ struct StatusItemAnimationTests {
 
         #expect(window?.usedPercent == 91)
         #expect(window?.windowMinutes == 7 * 24 * 60)
-    }
-
-    @Test
-    func `menu bar percent automatic prefers rate limit for kimi`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-kimi-automatic"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .kimi
-        settings.setMenuBarMetricPreference(.automatic, for: .kimi)
-
-        let registry = ProviderRegistry.shared
-        if let kimiMeta = registry.metadata[.kimi] {
-            settings.setProviderEnabled(provider: .kimi, metadata: kimiMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 12, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 42, windowMinutes: 300, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .kimi)
-        store._setErrorForTesting(nil, provider: .kimi)
-
-        let window = controller.menuBarMetricWindow(for: .kimi, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 42)
-    }
-
-    @Test
-    func `menu bar percent uses average for gemini`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-average"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .gemini
-        settings.setMenuBarMetricPreference(.average, for: .gemini)
-
-        let registry = ProviderRegistry.shared
-        if let geminiMeta = registry.metadata[.gemini] {
-            settings.setProviderEnabled(provider: .gemini, metadata: geminiMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-        defer { controller.releaseStatusItemsForTesting() }
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 60, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .gemini)
-        store._setErrorForTesting(nil, provider: .gemini)
-
-        let window = controller.menuBarMetricWindow(for: .gemini, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 40)
-    }
-
-    @Test
-    func `menu bar percent automatic keeps gemini primary over higher tertiary`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-gemini-automatic-primary"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .gemini
-        settings.setMenuBarMetricPreference(.automatic, for: .gemini)
-
-        let registry = ProviderRegistry.shared
-        if let geminiMeta = registry.metadata[.gemini] {
-            settings.setProviderEnabled(provider: .gemini, metadata: geminiMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 40, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 95, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .gemini)
-        store._setErrorForTesting(nil, provider: .gemini)
-
-        let window = controller.menuBarMetricWindow(for: .gemini, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 20)
-    }
-
-    @Test
-    func `menu bar percent automatic picks highest cursor lane including api`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-cursor-automatic-tertiary"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .cursor
-        settings.setMenuBarMetricPreference(.automatic, for: .cursor)
-
-        let registry = ProviderRegistry.shared
-        if let cursorMeta = registry.metadata[.cursor] {
-            settings.setProviderEnabled(provider: .cursor, metadata: cursorMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 10, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 25, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 90, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .cursor)
-        store._setErrorForTesting(nil, provider: .cursor)
-
-        let window = controller.menuBarMetricWindow(for: .cursor, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 90)
-    }
-
-    @Test
-    func `menu bar percent automatic falls back to purchased perplexity lane when bonus is exhausted`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-perplexity-automatic-purchased"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .perplexity
-        settings.setMenuBarMetricPreference(.automatic, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: nil,
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .perplexity)
-        store._setErrorForTesting(nil, provider: .perplexity)
-
-        let window = controller.menuBarMetricWindow(for: .perplexity, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 20)
-    }
-
-    @Test
-    func `menu bar percent automatic falls through after recurring perplexity credits are exhausted`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(
-                suiteName: "StatusItemAnimationTests-perplexity-automatic-recurring-exhausted"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .perplexity
-        settings.setMenuBarMetricPreference(.automatic, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 32, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .perplexity)
-        store._setErrorForTesting(nil, provider: .perplexity)
-
-        let window = controller.menuBarMetricWindow(for: .perplexity, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 32)
-    }
-
-    @Test
-    func `menu bar percent automatic prefers purchased perplexity credits before bonus`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(
-                suiteName: "StatusItemAnimationTests-perplexity-automatic-purchased-before-bonus"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .perplexity
-        settings.setMenuBarMetricPreference(.automatic, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 45, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .perplexity)
-        store._setErrorForTesting(nil, provider: .perplexity)
-
-        let window = controller.menuBarMetricWindow(for: .perplexity, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 45)
-    }
-
-    @Test
-    func `menu bar percent primary preference stays on recurring perplexity credits`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(
-                suiteName: "StatusItemAnimationTests-perplexity-primary-recurring-exhausted"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .perplexity
-        settings.setMenuBarMetricPreference(.primary, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 32, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .perplexity)
-        store._setErrorForTesting(nil, provider: .perplexity)
-
-        let window = controller.menuBarMetricWindow(for: .perplexity, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 100)
-    }
-
-    @Test
-    func `menu bar percent tertiary preference uses purchased perplexity lane`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-perplexity-tertiary-pref"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .perplexity
-        settings.setMenuBarMetricPreference(.tertiary, for: .perplexity)
-
-        let registry = ProviderRegistry.shared
-        if let perplexityMeta = registry.metadata[.perplexity] {
-            settings.setProviderEnabled(provider: .perplexity, metadata: perplexityMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: nil,
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 28, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .perplexity)
-        store._setErrorForTesting(nil, provider: .perplexity)
-
-        let window = controller.menuBarMetricWindow(for: .perplexity, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 28)
-    }
-
-    @Test
-    func `menu bar percent tertiary preference uses api lane for cursor`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-cursor-tertiary-pref"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .cursor
-        settings.setMenuBarMetricPreference(.tertiary, for: .cursor)
-
-        let registry = ProviderRegistry.shared
-        if let cursorMeta = registry.metadata[.cursor] {
-            settings.setProviderEnabled(provider: .cursor, metadata: cursorMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 10, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: RateWindow(usedPercent: 72, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .cursor)
-        store._setErrorForTesting(nil, provider: .cursor)
-
-        let window = controller.menuBarMetricWindow(for: .cursor, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 72)
-    }
-
-    @Test
-    func `menu bar tertiary preference falls back to automatic when cursor api lane is missing`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-cursor-tertiary-missing-api"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .cursor
-        settings.setMenuBarMetricPreference(.tertiary, for: .cursor)
-
-        let registry = ProviderRegistry.shared
-        if let cursorMeta = registry.metadata[.cursor] {
-            settings.setProviderEnabled(provider: .cursor, metadata: cursorMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 10, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 72, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            tertiary: nil,
-            updatedAt: Date())
-
-        store._setSnapshotForTesting(snapshot, provider: .cursor)
-        store._setErrorForTesting(nil, provider: .cursor)
-
-        let window = controller.menuBarMetricWindow(for: .cursor, snapshot: snapshot)
-
-        #expect(window?.usedPercent == 72)
     }
 
     @Test
@@ -1026,25 +499,6 @@ struct StatusItemAnimationTests {
     }
 
     @Test
-    func `menu bar display text falls back to percent when pace nil for codex`() {
-        let percentWindow = RateWindow(usedPercent: 40, windowMinutes: nil, resetsAt: nil, resetDescription: nil)
-
-        let pace = MenuBarDisplayText.displayText(
-            mode: .pace,
-            percentWindow: percentWindow,
-            pace: nil,
-            showUsed: true)
-        let both = MenuBarDisplayText.displayText(
-            mode: .both,
-            percentWindow: percentWindow,
-            pace: nil,
-            showUsed: true)
-
-        #expect(pace == "40%")
-        #expect(both == "40%")
-    }
-
-    @Test
     func `claude primary menu bar metric computes pace from selected session window`() {
         let settings = SettingsStore(
             configStore: testConfigStore(suiteName: "StatusItemAnimationTests-claude-primary-pace"),
@@ -1063,15 +517,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1115,15 +561,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1169,15 +607,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1215,15 +645,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1251,8 +673,8 @@ struct StatusItemAnimationTests {
         #expect(displayText?.hasPrefix("0% · ") == true)
     }
 
-    @Test
-    func `claude combined menu bar metric pairs session usage with weekly pace`() {
+    @Test(arguments: [(UsageProvider.claude, 45.0), (.codex, 91.0)])
+    func `combined menu bar metric pairs session usage with weekly pace`(provider: UsageProvider, weeklyUsed: Double) {
         // Regression: in pace/both modes the combined metric must pair the SESSION usage with the
         // WEEKLY pace. Previously the usage component came from the most-constrained lane, so when the
         // weekly lane was busier than the session lane it showed weekly usage + weekly pace.
@@ -1263,30 +685,21 @@ struct StatusItemAnimationTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        settings.selectedMenuProvider = .claude
+        settings.selectedMenuProvider = provider.instanceID
         settings.menuBarDisplayMode = .both
         settings.usageBarsShowUsed = true
-        settings.setMenuBarMetricPreference(.primaryAndSecondary, for: .claude)
+        settings.setMenuBarMetricPreference(.primaryAndSecondary, for: provider)
 
         let registry = ProviderRegistry.shared
-        if let claudeMeta = registry.metadata[.claude] {
-            settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
+        if let claudeMeta = registry.metadata[provider] {
+            settings.setProviderEnabled(provider: provider, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
-        // Weekly lane (45%) is busier than the session lane (12%). The usage component must still be the
-        // session lane, while the pace is computed on the weekly lane (mostly elapsed → pace present).
+        // The weekly lane is busier, but session usage must still headline the weekly pace.
         let snapshot = UsageSnapshot(
             primary: RateWindow(
                 usedPercent: 12,
@@ -1294,76 +707,18 @@ struct StatusItemAnimationTests {
                 resetsAt: now.addingTimeInterval(4 * 60 * 60),
                 resetDescription: nil),
             secondary: RateWindow(
-                usedPercent: 45,
+                usedPercent: weeklyUsed,
                 windowMinutes: 7 * 24 * 60,
                 resetsAt: now.addingTimeInterval(60 * 60),
                 resetDescription: nil),
             updatedAt: now)
-        store._setSnapshotForTesting(snapshot, provider: .claude)
-        store._setErrorForTesting(nil, provider: .claude)
+        store._setSnapshotForTesting(snapshot, provider: provider)
+        store._setErrorForTesting(nil, provider: provider)
 
-        let displayText = controller.menuBarDisplayText(for: .claude, snapshot: snapshot)
-
-        // Usage is the session lane (12% used), not the most-constrained weekly lane (45%).
-        #expect(displayText?.hasPrefix("12% · ") == true)
-        #expect(displayText?.hasPrefix("45%") == false)
-    }
-
-    @Test
-    func `codex combined menu bar metric pairs session usage with weekly pace`() {
-        // The combined metric is shared with Codex, which resolves its lanes through the consumer
-        // projection. The session usage must headline the pace/both readout there too — not the busier
-        // weekly lane that drives the icon/bar.
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-codex-combined-session-pace"),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .codex
-        settings.menuBarDisplayMode = .both
-        settings.usageBarsShowUsed = true
-        settings.setMenuBarMetricPreference(.primaryAndSecondary, for: .codex)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-        defer { controller.releaseStatusItemsForTesting() }
-
-        let now = Date()
-        // Weekly lane (91%) is busier than the session lane (12%), but neither is exhausted. The usage
-        // component must be the session lane while the pace is computed on the weekly lane.
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(
-                usedPercent: 12,
-                windowMinutes: 300,
-                resetsAt: now.addingTimeInterval(4 * 60 * 60),
-                resetDescription: nil),
-            secondary: RateWindow(
-                usedPercent: 91,
-                windowMinutes: 7 * 24 * 60,
-                resetsAt: now.addingTimeInterval(60 * 60),
-                resetDescription: nil),
-            updatedAt: now)
-        store._setSnapshotForTesting(snapshot, provider: .codex)
-        store._setErrorForTesting(nil, provider: .codex)
-
-        let displayText = controller.menuBarDisplayText(for: .codex, snapshot: snapshot)
+        let displayText = controller.menuBarDisplayText(for: provider, snapshot: snapshot)
 
         #expect(displayText?.hasPrefix("12% · ") == true)
-        #expect(displayText?.hasPrefix("91%") == false)
+        #expect(displayText?.hasPrefix("\(Int(weeklyUsed))%") == false)
     }
 
     @Test
@@ -1388,15 +743,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1445,15 +792,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1494,15 +833,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .claude, metadata: claudeMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1550,15 +881,7 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
         defer { controller.releaseStatusItemsForTesting() }
 
         let now = Date()
@@ -1578,8 +901,10 @@ struct StatusItemAnimationTests {
         #expect(displayText == "20%")
     }
 
-    @Test
-    func `menu bar display text uses credits when codex weekly is exhausted`() {
+    @Test(arguments: [(MenuBarMetricPreference.secondary, 20.0, 100.0, 100.0), (.primary, 100.0, 40.0, 80.0)])
+    func `menu bar display text uses credits when the selected codex quota is exhausted`(
+        preference: MenuBarMetricPreference, primary: Double, secondary: Double, remainingCredits: Double)
+    {
         let settings = SettingsStore(
             configStore: testConfigStore(suiteName: "StatusItemAnimationTests-credits-fallback"),
             zaiTokenStore: NoopZaiTokenStore())
@@ -1589,75 +914,21 @@ struct StatusItemAnimationTests {
         settings.selectedMenuProvider = .codex
         settings.menuBarDisplayMode = .percent
         settings.usageBarsShowUsed = false
-        settings.setMenuBarMetricPreference(.secondary, for: .codex)
+        settings.setMenuBarMetricPreference(preference, for: .codex)
 
         let registry = ProviderRegistry.shared
         if let codexMeta = registry.metadata[.codex] {
             settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
+        defer { controller.releaseStatusItemsForTesting() }
 
         let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 20, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
+            primary: RateWindow(usedPercent: primary, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
+            secondary: RateWindow(usedPercent: secondary, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
             updatedAt: Date())
 
-        let remainingCredits = (snapshot.primary?.usedPercent ?? 0) * 4.5 + (snapshot.secondary?.usedPercent ?? 0) / 10
-        store._setSnapshotForTesting(snapshot, provider: .codex)
-        store._setErrorForTesting(nil, provider: .codex)
-        store.credits = CreditsSnapshot(remaining: remainingCredits, events: [], updatedAt: Date())
-
-        let displayText = controller.menuBarDisplayText(for: .codex, snapshot: snapshot)
-        let expected = UsageFormatter
-            .creditsString(from: remainingCredits)
-            .replacingOccurrences(of: " left", with: "")
-
-        #expect(displayText == expected)
-    }
-
-    @Test
-    func `menu bar display text uses credits when codex session is exhausted`() {
-        let settings = SettingsStore(
-            configStore: testConfigStore(suiteName: "StatusItemAnimationTests-credits-fallback-session"),
-            zaiTokenStore: NoopZaiTokenStore())
-        settings.statusChecksEnabled = false
-        settings.refreshFrequency = .manual
-        settings.mergeIcons = true
-        settings.selectedMenuProvider = .codex
-        settings.menuBarDisplayMode = .percent
-        settings.usageBarsShowUsed = false
-        settings.setMenuBarMetricPreference(.primary, for: .codex)
-
-        let registry = ProviderRegistry.shared
-        if let codexMeta = registry.metadata[.codex] {
-            settings.setProviderEnabled(provider: .codex, metadata: codexMeta, enabled: true)
-        }
-
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
-
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 100, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: RateWindow(usedPercent: 40, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            updatedAt: Date())
-
-        let remainingCredits = (snapshot.primary?.usedPercent ?? 0) - (snapshot.secondary?.usedPercent ?? 0) / 2
         store._setSnapshotForTesting(snapshot, provider: .codex)
         store._setErrorForTesting(nil, provider: .codex)
         store.credits = CreditsSnapshot(remaining: remainingCredits, events: [], updatedAt: Date())
@@ -1689,15 +960,8 @@ struct StatusItemAnimationTests {
             settings.setProviderEnabled(provider: .kilo, metadata: kiloMeta, enabled: true)
         }
 
-        let fetcher = UsageFetcher()
-        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
-        let controller = StatusItemController(
-            store: store,
-            settings: settings,
-            account: fetcher.loadAccountInfo(),
-            updater: DisabledUpdaterController(),
-            preferencesSelection: PreferencesSelection(),
-            statusBar: self.makeStatusBarForTesting())
+        let (store, controller) = self.makeStoreAndController(settings: settings)
+        defer { controller.releaseStatusItemsForTesting() }
 
         let snapshot = KiloUsageSnapshot(
             creditsUsed: 0,
@@ -1716,37 +980,31 @@ struct StatusItemAnimationTests {
         #expect(displayText == "0%")
     }
 
-    @Test
-    func `brand image with status overlay returns original image when no issue`() {
-        let brand = NSImage(size: NSSize(width: 16, height: 16))
-        brand.isTemplate = true
-
-        let output = StatusItemController.brandImageWithStatusOverlay(brand: brand, statusIndicator: .none)
-
-        #expect(output === brand)
+    struct MetricCase: Sendable {
+        let name: String
+        let provider: UsageProvider
+        let preference: MenuBarMetricPreference
+        let primary: Double?
+        let secondary: Double?
+        let tertiary: Double?
+        let expected: Double
+        var secondaryMinutes: Int?
     }
 
-    @Test
-    func `brand image with status overlay draws issue mark`() throws {
-        let size = NSSize(width: 16, height: 16)
-        let brand = NSImage(size: size)
-        brand.lockFocus()
-        NSColor.clear.setFill()
-        NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
-        brand.unlockFocus()
-        brand.isTemplate = true
+    private static func window(_ used: Double?, minutes: Int? = nil) -> RateWindow? {
+        used.map { RateWindow(usedPercent: $0, windowMinutes: minutes, resetsAt: nil, resetDescription: nil) }
+    }
 
-        let baselineData = try #require(brand.tiffRepresentation)
-        let baselineRep = try #require(NSBitmapImageRep(data: baselineData))
-        let baselineAlpha = self.maxAlpha(in: baselineRep)
-
-        let output = StatusItemController.brandImageWithStatusOverlay(brand: brand, statusIndicator: .major)
-
-        #expect(output !== brand)
-        let outputData = try #require(output.tiffRepresentation)
-        let outputRep = try #require(NSBitmapImageRep(data: outputData))
-        let outputAlpha = self.maxAlpha(in: outputRep)
-        #expect(baselineAlpha < 0.01)
-        #expect(outputAlpha > 0.01)
+    private func makeStoreAndController(settings: SettingsStore) -> (UsageStore, StatusItemController) {
+        let fetcher = UsageFetcher()
+        let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
+        let controller = StatusItemController(
+            store: store,
+            settings: settings,
+            account: fetcher.loadAccountInfo(),
+            updater: DisabledUpdaterController(),
+            preferencesSelection: PreferencesSelection(),
+            statusBar: self.makeStatusBarForTesting())
+        return (store, controller)
     }
 }

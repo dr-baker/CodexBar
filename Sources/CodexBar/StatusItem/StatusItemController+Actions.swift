@@ -37,37 +37,23 @@ extension StatusItemController {
 extension StatusItemController: StatusItemMenuPersistentActionDelegate {
     // MARK: - Actions reachable from menus
 
-    func performStoreRefresh(
-        forceTokenUsage: Bool,
-        refreshOpenMenusWhenComplete: Bool,
-        interaction: ProviderInteraction) async
-    {
-        await self.withProviderInteraction(interaction) {
-            await self.store.refresh(forceTokenUsage: forceTokenUsage)
+    func performDeferredStoreRefresh() async {
+        await self.withProviderInteraction(.background) {
+            await self.store.refresh(forceTokenUsage: false)
             guard !Task.isCancelled, !self.hasPreparedForAppShutdown else { return }
             self.store.scheduleStorageFootprintRefreshForOverview(force: true)
-            if refreshOpenMenusWhenComplete {
-                self.refreshOpenMenusAfterExplicitStoreAction()
-            } else {
-                self.invalidateMenus()
-            }
+            self.invalidateMenus()
         }
     }
 
-    func performStoreRefresh(
-        enrichmentMode: UsageStore.RefreshEnrichmentMode,
-        refreshOpenMenusWhenComplete: Bool,
-        interaction: ProviderInteraction) async
-    {
-        await self.withProviderInteraction(interaction) {
-            await self.store.refresh(enrichmentMode: enrichmentMode)
+    private func performGlobalManualRefresh() async {
+        await self.withProviderInteraction(.userInitiated) {
+            await self.store.refresh(
+                enrichmentMode: .forcedBackground,
+                includeOverviewAccounts: self.shouldRefreshCodexOverviewAccounts(isGlobalRefresh: true))
             guard !Task.isCancelled, !self.hasPreparedForAppShutdown else { return }
             self.store.scheduleStorageFootprintRefreshForOverview(force: true)
-            if refreshOpenMenusWhenComplete {
-                self.refreshOpenMenusAfterExplicitStoreAction()
-            } else {
-                self.invalidateMenus()
-            }
+            self.refreshOpenMenusAfterExplicitStoreAction()
         }
     }
 
@@ -242,10 +228,7 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
                     self.refreshOpenMenusAfterUserPluginRefresh(provider)
                 }
             } else {
-                await self.performStoreRefresh(
-                    enrichmentMode: .forcedBackground,
-                    refreshOpenMenusWhenComplete: true,
-                    interaction: .userInitiated)
+                await self.performGlobalManualRefresh()
             }
             guard !Task.isCancelled, !self.hasPreparedForAppShutdown else { return }
             completed = true
@@ -365,11 +348,7 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
             NSWorkspace.shared.open(url)
             return
         }
-        // Provider-specific by design: Codex remains the historical action fallback when no provider is selected.
-        let preferred = self.lastMenuProvider?.firstPartyProvider
-            ?? (self.store.isEnabled(.codex) ? .codex : self.store.enabledFirstPartyProviders().first)
-
-        let provider = preferred ?? .codex
+        let provider = self.menuActionProvider
         guard let url = self.dashboardURL(for: provider) else { return }
         NSWorkspace.shared.open(url)
     }
@@ -379,11 +358,17 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
         environment: [String: String] = ProcessInfo.processInfo.environment) -> URL?
     {
         // Provider-specific by design: these dashboards depend on region, source label, scope, or subscription plan.
+        if provider == .moonshot {
+            return self.settings.moonshotDashboardURL(environment: environment)
+        }
         if provider == .kimi {
             return self.settings.kimiRegion.consoleURL
         }
         if provider == .alibaba {
             return self.settings.alibabaCodingPlanAPIRegion.dashboardURL
+        }
+        if provider == .stepfun {
+            return self.settings.stepfunRegion.dashboardURL
         }
         if provider == .alibabatokenplan {
             return AlibabaTokenPlanUsageFetcher.dashboardURL(
@@ -414,7 +399,7 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
         if provider == .qoder {
             return QoderProviderDescriptor.dashboardURL(
                 settings: self.settings.resolvedCookieSettings(provider: provider, tokenOverride: nil),
-                sourceLabel: self.store.sourceLabel(for: .qoder))
+                sourceLabel: self.store.sourceLabel(for: provider))
         }
 
         if provider == .siliconflow {
@@ -452,7 +437,6 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
         guard let urlString,
               let url = URL(string: urlString) else { return }
 
-        let autoStart = true
         let accountEmail = self.store.codexAccountEmailForOpenAIDashboard()
         let cacheScope = self.store.codexCookieCacheScopeForOpenAIWeb()
         guard OpenAICreditsPurchaseWindowController.canOpenPurchaseWindow(
@@ -468,13 +452,12 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
             purchaseURL: url,
             accountEmail: accountEmail,
             cacheScope: cacheScope,
-            autoStartPurchase: autoStart)
+            autoStartPurchase: true)
         self.creditsPurchaseWindow = controller
     }
 
     static func sanitizedCreditsPurchaseURL(_ raw: String?) -> String? {
-        guard let raw, let url = URL(string: raw) else { return nil }
-        guard Self.isAllowedChatGPTPurchaseHost(url) else { return nil }
+        guard let raw, let url = URL(string: raw), isAllowedChatGPTPurchaseHost(url) else { return nil }
         let pathComponents = url.pathComponents.map { $0.lowercased() }
         let allowed = ["settings", "usage", "billing", "credits"]
         guard pathComponents.contains(where: { allowed.contains($0) }) else { return nil }
@@ -485,16 +468,19 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
     }
 
     private static func isAllowedChatGPTPurchaseHost(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https" else { return false }
-        guard let host = url.host?.lowercased() else { return false }
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return host == "chatgpt.com" || host.hasSuffix(".chatgpt.com")
     }
 
-    @objc func openStatusPage() {
-        let preferred = self.lastMenuProvider?.firstPartyProvider
+    private var menuActionProvider: UsageProvider {
+        // Provider-specific by design: Codex remains the historical action fallback when no provider is selected.
+        self.lastMenuProvider?.firstPartyProvider
             ?? (self.store.isEnabled(.codex) ? .codex : self.store.enabledFirstPartyProviders().first)
+            ?? .codex
+    }
 
-        self.openStatusPage(for: preferred ?? .codex)
+    @objc func openStatusPage() {
+        self.openStatusPage(for: self.menuActionProvider)
     }
 
     @objc func openStatusPageFromMenuItem(_ sender: NSMenuItem) {
@@ -512,10 +498,7 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
     }
 
     @objc func openChangelog() {
-        let preferred = self.lastMenuProvider?.firstPartyProvider
-            ?? (self.store.isEnabled(.codex) ? .codex : self.store.enabledFirstPartyProviders().first)
-
-        let provider = preferred ?? .codex
+        let provider = self.menuActionProvider
         let meta = self.store.metadata(for: provider)
         guard let urlString = meta.changelogURL, let url = URL(string: urlString) else { return }
         NSWorkspace.shared.open(url)
@@ -633,7 +616,7 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
 
         let provider = self.resolvedShortcutProvider()
         // Use the lazy accessor to ensure the item exists
-        let item = self.lazyStatusItem(for: provider)
+        let item = self.shortcutStatusItem(for: provider)
         item.button?.performClick(nil)
     }
 
@@ -655,7 +638,7 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
         } else if let provider, let existing = self.statusItems[provider.instanceID], existing.isVisible {
             existing
         } else {
-            self.lazyStatusItem(for: provider ?? .codex)
+            self.shortcutStatusItem(for: provider ?? .codex)
         }
 
         guard let button = item.button,
@@ -822,21 +805,6 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
         }
     }
 
-    func describe(_ outcome: AntigravityLoginRunner.Result.Outcome) -> String {
-        switch outcome {
-        case let .success(email):
-            "success(email: \(email ?? "nil"))"
-        case .cancelled:
-            "cancelled"
-        case .timedOut:
-            "timedOut"
-        case let .launchFailed(message):
-            "launchFailed(\(message))"
-        case let .failed(message):
-            "failed(\(message))"
-        }
-    }
-
     /// Returns `true` when the alert offered a recovery action and the user chose it.
     @discardableResult
     func presentGeminiLoginResult(_ result: GeminiLoginRunner.Result) -> Bool {
@@ -849,11 +817,6 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
             title: info.title,
             message: info.message,
             confirmButtonTitle: confirmButtonTitle)
-    }
-
-    func presentAntigravityLoginResult(_ result: AntigravityLoginRunner.Result) {
-        guard let info = Self.antigravityLoginAlertInfo(for: result) else { return }
-        self.presentLoginAlert(title: info.title, message: info.message)
     }
 
     struct LoginAlertInfo: Equatable {
@@ -879,23 +842,6 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
                 message: GeminiConsumerTierMigration.deprecationError + "\n\n"
                     + GeminiConsumerTierMigration.loginSwitchAccountPrompt,
                 confirmButtonTitle: L("Switch Account…"))
-        }
-    }
-
-    nonisolated static func antigravityLoginAlertInfo(for result: AntigravityLoginRunner.Result) -> LoginAlertInfo? {
-        switch result.outcome {
-        case .success, .cancelled:
-            nil
-        case .timedOut:
-            LoginAlertInfo(
-                title: L("Antigravity login timed out"),
-                message: L("The browser login did not complete in time. Try Antigravity login again."))
-        case let .launchFailed(message):
-            LoginAlertInfo(
-                title: L("Could not open browser for Antigravity"),
-                message: String(format: L("Open this URL manually to continue login:\n\n%@"), message))
-        case let .failed(message):
-            LoginAlertInfo(title: L("Antigravity login failed"), message: message)
         }
     }
 
@@ -940,13 +886,10 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
 
     func presentCursorLoginResult(_ result: CursorLoginRunner.Result) {
         switch result.outcome {
-        case .success:
-            return
-        case .cancelled:
-            // User closed the window; no alert needed
+        case .success, .cancelled:
             return
         case let .failed(message):
-            self.presentLoginAlert(title: L("Cursor login failed"), message: message)
+            self.presentLoginAlert(title: L("Grok Build login failed"), message: message)
         }
     }
 

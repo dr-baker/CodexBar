@@ -20,39 +20,30 @@ extension SettingsStore {
         self.providerConfig(for: .codex)?.codexActiveSource ?? .liveSystem
     }
 
-    private enum ManagedCodexAccountStoreState {
-        case none
-        case selected(ManagedCodexAccount)
-        case unreadable
-    }
-
-    private static func failClosedManagedCodexHomePath(fileManager: FileManager = .default) -> String {
-        ManagedCodexHomeFactory.defaultRootURL(fileManager: fileManager)
+    private static func failClosedManagedCodexHomePath() -> String {
+        ManagedCodexHomeFactory.defaultRootURL(fileManager: .default)
             .appendingPathComponent("managed-store-unreadable", isDirectory: true)
             .path
     }
 
     private static func normalizedCodexProfileHomePaths(_ paths: [String]?) -> [String] {
         var seen: Set<String> = []
-        var result: [String] = []
-        for path in (paths ?? []).compactMap({ CodexHomeScope.normalizedHomePath($0) }) {
-            guard seen.insert(path).inserted else { continue }
-            result.append(path)
-        }
-        return result
+        return (paths ?? []).compactMap { CodexHomeScope.normalizedHomePath($0) }
+            .filter { seen.insert($0).inserted }
     }
 
     private func loadManagedCodexAccounts() throws -> ManagedCodexAccountSet {
         #if DEBUG
-        if CodexManagedRemoteHomeTestingOverride.isUnreadable(for: self) {
+        let overrides = CodexManagedRemoteHomeTestingOverride.value(for: self)
+        if overrides.unreadableStore {
             throw CodexManagedRemoteHomeTestingOverrideError.unreadableManagedStore
         }
-        if let override = CodexManagedRemoteHomeTestingOverride.account(for: self) {
+        if let override = overrides.account {
             return ManagedCodexAccountSet(
                 version: FileManagedCodexAccountStore.currentVersion,
                 accounts: [override])
         }
-        let store = if let storeURL = CodexManagedRemoteHomeTestingOverride.managedStoreURL(for: self) {
+        let store = if let storeURL = overrides.managedStoreURL {
             FileManagedCodexAccountStore(fileURL: storeURL)
         } else {
             FileManagedCodexAccountStore()
@@ -62,36 +53,6 @@ extension SettingsStore {
         #endif
 
         return try store.loadAccounts()
-    }
-
-    private func managedCodexAccountStoreState(
-        activeSource: CodexActiveSource? = nil) -> ManagedCodexAccountStoreState
-    {
-        let source = activeSource ?? self.codexResolvedActiveSource
-        guard case let .managedAccount(id) = source else {
-            return .none
-        }
-        do {
-            let accounts = try self.loadManagedCodexAccounts()
-            guard let account = accounts.account(id: id)
-            else {
-                return .none
-            }
-            return .selected(account)
-        } catch {
-            return .unreadable
-        }
-    }
-
-    var activeManagedCodexAccount: ManagedCodexAccount? {
-        guard case let .selected(account) = self.managedCodexAccountStoreState() else {
-            return nil
-        }
-        return account
-    }
-
-    var activeManagedCodexRemoteHomePath: String? {
-        self.managedCodexRemoteHomePath(forActiveSource: self.codexResolvedActiveSource)
     }
 
     func liveSystemCodexHomePath(forActiveSource source: CodexActiveSource) -> String? {
@@ -112,10 +73,8 @@ extension SettingsStore {
     }
 
     func profileCodexHomePath(forActiveSource source: CodexActiveSource) -> String? {
-        guard case let .profileHome(path) = source else {
-            return nil
-        }
-        guard let normalizedPath = CodexHomeScope.normalizedHomePath(path),
+        guard case let .profileHome(path) = source,
+              let normalizedPath = CodexHomeScope.normalizedHomePath(path),
               self.codexProfileHomePaths.contains(normalizedPath)
         else {
             return nil
@@ -129,29 +88,14 @@ extension SettingsStore {
         }
 
         #if DEBUG
-        if let override = CodexManagedRemoteHomeTestingOverride.homePath(for: self) {
+        if let override = CodexManagedRemoteHomeTestingOverride.value(for: self).homePath {
             return override
         }
         #endif
 
-        do {
-            let accounts = try self.loadManagedCodexAccounts()
-            // A selected managed source must never fall back to ambient ~/.codex.
-            return accounts.account(id: id)?.managedHomePath ?? Self.failClosedManagedCodexHomePath()
-        } catch {
-            return Self.failClosedManagedCodexHomePath()
-        }
-    }
-
-    var activeManagedCodexCookieCacheScope: CookieHeaderCache.Scope? {
-        switch self.managedCodexAccountStoreState() {
-        case let .selected(account):
-            .managedAccount(account.id)
-        case .unreadable:
-            .managedStoreUnreadable
-        case .none:
-            nil
-        }
+        // A selected managed source must never fall back to ambient ~/.codex.
+        let account = try? self.loadManagedCodexAccounts().account(id: id)
+        return account?.managedHomePath ?? Self.failClosedManagedCodexHomePath()
     }
 
     var hasUnreadableManagedCodexAccountStore: Bool {
@@ -160,18 +104,16 @@ extension SettingsStore {
 
     var codexUsageDataSource: CodexUsageDataSource {
         get {
-            let source = self.configSnapshot.providerConfig(for: .codex)?.source
-            return Self.codexUsageDataSource(from: source)
+            switch self.configSnapshot.providerConfig(for: .codex)?.source {
+            case .auto, .web, .statusline, nil: .auto
+            case .api: .pat
+            case .cli: .cli
+            case .oauth: .oauth
+            }
         }
         set {
-            let source: ProviderSourceMode? = switch newValue {
-            case .auto: .auto
-            case .pat: .api
-            case .oauth: .oauth
-            case .cli: .cli
-            }
             self.updateProviderConfig(provider: .codex) { entry in
-                entry.source = source
+                entry.source = newValue.providerSourceMode
             }
             self.logProviderModeChange(provider: .codex, field: "usageSource", value: newValue.rawValue)
         }
@@ -271,19 +213,7 @@ extension SettingsStore {
         }
 
         let snapshot = self.codexAccountSnapshotLoader(activeSource: activeSource)()
-        let loadedAt = Date()
-        if cacheInterval > 0 {
-            self.cachedCodexAccountReconciliationSnapshot = CachedCodexAccountReconciliationSnapshot(
-                activeSource: activeSource,
-                loadedAt: loadedAt,
-                snapshot: snapshot)
-        }
-        if activeSource == self.codexPersistedActiveSource {
-            self.cachedCodexAccountMenuProjection = CachedCodexAccountMenuProjection(
-                activeSource: activeSource,
-                loadedAt: loadedAt,
-                projection: CodexVisibleAccountProjection.make(from: snapshot))
-        }
+        self.cacheCodexAccounts(snapshot, activeSource: activeSource)
         return snapshot
     }
 
@@ -322,22 +252,26 @@ extension SettingsStore {
             return .discarded
         }
 
-        let now = Date()
-        let projection = CodexVisibleAccountProjection.make(from: snapshot)
         let previousProjection = self.cachedCodexAccountMenuProjection.flatMap { cached in
             cached.activeSource == activeSource ? cached.projection : nil
         }
-        self.cachedCodexAccountMenuProjection = CachedCodexAccountMenuProjection(
-            activeSource: activeSource,
-            loadedAt: now,
-            projection: projection)
+        self.cacheCodexAccounts(snapshot, activeSource: activeSource)
+        return previousProjection == self.cachedCodexAccountMenuProjection?.projection ? .unchanged : .updated
+    }
+
+    private func cacheCodexAccounts(_ snapshot: CodexAccountReconciliationSnapshot, activeSource: CodexActiveSource) {
+        let now = Date()
         if Self.codexAccountReconciliationSnapshotCacheInterval > 0 {
             self.cachedCodexAccountReconciliationSnapshot = CachedCodexAccountReconciliationSnapshot(
                 activeSource: activeSource,
                 loadedAt: now,
                 snapshot: snapshot)
         }
-        return previousProjection == projection ? .unchanged : .updated
+        guard activeSource == self.codexPersistedActiveSource else { return }
+        self.cachedCodexAccountMenuProjection = CachedCodexAccountMenuProjection(
+            activeSource: activeSource,
+            loadedAt: now,
+            projection: CodexVisibleAccountProjection.make(from: snapshot))
     }
 
     @concurrent
@@ -349,8 +283,9 @@ extension SettingsStore {
     }
 
     var codexVisibleAccountProjection: CodexVisibleAccountProjection {
-        CodexVisibleAccountProjection.make(from: self.codexAccountReconciliationSnapshot)
-            .applyingCustomNames(self.codexAccountNames)
+        let snapshot = self.codexAccountReconciliationSnapshot
+        return self.codexVisibleAccountProjectionForMenuDisplay ??
+            CodexVisibleAccountProjection.make(from: snapshot).applyingCustomNames(self.codexAccountNames)
     }
 
     var codexVisibleAccounts: [CodexVisibleAccount] {
@@ -359,8 +294,7 @@ extension SettingsStore {
 
     @discardableResult
     func selectCodexVisibleAccount(id: String) -> Bool {
-        guard let source = self.codexSource(forVisibleAccountID: id) else { return false }
-        self.invalidateCodexAccountReconciliationSnapshotCache()
+        guard let source = self.codexVisibleAccountProjection.source(forVisibleAccountID: id) else { return false }
         self.codexActiveSource = source
         return true
     }
@@ -372,21 +306,16 @@ extension SettingsStore {
     }
 
     func selectAuthenticatedManagedCodexAccount(_ account: ManagedCodexAccount) {
-        if let visibleAccountID = self.codexVisibleAccountProjection.visibleAccounts
-            .first(where: { $0.storedAccountID == account.id })?
-            .id,
-            self.selectCodexVisibleAccount(id: visibleAccountID)
+        let projection = self.codexVisibleAccountProjection
+        if let visible = projection.visibleAccounts.first(where: { $0.storedAccountID == account.id }),
+           let source = projection.source(forVisibleAccountID: visible.id)
         {
+            self.codexActiveSource = source
             return
         }
 
-        self.invalidateCodexAccountReconciliationSnapshotCache()
         self.codexActiveSource = .managedAccount(id: account.id)
         _ = self.persistResolvedCodexActiveSourceCorrectionIfNeeded()
-    }
-
-    func codexSource(forVisibleAccountID id: String) -> CodexActiveSource? {
-        self.codexVisibleAccountProjection.source(forVisibleAccountID: id)
     }
 
     private func codexAccountSnapshotLoader(
@@ -402,34 +331,26 @@ extension SettingsStore {
     }
 
     private func codexAccountReconciler(activeSource: CodexActiveSource) -> DefaultCodexAccountReconciler {
-        let baseEnvironment = self.codexReconciliationEnvironment()
         #if DEBUG
-        let liveSystemAccountOverride = CodexManagedRemoteHomeTestingOverride.liveSystemAccount(for: self)
-        let reconciliationEnvironmentOverride = CodexManagedRemoteHomeTestingOverride
-            .reconciliationEnvironment(for: self)
-        let managedAccountOverride = CodexManagedRemoteHomeTestingOverride.account(for: self)
-        let managedStoreURLOverride = CodexManagedRemoteHomeTestingOverride.managedStoreURL(for: self)
-        let unreadableStoreOverride = CodexManagedRemoteHomeTestingOverride.isUnreadable(for: self)
-        guard CodexManagedRemoteHomeTestingOverride.hasAnyOverride(for: self) else {
+        let overrides = CodexManagedRemoteHomeTestingOverride.value(for: self)
+        let baseEnvironment = overrides.reconciliationEnvironment ?? ProcessInfo.processInfo.environment
+        guard !overrides.isEmpty else {
             return DefaultCodexAccountReconciler(
                 activeSource: activeSource,
                 baseEnvironment: baseEnvironment,
-                profileHomePaths: self.codexProfileHomePaths,
-                managedEnvironmentBuilder: { environment, account in
-                    CodexHomeScope.scopedEnvironment(base: environment, codexHome: account.managedHomePath)
-                })
+                profileHomePaths: self.codexProfileHomePaths)
         }
 
         let storeLoader: @Sendable () throws -> ManagedCodexAccountSet
-        if unreadableStoreOverride {
+        if overrides.unreadableStore {
             storeLoader = { throw CodexManagedRemoteHomeTestingOverrideError.unreadableManagedStore }
-        } else if let managedAccountOverride {
+        } else if let account = overrides.account {
             let accounts = ManagedCodexAccountSet(
                 version: FileManagedCodexAccountStore.currentVersion,
-                accounts: [managedAccountOverride])
+                accounts: [account])
             storeLoader = { accounts }
-        } else if let managedStoreURLOverride {
-            let store = FileManagedCodexAccountStore(fileURL: managedStoreURLOverride)
+        } else if let storeURL = overrides.managedStoreURL {
+            let store = FileManagedCodexAccountStore(fileURL: storeURL)
             storeLoader = { try store.loadAccounts() }
         } else {
             let accounts = ManagedCodexAccountSet(
@@ -441,38 +362,23 @@ extension SettingsStore {
         return DefaultCodexAccountReconciler(
             storeLoader: storeLoader,
             systemObserver: CodexManagedRemoteHomeTestingSystemObserver(
-                overrideAccount: liveSystemAccountOverride,
-                usesInjectedEnvironment: reconciliationEnvironmentOverride != nil),
+                overrideAccount: overrides.liveSystemAccount,
+                usesInjectedEnvironment: overrides.reconciliationEnvironment != nil),
             activeSource: activeSource,
             baseEnvironment: baseEnvironment,
-            profileHomePaths: self.codexProfileHomePaths,
-            managedEnvironmentBuilder: { environment, account in
-                CodexHomeScope.scopedEnvironment(base: environment, codexHome: account.managedHomePath)
-            })
+            profileHomePaths: self.codexProfileHomePaths)
         #else
         return DefaultCodexAccountReconciler(
             activeSource: activeSource,
-            baseEnvironment: baseEnvironment,
-            profileHomePaths: self.codexProfileHomePaths,
-            managedEnvironmentBuilder: { environment, account in
-                CodexHomeScope.scopedEnvironment(base: environment, codexHome: account.managedHomePath)
-            })
+            baseEnvironment: ProcessInfo.processInfo.environment,
+            profileHomePaths: self.codexProfileHomePaths)
         #endif
-    }
-
-    private func codexReconciliationEnvironment() -> [String: String] {
-        #if DEBUG
-        if let override = CodexManagedRemoteHomeTestingOverride.reconciliationEnvironment(for: self) {
-            return override
-        }
-        #endif
-        return ProcessInfo.processInfo.environment
     }
 }
 
 #if DEBUG
 private enum CodexManagedRemoteHomeTestingOverride {
-    private struct Override {
+    struct Override {
         var account: ManagedCodexAccount?
         var homePath: String?
         var unreadableStore: Bool = false
@@ -512,110 +418,22 @@ private enum CodexManagedRemoteHomeTestingOverride {
     }
 
     @MainActor
-    static func account(for settings: SettingsStore) -> ManagedCodexAccount? {
-        self.entry(for: settings)?.overrideValue.account
+    static func value(for settings: SettingsStore) -> Override {
+        self.entry(for: settings)?.overrideValue ?? Override()
     }
 
     @MainActor
-    static func setAccount(_ account: ManagedCodexAccount?, for settings: SettingsStore) {
+    static func update(for settings: SettingsStore, _ change: (inout Override) -> Void) {
         let key = ObjectIdentifier(settings)
-        var override = self.entry(for: settings)?.overrideValue ?? Override()
-        override.account = account
+        settings.invalidateCodexAccountReconciliationSnapshotCache()
+        settings.cachedCodexAccountMenuProjection = nil
+        var override = self.value(for: settings)
+        change(&override)
         if override.isEmpty {
             self.values.removeValue(forKey: key)
         } else {
             self.values[key] = Entry(settings: settings, overrideValue: override)
         }
-    }
-
-    @MainActor
-    static func homePath(for settings: SettingsStore) -> String? {
-        self.entry(for: settings)?.overrideValue.homePath
-    }
-
-    @MainActor
-    static func setHomePath(_ value: String?, for settings: SettingsStore) {
-        let key = ObjectIdentifier(settings)
-        var override = self.entry(for: settings)?.overrideValue ?? Override()
-        override.homePath = value
-        if override.isEmpty {
-            self.values.removeValue(forKey: key)
-        } else {
-            self.values[key] = Entry(settings: settings, overrideValue: override)
-        }
-    }
-
-    @MainActor
-    static func isUnreadable(for settings: SettingsStore) -> Bool {
-        self.entry(for: settings)?.overrideValue.unreadableStore == true
-    }
-
-    @MainActor
-    static func setUnreadable(_ value: Bool, for settings: SettingsStore) {
-        let key = ObjectIdentifier(settings)
-        var override = self.entry(for: settings)?.overrideValue ?? Override()
-        override.unreadableStore = value
-        if override.isEmpty {
-            self.values.removeValue(forKey: key)
-        } else {
-            self.values[key] = Entry(settings: settings, overrideValue: override)
-        }
-    }
-
-    @MainActor
-    static func liveSystemAccount(for settings: SettingsStore) -> ObservedSystemCodexAccount? {
-        self.entry(for: settings)?.overrideValue.liveSystemAccount
-    }
-
-    @MainActor
-    static func managedStoreURL(for settings: SettingsStore) -> URL? {
-        self.entry(for: settings)?.overrideValue.managedStoreURL
-    }
-
-    @MainActor
-    static func setManagedStoreURL(_ value: URL?, for settings: SettingsStore) {
-        let key = ObjectIdentifier(settings)
-        var override = self.entry(for: settings)?.overrideValue ?? Override()
-        override.managedStoreURL = value
-        if override.isEmpty {
-            self.values.removeValue(forKey: key)
-        } else {
-            self.values[key] = Entry(settings: settings, overrideValue: override)
-        }
-    }
-
-    @MainActor
-    static func setLiveSystemAccount(_ account: ObservedSystemCodexAccount?, for settings: SettingsStore) {
-        let key = ObjectIdentifier(settings)
-        var override = self.entry(for: settings)?.overrideValue ?? Override()
-        override.liveSystemAccount = account
-        if override.isEmpty {
-            self.values.removeValue(forKey: key)
-        } else {
-            self.values[key] = Entry(settings: settings, overrideValue: override)
-        }
-    }
-
-    @MainActor
-    static func reconciliationEnvironment(for settings: SettingsStore) -> [String: String]? {
-        self.entry(for: settings)?.overrideValue.reconciliationEnvironment
-    }
-
-    @MainActor
-    static func setReconciliationEnvironment(_ environment: [String: String]?, for settings: SettingsStore) {
-        let key = ObjectIdentifier(settings)
-        var override = self.entry(for: settings)?.overrideValue ?? Override()
-        override.reconciliationEnvironment = environment
-        if override.isEmpty {
-            self.values.removeValue(forKey: key)
-        } else {
-            self.values[key] = Entry(settings: settings, overrideValue: override)
-        }
-    }
-
-    @MainActor
-    static func hasAnyOverride(for settings: SettingsStore) -> Bool {
-        self.entry(for: settings)?.overrideValue.isEmpty == false
     }
 }
 
@@ -639,56 +457,45 @@ private struct CodexManagedRemoteHomeTestingSystemObserver: CodexSystemAccountOb
 }
 
 extension SettingsStore {
-    private func invalidateCodexAccountReconciliationCachesForTesting() {
-        self.invalidateCodexAccountReconciliationSnapshotCache()
-        self.cachedCodexAccountMenuProjection = nil
-    }
-
     var _test_activeManagedCodexRemoteHomePath: String? {
-        get { CodexManagedRemoteHomeTestingOverride.homePath(for: self) }
+        get { CodexManagedRemoteHomeTestingOverride.value(for: self).homePath }
         set {
-            self.invalidateCodexAccountReconciliationCachesForTesting()
-            CodexManagedRemoteHomeTestingOverride.setHomePath(newValue, for: self)
+            CodexManagedRemoteHomeTestingOverride.update(for: self) { $0.homePath = newValue }
         }
     }
 
     var _test_activeManagedCodexAccount: ManagedCodexAccount? {
-        get { CodexManagedRemoteHomeTestingOverride.account(for: self) }
+        get { CodexManagedRemoteHomeTestingOverride.value(for: self).account }
         set {
-            self.invalidateCodexAccountReconciliationCachesForTesting()
-            CodexManagedRemoteHomeTestingOverride.setAccount(newValue, for: self)
+            CodexManagedRemoteHomeTestingOverride.update(for: self) { $0.account = newValue }
         }
     }
 
     var _test_unreadableManagedCodexAccountStore: Bool {
-        get { CodexManagedRemoteHomeTestingOverride.isUnreadable(for: self) }
+        get { CodexManagedRemoteHomeTestingOverride.value(for: self).unreadableStore }
         set {
-            self.invalidateCodexAccountReconciliationCachesForTesting()
-            CodexManagedRemoteHomeTestingOverride.setUnreadable(newValue, for: self)
+            CodexManagedRemoteHomeTestingOverride.update(for: self) { $0.unreadableStore = newValue }
         }
     }
 
     var _test_managedCodexAccountStoreURL: URL? {
-        get { CodexManagedRemoteHomeTestingOverride.managedStoreURL(for: self) }
+        get { CodexManagedRemoteHomeTestingOverride.value(for: self).managedStoreURL }
         set {
-            self.invalidateCodexAccountReconciliationCachesForTesting()
-            CodexManagedRemoteHomeTestingOverride.setManagedStoreURL(newValue, for: self)
+            CodexManagedRemoteHomeTestingOverride.update(for: self) { $0.managedStoreURL = newValue }
         }
     }
 
     var _test_liveSystemCodexAccount: ObservedSystemCodexAccount? {
-        get { CodexManagedRemoteHomeTestingOverride.liveSystemAccount(for: self) }
+        get { CodexManagedRemoteHomeTestingOverride.value(for: self).liveSystemAccount }
         set {
-            self.invalidateCodexAccountReconciliationCachesForTesting()
-            CodexManagedRemoteHomeTestingOverride.setLiveSystemAccount(newValue, for: self)
+            CodexManagedRemoteHomeTestingOverride.update(for: self) { $0.liveSystemAccount = newValue }
         }
     }
 
     var _test_codexReconciliationEnvironment: [String: String]? {
-        get { CodexManagedRemoteHomeTestingOverride.reconciliationEnvironment(for: self) }
+        get { CodexManagedRemoteHomeTestingOverride.value(for: self).reconciliationEnvironment }
         set {
-            self.invalidateCodexAccountReconciliationCachesForTesting()
-            CodexManagedRemoteHomeTestingOverride.setReconciliationEnvironment(newValue, for: self)
+            CodexManagedRemoteHomeTestingOverride.update(for: self) { $0.reconciliationEnvironment = newValue }
         }
     }
 }
@@ -696,7 +503,6 @@ extension SettingsStore {
 
 extension SettingsStore {
     func codexSettingsSnapshot(
-        tokenOverride: TokenAccountOverride?,
         activeSourceOverride: CodexActiveSource? = nil) -> ProviderSettingsSnapshot.CodexProviderSettings
     {
         let reconciliationSnapshot = self.codexAccountReconciliationSnapshot(
@@ -704,52 +510,21 @@ extension SettingsStore {
         let resolvedActiveSource = CodexActiveSourceResolver.resolve(from: reconciliationSnapshot)
         return CodexProviderSettingsBuilder.make(input: CodexProviderSettingsBuilderInput(
             usageDataSource: self.codexUsageDataSource,
-            cookieSource: self.codexSnapshotCookieSource(tokenOverride: tokenOverride),
-            manualCookieHeader: self.codexSnapshotCookieHeader(tokenOverride: tokenOverride),
+            cookieSource: self.codexCookieSource,
+            manualCookieHeader: self.codexCookieHeader,
             reconciliationSnapshot: reconciliationSnapshot,
             resolvedActiveSource: resolvedActiveSource,
             allowExternalOAuthSources: self.codexExternalOAuthSourcesAllowed))
     }
+}
 
-    private static func codexUsageDataSource(from source: ProviderSourceMode?) -> CodexUsageDataSource {
-        guard let source else { return .auto }
-        switch source {
-        case .auto, .web:
-            return .auto
-        case .api:
-            return .pat
-        case .cli:
-            return .cli
-        case .oauth:
-            return .oauth
+extension CodexUsageDataSource {
+    var providerSourceMode: ProviderSourceMode {
+        switch self {
+        case .auto: .auto
+        case .pat: .api
+        case .oauth: .oauth
+        case .cli: .cli
         }
-    }
-
-    private func codexSnapshotCookieHeader(tokenOverride: TokenAccountOverride?) -> String {
-        let fallback = self.codexCookieHeader
-        guard let support = TokenAccountSupportCatalog.support(for: .codex),
-              case .cookieHeader = support.injection
-        else {
-            return fallback
-        }
-        guard let account = ProviderTokenAccountSelection.selectedAccount(
-            provider: .codex,
-            settings: self,
-            override: tokenOverride)
-        else {
-            return fallback
-        }
-        return TokenAccountSupportCatalog.normalizedCookieHeader(account.token, support: support)
-    }
-
-    private func codexSnapshotCookieSource(tokenOverride: TokenAccountOverride?) -> ProviderCookieSource {
-        let fallback = self.codexCookieSource
-        guard let support = TokenAccountSupportCatalog.support(for: .codex),
-              support.requiresManualCookieSource
-        else {
-            return fallback
-        }
-        if self.tokenAccounts(for: .codex).isEmpty { return fallback }
-        return .manual
     }
 }

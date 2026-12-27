@@ -5,20 +5,6 @@ import Testing
 
 @Suite(.serialized)
 struct AlibabaTokenPlanWebStrategyTests {
-    private struct StubClaudeFetcher: ClaudeUsageFetching {
-        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-            throw ClaudeUsageError.parseFailed("stub")
-        }
-
-        func debugRawProbe(model _: String) async -> String {
-            "stub"
-        }
-
-        func detectVersion() -> String? {
-            nil
-        }
-    }
-
     @Test
     func `Auto tries the Bailian CLI first then falls back to Web while explicit modes stay strict`() async throws {
         let auto = await AlibabaTokenPlanProviderDescriptor.resolveStrategies(
@@ -174,6 +160,48 @@ struct AlibabaTokenPlanWebStrategyTests {
     }
 
     @Test
+    func `browser import skips the wrong gateway and accepts console only Team tickets`() throws {
+        try self.withIsolatedCookieCache {
+            let region = AlibabaTokenPlanAPIRegion.international
+            let profiles = ["bailian.console.aliyun.com", "modelstudio.console.alibabacloud.com"].map { domain in
+                ["login_aliyunid_ticket", "login_current_pk"].map {
+                    self.cookie(name: $0, value: domain, domain: domain)
+                }
+            }
+            let headers = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { accepts, _ in
+                let match = profiles.first(where: accepts)
+                let cookies = try #require(match)
+                return .init(cookies: cookies, sourceLabel: "Fixture")
+            } operation: {
+                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
+                    context: self.context(region: region), allowCached: false, region: region).headers
+            }
+            #expect(headers.apiCookieHeader.contains("login_aliyunid_ticket=modelstudio.console.alibabacloud.com"))
+        }
+    }
+
+    @Test
+    func `rejected environment cookie preserves the regional browser cache`() async {
+        await self.withIsolatedCookieCache {
+            let scope = AlibabaTokenPlanAPIRegion.international.cookieCacheScope
+            CookieHeaderCache.store(
+                provider: .alibabatokenplan,
+                scope: scope,
+                cookieHeader: "session=cached",
+                sourceLabel: "Fixture")
+            let context = ProviderFetchTestFixture.make(
+                runtime: .cli,
+                sourceMode: .web,
+                env: ["ALIBABA_TOKEN_PLAN_COOKIE": "session=expired"])
+            let strategy = AlibabaTokenPlanWebFetchStrategy { _, _, _ in
+                throw AlibabaTokenPlanUsageError.loginRequired
+            }
+            await #expect(throws: AlibabaTokenPlanUsageError.loginRequired) { _ = try await strategy.fetch(context) }
+            #expect(CookieHeaderCache.load(provider: .alibabatokenplan, scope: scope)?.cookieHeader == "session=cached")
+        }
+    }
+
+    @Test
     func `workspace permission failure preserves cached browser cookies`() async {
         await self.withIsolatedCookieCache {
             self.clearCookieCaches()
@@ -210,18 +238,10 @@ struct AlibabaTokenPlanWebStrategyTests {
                 alibabaTokenPlan: ProviderSettingsSnapshot.AlibabaTokenPlanProviderSettings(
                     cookieSource: .auto,
                     manualCookieHeader: nil))
-            let context = ProviderFetchContext(
+            let context = ProviderFetchTestFixture.make(
                 runtime: .cli,
                 sourceMode: .web,
-                includeCredits: false,
-                webTimeout: 1,
-                webDebugDumpHTML: false,
-                verbose: false,
-                env: [:],
-                settings: settings,
-                fetcher: UsageFetcher(environment: [:]),
-                claudeFetcher: StubClaudeFetcher(),
-                browserDetection: BrowserDetection(cacheTTL: 0))
+                settings: settings)
 
             self.clearCookieCaches()
             defer { self.clearCookieCaches() }
@@ -233,7 +253,7 @@ struct AlibabaTokenPlanWebStrategyTests {
                 #expect(await strategy.isAvailable(context))
 
                 do {
-                    _ = try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeader(context: context, allowCached: false)
+                    _ = try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(context: context, allowCached: false)
                     Issue.record("Expected cookie import failure to be surfaced")
                 } catch let error as AlibabaTokenPlanSettingsError {
                     guard case let .missingCookie(details) = error else {
@@ -249,30 +269,25 @@ struct AlibabaTokenPlanWebStrategyTests {
     }
 
     @Test
-    func `auto web strategy imports subscription scoped token plan cookies`() throws {
-        try self.withIsolatedCookieCache {
-            let strategy = AlibabaTokenPlanWebFetchStrategy()
+    func `auto web strategy imports subscription scoped token plan cookies`() async throws {
+        try await self.withIsolatedCookieCache {
+            let strategy = AlibabaTokenPlanWebFetchStrategy { _, _, _ in
+                AlibabaTokenPlanUsageSnapshot(
+                    planName: "Team", usedQuota: 5, totalQuota: 10, remainingQuota: 5, resetsAt: nil, updatedAt: Date())
+            }
             let settings = ProviderSettingsSnapshot.make(
                 alibabaTokenPlan: ProviderSettingsSnapshot.AlibabaTokenPlanProviderSettings(
                     cookieSource: .auto,
                     manualCookieHeader: nil))
-            let context = ProviderFetchContext(
+            let context = ProviderFetchTestFixture.make(
                 runtime: .cli,
                 sourceMode: .web,
-                includeCredits: false,
-                webTimeout: 1,
-                webDebugDumpHTML: false,
-                verbose: false,
-                env: [:],
-                settings: settings,
-                fetcher: UsageFetcher(environment: [:]),
-                claudeFetcher: StubClaudeFetcher(),
-                browserDetection: BrowserDetection(cacheTTL: 0))
+                settings: settings)
 
             self.clearCookieCaches()
             defer { self.clearCookieCaches() }
 
-            let headers = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
+            try await AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
                 AlibabaCodingPlanCookieImporter.SessionInfo(
                     cookies: [
                         self.cookie(name: "login_aliyunid_ticket", value: "ticket", domain: ".alibabacloud.com"),
@@ -289,9 +304,11 @@ struct AlibabaTokenPlanWebStrategyTests {
                     ],
                     sourceLabel: "Chrome Default")
             } operation: {
-                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(context: context, allowCached: false)
+                _ = try await strategy.fetch(context)
             }
-
+            let entry = try #require(CookieHeaderCache.load(
+                provider: .alibabatokenplan, scope: AlibabaTokenPlanAPIRegion.international.cookieCacheScope))
+            let headers = try #require(AlibabaTokenPlanCookieHeaders(alibabaTokenPlanCachedHeader: entry.cookieHeader))
             #expect(headers.apiCookieHeader == headers.dashboardCookieHeader)
             #expect(headers.apiCookieHeader.contains("dashboard_only=dashboard"))
             #expect(!headers.apiCookieHeader.contains("bailian_only=bailian"))
@@ -299,18 +316,21 @@ struct AlibabaTokenPlanWebStrategyTests {
             #expect(headers.dashboardCookieHeader.contains("dashboard_only=dashboard"))
             #expect(!headers.dashboardCookieHeader.contains("bailian_only=bailian"))
             #expect(!headers.dashboardCookieHeader.contains("aliyun_only=aliyun"))
-
-            let cachedHeaders = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
-                throw AlibabaCodingPlanSettingsError.missingCookie(details: "unexpected import")
-            } operation: {
-                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
-                    context: context,
-                    allowCached: true)
-            }
-            #expect(cachedHeaders.apiCookieHeader == headers.apiCookieHeader)
-            #expect(cachedHeaders.dashboardCookieHeader == headers.dashboardCookieHeader)
-            #expect(strategy.id == "alibaba-token-plan.web")
         }
+    }
+
+    @Test
+    func `browser discovery follows the effective gateway without adding unlisted hosts`() {
+        let target = AlibabaTokenPlanAPIRegion.chinaMainland
+        let domains = AlibabaCodingPlanCookieImporter.cookieDomains(
+            for: .international,
+            quotaURL: AlibabaTokenPlanUsageFetcher.defaultQuotaURL(region: target),
+            dashboardURL: target.dashboardURL)
+        #expect(domains.contains("bailian.console.aliyun.com"))
+        #expect(!domains.contains("alibabacloud.com"))
+        let other = URL(string: "https://evilaliyun.com")
+        #expect(AlibabaCodingPlanCookieImporter.cookieDomains(
+            for: .international, quotaURL: other, dashboardURL: other).isEmpty)
     }
 
     @Test
@@ -324,22 +344,20 @@ struct AlibabaTokenPlanWebStrategyTests {
                 AlibabaTokenPlanSettingsReader.quotaURLKey: "https://quota.token-plan.test/data/api.json",
                 AlibabaTokenPlanSettingsReader.hostKey: "https://dashboard.token-plan.test",
             ]
-            let context = ProviderFetchContext(
+            let context = ProviderFetchTestFixture.make(
                 runtime: .cli,
                 sourceMode: .web,
-                includeCredits: false,
-                webTimeout: 1,
-                webDebugDumpHTML: false,
-                verbose: false,
                 env: environment,
-                settings: settings,
-                fetcher: UsageFetcher(environment: environment),
-                claudeFetcher: StubClaudeFetcher(),
-                browserDetection: BrowserDetection(cacheTTL: 0))
+                settings: settings)
 
             self.clearCookieCaches()
             defer { self.clearCookieCaches() }
 
+            CookieHeaderCache.store(
+                provider: .alibabatokenplan,
+                scope: AlibabaTokenPlanAPIRegion.international.cookieCacheScope,
+                cookieHeader: "session=cached",
+                sourceLabel: "Fixture")
             let headers = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
                 AlibabaCodingPlanCookieImporter.SessionInfo(
                     cookies: [
@@ -354,9 +372,12 @@ struct AlibabaTokenPlanWebStrategyTests {
                     ],
                     sourceLabel: "Chrome Default")
             } operation: {
-                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(context: context, allowCached: false)
+                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(context: context, allowCached: true).headers
             }
 
+            #expect(CookieHeaderCache.load(
+                provider: .alibabatokenplan,
+                scope: AlibabaTokenPlanAPIRegion.international.cookieCacheScope)?.cookieHeader == "session=cached")
             #expect(headers.apiCookieHeader.contains("api_only=api"))
             #expect(!headers.apiCookieHeader.contains("prod_api_only=prod-api"))
             #expect(headers.dashboardCookieHeader.contains("dashboard_only=dashboard"))
@@ -386,11 +407,11 @@ struct AlibabaTokenPlanWebStrategyTests {
                 let international = try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
                     context: context,
                     allowCached: true,
-                    region: .international)
+                    region: .international).headers
                 let china = try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
                     context: context,
                     allowCached: true,
-                    region: .chinaMainland)
+                    region: .chinaMainland).headers
 
                 #expect(international.apiCookieHeader.contains("gateway=intl"))
                 #expect(!international.apiCookieHeader.contains("gateway=cn"))
@@ -401,51 +422,30 @@ struct AlibabaTokenPlanWebStrategyTests {
     }
 
     @Test
-    func `legacy unscoped cache migrates only to China gateway`() throws {
+    func `old caches with unknown endpoint overrides cannot supply browser credentials`() throws {
         try self.withIsolatedCookieCache {
-            self.clearCookieCaches()
-            defer { self.clearCookieCaches() }
-            CookieHeaderCache.store(
-                provider: .alibabatokenplan,
-                cookieHeader: "login_aliyunid_ticket=legacy; gateway=legacy-cn",
-                sourceLabel: "Legacy fixture")
-            let context = self.context(region: .international)
-            let international = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
-                AlibabaCodingPlanCookieImporter.SessionInfo(
-                    cookies: [
-                        self.cookie(
-                            name: "login_aliyunid_ticket",
-                            value: "intl",
-                            domain: ".alibabacloud.com"),
-                        self.cookie(
-                            name: "gateway",
-                            value: "intl",
-                            domain: "modelstudio.console.alibabacloud.com"),
-                    ],
-                    sourceLabel: "International fixture")
-            } operation: {
-                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
-                    context: context,
-                    allowCached: true,
-                    region: .international)
+            for scope in [nil, CookieHeaderCache.Scope.providerVariant("alibaba-token-plan.intl")] {
+                CookieHeaderCache.store(
+                    provider: .alibabatokenplan,
+                    scope: scope,
+                    cookieHeader: "login_aliyunid_ticket=other-host",
+                    sourceLabel: "Legacy fixture")
             }
-
-            let china = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
-                throw AlibabaCodingPlanSettingsError.missingCookie(details: "unexpected China import")
-            } operation: {
-                try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
-                    context: context,
-                    allowCached: true,
-                    region: .chinaMainland)
+            for region in [AlibabaTokenPlanAPIRegion.international, .chinaMainland] {
+                let host = try #require(region.dashboardURL.host)
+                let headers = try AlibabaCodingPlanCookieImporter.withImportSessionOverrideForTesting { _, _ in
+                    .init(
+                        cookies: [
+                            self.cookie(name: "login_aliyunid_ticket", value: "fresh", domain: host),
+                            self.cookie(name: "login_current_pk", value: "account", domain: host),
+                        ],
+                        sourceLabel: "Fresh fixture")
+                } operation: {
+                    try AlibabaTokenPlanWebFetchStrategy.resolveCookieHeaders(
+                        context: self.context(region: region), allowCached: true, region: region).headers
+                }
+                #expect(headers.apiCookieHeader.contains("login_aliyunid_ticket=fresh"))
             }
-
-            #expect(international.apiCookieHeader.contains("gateway=intl"))
-            #expect(!international.apiCookieHeader.contains("gateway=legacy-cn"))
-            #expect(china.apiCookieHeader.contains("gateway=legacy-cn"))
-            #expect(CookieHeaderCache.load(provider: .alibabatokenplan) == nil)
-            #expect(CookieHeaderCache.load(
-                provider: .alibabatokenplan,
-                scope: AlibabaTokenPlanAPIRegion.chinaMainland.cookieCacheScope) != nil)
         }
     }
 
@@ -453,7 +453,11 @@ struct AlibabaTokenPlanWebStrategyTests {
         try KeychainCacheStore.withServiceOverrideForTesting(
             "alibaba-token-plan-web-strategy-tests-\(UUID().uuidString)",
             operation: {
-                try KeychainCacheStore.withImplicitTestStoreForTesting(operation: operation)
+                let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: base) }
+                return try CookieHeaderCache.withLegacyBaseURLOverrideForTesting(base) {
+                    try KeychainCacheStore.withImplicitTestStoreForTesting(operation: operation)
+                }
             })
     }
 
@@ -461,7 +465,11 @@ struct AlibabaTokenPlanWebStrategyTests {
         try await KeychainCacheStore.withServiceOverrideForTesting(
             "alibaba-token-plan-web-strategy-tests-\(UUID().uuidString)",
             operation: {
-                try await KeychainCacheStore.withImplicitTestStoreForTesting(operation: operation)
+                let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: base) }
+                return try await CookieHeaderCache.withLegacyBaseURLOverrideForTesting(base) {
+                    try await KeychainCacheStore.withImplicitTestStoreForTesting(operation: operation)
+                }
             })
     }
 
@@ -476,18 +484,10 @@ struct AlibabaTokenPlanWebStrategyTests {
                 cookieSource: cookieSource,
                 manualCookieHeader: manualCookieHeader,
                 apiRegion: region))
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
-            env: [:],
-            settings: settings,
-            fetcher: UsageFetcher(environment: [:]),
-            claudeFetcher: StubClaudeFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0))
+            settings: settings)
     }
 
     private func cookie(

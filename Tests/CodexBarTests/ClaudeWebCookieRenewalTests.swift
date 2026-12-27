@@ -12,7 +12,7 @@ struct ClaudeWebCookieRenewalTests {
             if url.path == "/api/organizations/org-123/prepaid/credits" {
                 try await probe.stallUntilCancelled()
             }
-            let (response, data) = try Self.response(for: request, setCookie: nil)
+            let (response, data) = try ClaudeWebTestFixture.response(for: request, setCookie: nil)
             return (data, response)
         }
         let usage = try await ClaudeWebPrepaidCreditsRequest.$timeoutOverrideForTesting.withValue(
@@ -26,7 +26,7 @@ struct ClaudeWebCookieRenewalTests {
 
         #expect(usage.sessionPercentUsed == 11)
         #expect(usage.extraUsageCost?.balance == nil)
-        #expect(await probe.waitForCancellation())
+        await expectEventually { await probe.cancelled }
     }
 
     @Test
@@ -37,7 +37,7 @@ struct ClaudeWebCookieRenewalTests {
             if url.path == "/api/organizations/org-123/prepaid/credits" {
                 try await probe.stallUntilCancelled()
             }
-            let (response, data) = try Self.response(for: request, setCookie: nil)
+            let (response, data) = try ClaudeWebTestFixture.response(for: request, setCookie: nil)
             return (data, response)
         }
         let fetchTask = Task {
@@ -53,21 +53,21 @@ struct ClaudeWebCookieRenewalTests {
         await #expect(throws: CancellationError.self) {
             try await fetchTask.value
         }
-        #expect(await probe.waitForCancellation())
+        await expectEventually { await probe.cancelled }
     }
 
     @Test
     func `web fetch merges prepaid credits into Claude extra usage cost`() async throws {
-        try await self.withClaudeWebStub { request in
+        try await ClaudeWebTestFixture.withClaudeWebStub { request in
             let url = try #require(request.url)
             if url.path == "/api/organizations/org-123/prepaid/credits" {
-                return Self.jsonResponse(
+                return ClaudeWebTestFixture.jsonResponse(
                     url: url,
                     body: #"{"amount":10000,"currency":"USD"}"#,
                     setCookie: nil)
             }
             if url.path == "/api/organizations/org-123/usage" {
-                return Self.jsonResponse(
+                return ClaudeWebTestFixture.jsonResponse(
                     url: url,
                     body: """
                     {
@@ -82,7 +82,7 @@ struct ClaudeWebCookieRenewalTests {
                     """,
                     setCookie: nil)
             }
-            return try Self.response(for: request, setCookie: nil)
+            return try ClaudeWebTestFixture.response(for: request, setCookie: nil)
         } operation: {
             let usage = try await ClaudeWebAPIFetcher.fetchUsage(
                 cookieHeader: "sessionKey=sk-ant-manual-token")
@@ -95,16 +95,16 @@ struct ClaudeWebCookieRenewalTests {
     @Test
     func `balance only fetch skips legacy overage request`() async throws {
         let paths = RequestHeaderLog()
-        try await self.withClaudeWebStub { request in
+        try await ClaudeWebTestFixture.withClaudeWebStub { request in
             let url = try #require(request.url)
             paths.append(url.path)
             if url.path == "/api/organizations/org-123/prepaid/credits" {
-                return Self.jsonResponse(
+                return ClaudeWebTestFixture.jsonResponse(
                     url: url,
                     body: #"{"amount":10000,"currency":"USD"}"#,
                     setCookie: nil)
             }
-            return try Self.response(for: request, setCookie: nil)
+            return try ClaudeWebTestFixture.response(for: request, setCookie: nil)
         } operation: {
             let usage = try await ClaudeWebAPIFetcher.fetchUsage(
                 cookieHeader: "sessionKey=sk-ant-manual-token",
@@ -121,12 +121,12 @@ struct ClaudeWebCookieRenewalTests {
     @Test
     func `balance enrichment preserves extra usage cost from usage response`() async throws {
         let paths = RequestHeaderLog()
-        try await self.withClaudeWebStub { request in
+        try await ClaudeWebTestFixture.withClaudeWebStub { request in
             let url = try #require(request.url)
             paths.append(url.path)
             switch url.path {
             case "/api/organizations/org-123/usage":
-                return Self.jsonResponse(
+                return ClaudeWebTestFixture.jsonResponse(
                     url: url,
                     body: """
                     {
@@ -141,12 +141,12 @@ struct ClaudeWebCookieRenewalTests {
                     """,
                     setCookie: nil)
             case "/api/organizations/org-123/prepaid/credits":
-                return Self.jsonResponse(
+                return ClaudeWebTestFixture.jsonResponse(
                     url: url,
                     body: #"{"amount":9958,"currency":"USD"}"#,
                     setCookie: nil)
             default:
-                return try Self.response(for: request, setCookie: nil)
+                return try ClaudeWebTestFixture.response(for: request, setCookie: nil)
             }
         } operation: {
             let usage = try await ClaudeWebAPIFetcher.fetchUsage(
@@ -164,9 +164,9 @@ struct ClaudeWebCookieRenewalTests {
     @Test
     func `web fetch skips prepaid credits when optional usage is disabled`() async throws {
         let paths = RequestHeaderLog()
-        try await self.withClaudeWebStub { request in
+        try await ClaudeWebTestFixture.withClaudeWebStub { request in
             paths.append(request.url?.path)
-            return try Self.response(for: request, setCookie: nil)
+            return try ClaudeWebTestFixture.response(for: request, setCookie: nil)
         } operation: {
             let usage = try await ClaudeWebAPIFetcher.fetchUsage(
                 cookieHeader: "sessionKey=sk-ant-manual-token",
@@ -179,7 +179,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `cached web session key renews from set cookie after successful fetch`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-old-token",
@@ -187,11 +187,11 @@ struct ClaudeWebCookieRenewalTests {
             defer { CookieHeaderCache.clear(provider: .claude) }
             let usageCookies = RequestHeaderLog()
 
-            try await self.withClaudeWebStub { request in
+            try await ClaudeWebTestFixture.withClaudeWebStub { request in
                 if request.url?.path == "/api/organizations/org-123/usage" {
                     usageCookies.append(request.value(forHTTPHeaderField: "Cookie"))
                 }
-                return try Self.response(for: request, setCookie: Self.renewedSessionCookie)
+                return try ClaudeWebTestFixture.response(for: request, setCookie: Self.renewedSessionCookie)
             } operation: {
                 let usage = try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
 
@@ -207,7 +207,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `cached fetch without renewal does not block concurrent renewal`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-old-token",
@@ -216,8 +216,8 @@ struct ClaudeWebCookieRenewalTests {
             defer { CookieHeaderCache.clear(provider: .claude) }
             let initial = try #require(CookieHeaderCache.load(provider: .claude))
 
-            try await self.withClaudeWebStub { request in
-                try Self.response(for: request, setCookie: nil)
+            try await ClaudeWebTestFixture.withClaudeWebStub { request in
+                try ClaudeWebTestFixture.response(for: request, setCookie: nil)
             } operation: {
                 _ = try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
             }
@@ -235,7 +235,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `browser fallback replaces stale cache when conditional clear fails`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-stale-token",
@@ -248,18 +248,18 @@ struct ClaudeWebCookieRenewalTests {
 
             try await KeychainCacheStore.withClearFailureStatusOverrideForTesting(errSecInteractionNotAllowed) {
                 try await ClaudeWebSessionKeyImport.$overrideForTesting.withValue(imported) {
-                    try await self.withClaudeWebStub { request in
+                    try await ClaudeWebTestFixture.withClaudeWebStub { request in
                         let isStale = request.value(forHTTPHeaderField: "Cookie") ==
                             "sessionKey=sk-ant-stale-token"
                         if request.url?.path == "/api/organizations", isStale {
                             let url = try #require(request.url)
-                            return Self.jsonResponse(
+                            return ClaudeWebTestFixture.jsonResponse(
                                 url: url,
                                 body: "{}",
                                 statusCode: 401,
                                 setCookie: nil)
                         }
-                        return try Self.response(for: request, setCookie: nil)
+                        return try ClaudeWebTestFixture.response(for: request, setCookie: nil)
                     } operation: {
                         _ = try await ClaudeWebAPIFetcher.fetchUsage(
                             browserDetection: BrowserDetection(cacheTTL: 0))
@@ -273,9 +273,9 @@ struct ClaudeWebCookieRenewalTests {
         }
     }
 
-    @Test
-    func `concurrent cached fetches serialize session key rotations`() async throws {
-        try await self.withIsolatedCookieCache {
+    @Test(arguments: [false, true])
+    func `cached fetches serialize rotations and release cancelled waiters`(cancelWaiter: Bool) async throws {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-initial-token",
@@ -289,7 +289,7 @@ struct ClaudeWebCookieRenewalTests {
                 } else {
                     nil
                 }
-                let (response, data) = try Self.response(for: request, setCookie: setCookie)
+                let (response, data) = try ClaudeWebTestFixture.response(for: request, setCookie: setCookie)
                 return (data, response)
             }
 
@@ -301,65 +301,22 @@ struct ClaudeWebCookieRenewalTests {
                 let second = Task {
                     try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
                 }
-                for _ in 0..<20 {
-                    await Task.yield()
+                await yieldForPendingTasks(20)
+                if cancelWaiter {
+                    second.cancel()
+                    await #expect(throws: CancellationError.self) {
+                        try await second.value
+                    }
                 }
                 #expect(await probe.organizationRequestCount == 1)
 
                 await probe.releaseFirstRequest()
                 _ = try await first.value
-                _ = try await second.value
-            }
-
-            #expect(await probe.organizationRequestCookies == [
-                "sessionKey=sk-ant-initial-token",
-                "sessionKey=sk-ant-first-rotation",
-            ])
-            #expect(CookieHeaderCache.load(provider: .claude)?.cookieHeader ==
-                "sessionKey=sk-ant-second-rotation")
-        }
-    }
-
-    @Test
-    func `cancelled waiting fetch relinquishes the serialization gate`() async throws {
-        try await self.withIsolatedCookieCache {
-            CookieHeaderCache.store(
-                provider: .claude,
-                cookieHeader: "sessionKey=sk-ant-initial-token",
-                sourceLabel: "Chrome")
-            defer { CookieHeaderCache.clear(provider: .claude) }
-            let probe = ConcurrentClaudeFetchProbe()
-            let transport = ProviderHTTPTransportHandler { request in
-                let setCookie: String? = if request.url?.path == "/api/organizations" {
-                    await probe.organizationSessionCookie(
-                        requestCookie: request.value(forHTTPHeaderField: "Cookie"))
+                if cancelWaiter {
+                    _ = try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
                 } else {
-                    nil
+                    _ = try await second.value
                 }
-                let (response, data) = try Self.response(for: request, setCookie: setCookie)
-                return (data, response)
-            }
-
-            try await ClaudeWebHTTPTransport.$overrideForTesting.withValue(transport) {
-                let first = Task {
-                    try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
-                }
-                await probe.waitForOrganizationCount(1)
-                let cancelled = Task {
-                    try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
-                }
-                for _ in 0..<20 {
-                    await Task.yield()
-                }
-                cancelled.cancel()
-                await #expect(throws: CancellationError.self) {
-                    try await cancelled.value
-                }
-                #expect(await probe.organizationRequestCount == 1)
-
-                await probe.releaseFirstRequest()
-                _ = try await first.value
-                _ = try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
             }
 
             #expect(await probe.organizationRequestCookies == [
@@ -373,7 +330,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `manual web session fetch does not rewrite cached cookie`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-cache-token",
@@ -381,11 +338,11 @@ struct ClaudeWebCookieRenewalTests {
             defer { CookieHeaderCache.clear(provider: .claude) }
             let usageCookies = RequestHeaderLog()
 
-            try await self.withClaudeWebStub { request in
+            try await ClaudeWebTestFixture.withClaudeWebStub { request in
                 if request.url?.path == "/api/organizations/org-123/usage" {
                     usageCookies.append(request.value(forHTTPHeaderField: "Cookie"))
                 }
-                return try Self.response(for: request, setCookie: Self.renewedSessionCookie)
+                return try ClaudeWebTestFixture.response(for: request, setCookie: Self.renewedSessionCookie)
             } operation: {
                 let usage = try await ClaudeWebAPIFetcher.fetchUsage(cookieHeader: "sessionKey=sk-ant-manual-token")
 
@@ -400,7 +357,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `usage and prepaid response renewals propagate to later requests and cache`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-old-token",
@@ -411,7 +368,7 @@ struct ClaudeWebCookieRenewalTests {
             let prepaidCookies = RequestHeaderLog()
             let accountCookies = RequestHeaderLog()
 
-            try await self.withClaudeWebStub { request in
+            try await ClaudeWebTestFixture.withClaudeWebStub { request in
                 let path = request.url?.path
                 switch path {
                 case "/api/organizations/org-123/usage":
@@ -434,12 +391,12 @@ struct ClaudeWebCookieRenewalTests {
                     nil
                 }
                 if path == "/api/organizations/org-123/prepaid/credits" {
-                    return try Self.jsonResponse(
+                    return try ClaudeWebTestFixture.jsonResponse(
                         url: #require(request.url),
                         body: #"{"amount":10000,"currency":"USD"}"#,
                         setCookie: setCookie)
                 }
-                return try Self.response(
+                return try ClaudeWebTestFixture.response(
                     for: request,
                     setCookie: setCookie)
             } operation: {
@@ -457,7 +414,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `renewal can return to initial session key`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-initial-token",
@@ -467,7 +424,7 @@ struct ClaudeWebCookieRenewalTests {
             let overageCookies = RequestHeaderLog()
             let accountCookies = RequestHeaderLog()
 
-            try await self.withClaudeWebStub { request in
+            try await ClaudeWebTestFixture.withClaudeWebStub { request in
                 let path = request.url?.path
                 switch path {
                 case "/api/organizations/org-123/usage":
@@ -487,7 +444,7 @@ struct ClaudeWebCookieRenewalTests {
                 default:
                     nil
                 }
-                return try Self.response(for: request, setCookie: setCookie)
+                return try ClaudeWebTestFixture.response(for: request, setCookie: setCookie)
             } operation: {
                 _ = try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
 
@@ -503,7 +460,7 @@ struct ClaudeWebCookieRenewalTests {
 
     @Test
     func `last session key assignment in one response wins`() async throws {
-        try await self.withIsolatedCookieCache {
+        try await ClaudeWebTestFixture.withIsolatedCookieCache {
             CookieHeaderCache.store(
                 provider: .claude,
                 cookieHeader: "sessionKey=sk-ant-old-token",
@@ -513,7 +470,7 @@ struct ClaudeWebCookieRenewalTests {
             let overageCookies = RequestHeaderLog()
             let accountCookies = RequestHeaderLog()
 
-            try await self.withClaudeWebStub { request in
+            try await ClaudeWebTestFixture.withClaudeWebStub { request in
                 let path = request.url?.path
                 switch path {
                 case "/api/organizations/org-123/usage":
@@ -529,7 +486,7 @@ struct ClaudeWebCookieRenewalTests {
                     ? "sessionKey=sk-ant-first-token; Expires=Wed, 21 Oct 2030 07:28:00 GMT; Path=/, "
                     + "sessionKey=sk-ant-final-token; Path=/; HttpOnly"
                     : nil
-                return try Self.response(for: request, setCookie: setCookie)
+                return try ClaudeWebTestFixture.response(for: request, setCookie: setCookie)
             } operation: {
                 _ = try await ClaudeWebAPIFetcher.fetchUsage(browserDetection: BrowserDetection(cacheTTL: 0))
 
@@ -545,92 +502,14 @@ struct ClaudeWebCookieRenewalTests {
 
     private static let renewedSessionCookie =
         "sessionKey=sk-ant-renewed-token; Path=/; HttpOnly; Secure; SameSite=Lax"
-
-    private func withIsolatedCookieCache<T>(_ operation: () async throws -> T) async rethrows -> T {
-        let legacyBase = FileManager.default.temporaryDirectory
-            .appendingPathComponent("claude-web-renewal-\(UUID().uuidString)", isDirectory: true)
-        return try await KeychainCacheStore.withServiceOverrideForTesting("claude-web-renewal-\(UUID().uuidString)") {
-            try await CookieHeaderCache.withLegacyBaseURLOverrideForTesting(legacyBase) {
-                KeychainCacheStore.setTestStoreForTesting(true)
-                defer { KeychainCacheStore.setTestStoreForTesting(false) }
-                CookieHeaderCache.resetDisplayCacheForTesting()
-                defer { CookieHeaderCache.resetDisplayCacheForTesting() }
-                return try await operation()
-            }
-        }
-    }
-
-    private func withClaudeWebStub<T>(
-        handler: @escaping @Sendable (URLRequest) throws -> (HTTPURLResponse, Data),
-        operation: () async throws -> T) async rethrows -> T
-    {
-        let transport = ProviderHTTPTransportHandler { request in
-            let (response, data) = try handler(request)
-            return (data, response)
-        }
-        return try await ClaudeWebHTTPTransport.$overrideForTesting.withValue(transport) {
-            try await operation()
-        }
-    }
-
-    private static func response(
-        for request: URLRequest,
-        setCookie: String?) throws -> (HTTPURLResponse, Data)
-    {
-        let url = try #require(request.url)
-        switch url.path {
-        case "/api/organizations":
-            return self.jsonResponse(
-                url: url,
-                body: #"[{"uuid":"org-123","name":"Test Org","capabilities":["chat"]}]"#,
-                setCookie: setCookie)
-        case "/api/organizations/org-123/usage":
-            return self.jsonResponse(
-                url: url,
-                body: """
-                {
-                  "five_hour": { "utilization": 11 },
-                  "seven_day": { "utilization": 22 }
-                }
-                """,
-                setCookie: setCookie)
-        case "/api/account", "/api/organizations/org-123/overage_spend_limit":
-            return self.jsonResponse(url: url, body: "{}", statusCode: 404, setCookie: setCookie)
-        default:
-            return self.jsonResponse(url: url, body: "{}", statusCode: 404, setCookie: setCookie)
-        }
-    }
-
-    private static func jsonResponse(
-        url: URL,
-        body: String,
-        statusCode: Int = 200,
-        setCookie: String?) -> (HTTPURLResponse, Data)
-    {
-        var headerFields = ["Content-Type": "application/json"]
-        if let setCookie {
-            headerFields["Set-Cookie"] = setCookie
-        }
-        let response = HTTPURLResponse(
-            url: url,
-            statusCode: statusCode,
-            httpVersion: "HTTP/1.1",
-            headerFields: headerFields)!
-        return (response, Data(body.utf8))
-    }
 }
 
 private actor ClaudePrepaidRequestProbe {
     private var started = false
-    private var cancelled = false
-    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var cancelled = false
 
     func stallUntilCancelled() async throws {
         self.started = true
-        for waiter in self.startedWaiters {
-            waiter.resume()
-        }
-        self.startedWaiters.removeAll()
 
         do {
             try await Task.sleep(for: .seconds(10))
@@ -641,19 +520,8 @@ private actor ClaudePrepaidRequestProbe {
         throw CancellationError()
     }
 
-    func waitUntilStarted() async {
-        if self.started { return }
-        await withCheckedContinuation { continuation in
-            self.startedWaiters.append(continuation)
-        }
-    }
-
-    func waitForCancellation() async -> Bool {
-        for _ in 0..<100 {
-            if self.cancelled { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return self.cancelled
+    func waitUntilStarted(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await expectEventually(sourceLocation: sourceLocation) { self.started }
     }
 }
 
@@ -676,9 +544,7 @@ private final class RequestHeaderLog: @unchecked Sendable {
 
 private actor ConcurrentClaudeFetchProbe {
     private var requestCookies: [String?] = []
-    private var organizationCountWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
-    private var firstRequestReleased = false
-    private var firstRequestReleaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private let first = TestGate()
 
     var organizationRequestCount: Int {
         self.requestCookies.count
@@ -691,29 +557,16 @@ private actor ConcurrentClaudeFetchProbe {
     func organizationSessionCookie(requestCookie: String?) async -> String {
         self.requestCookies.append(requestCookie)
         let ordinal = self.requestCookies.count
-        let readyWaiters = self.organizationCountWaiters.filter { $0.0 <= ordinal }
-        self.organizationCountWaiters.removeAll { $0.0 <= ordinal }
-        readyWaiters.forEach { $0.1.resume() }
-        if ordinal == 1, !self.firstRequestReleased {
-            await withCheckedContinuation { continuation in
-                self.firstRequestReleaseWaiters.append(continuation)
-            }
-        }
+        if ordinal == 1 { await self.first.wait() }
         let value = ordinal == 1 ? "sk-ant-first-rotation" : "sk-ant-second-rotation"
         return "sessionKey=\(value); Path=/; HttpOnly"
     }
 
-    func waitForOrganizationCount(_ count: Int) async {
-        if self.requestCookies.count >= count { return }
-        await withCheckedContinuation { continuation in
-            self.organizationCountWaiters.append((count, continuation))
+    func waitForOrganizationCount(_ count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await expectEventually(sourceLocation: sourceLocation) {
+            self.requestCookies.count >= count
         }
     }
 
-    func releaseFirstRequest() {
-        self.firstRequestReleased = true
-        let waiters = self.firstRequestReleaseWaiters
-        self.firstRequestReleaseWaiters.removeAll()
-        waiters.forEach { $0.resume() }
-    }
+    func releaseFirstRequest() { self.first.open() }
 }

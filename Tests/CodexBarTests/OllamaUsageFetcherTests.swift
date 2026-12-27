@@ -155,8 +155,7 @@ struct OllamaUsageFetcherTests {
     @Test
     func `empty ollama token account does not synthesize a session cookie`() {
         let header = normalizedOllamaTokenAccountHeader(
-            " \n\t ",
-            defaultCookieName: "__Secure-session")
+            " \n\t ")
 
         #expect(header.isEmpty)
     }
@@ -165,8 +164,7 @@ struct OllamaUsageFetcherTests {
     func `ollama token account preserves unrecognized multi cookie header`() {
         let header = "theme=dark; locale=en"
         let normalized = normalizedOllamaTokenAccountHeader(
-            header,
-            defaultCookieName: "__Secure-session")
+            header)
 
         #expect(normalized == header)
     }
@@ -175,8 +173,7 @@ struct OllamaUsageFetcherTests {
     func `ollama token account normalizes explicit cookie header`() throws {
         let header = "Cookie: __Secure-session=opaque-session=="
         let normalized = normalizedOllamaTokenAccountHeader(
-            header,
-            defaultCookieName: "__Secure-session")
+            header)
 
         #expect(normalized == "__Secure-session=opaque-session==")
         let resolved = try OllamaUsageFetcher.resolveManualCookieHeader(
@@ -340,7 +337,7 @@ struct OllamaUsageFetcherTests {
         #expect(OllamaUsageFetcher.shouldRetryWithNextCookieCandidate(after: OllamaUsageError.invalidCredentials))
         #expect(OllamaUsageFetcher.shouldRetryWithNextCookieCandidate(after: OllamaUsageError.notLoggedIn))
         #expect(OllamaUsageFetcher.shouldRetryWithNextCookieCandidate(
-            after: OllamaUsageFetcher.RetryableParseFailure.missingUsageData))
+            after: OllamaUsageParser.ParseFailure.missingUsageData))
         #expect(!OllamaUsageFetcher.shouldRetryWithNextCookieCandidate(
             after: OllamaUsageError.parseFailed("Missing Ollama usage data.")))
         #expect(!OllamaUsageFetcher.shouldRetryWithNextCookieCandidate(
@@ -349,12 +346,6 @@ struct OllamaUsageFetcherTests {
     }
 
     #if os(macOS)
-    @Test
-    func `cookie importer defaults to chrome first`() {
-        #expect(OllamaCookieImporter.defaultPreferredBrowsers == [.chrome])
-        #expect(OllamaCookieImporter.defaultAllowFallbackBrowsers)
-    }
-
     @Test
     func `cookie access errors map only unambiguous recovery paths`() {
         let safari = OllamaCookieImporter.accessError(from: BrowserCookieError.accessDenied(
@@ -505,24 +496,25 @@ struct OllamaUsageFetcherTests {
 
     @Test
     func `cookie cooldown maps only the browser that was denied`() {
-        BrowserCookieAccessGate.resetForTesting()
-        defer { BrowserCookieAccessGate.resetForTesting() }
         let now = Date(timeIntervalSince1970: 1000)
 
-        KeychainAccessGate.withTaskOverrideForTesting(false) {
-            BrowserCookieAccessGate.recordDenied(for: .brave, now: now)
+        // Other suites reset the process-wide gate while this one runs.
+        BrowserCookieAccessGate.withIsolatedStateForTesting {
+            KeychainAccessGate.withTaskOverrideForTesting(false) {
+                BrowserCookieAccessGate.recordDenied(for: .brave, now: now)
 
-            let brave = OllamaCookieImporter.suppressedAccessError(
-                for: .brave,
-                now: now.addingTimeInterval(1))
-            guard case let .browserCookieDecryptionDenied(browserName) = brave else {
-                Issue.record("Expected stored Brave Keychain denial")
-                return
+                let brave = OllamaCookieImporter.suppressedAccessError(
+                    for: .brave,
+                    now: now.addingTimeInterval(1))
+                guard case let .browserCookieDecryptionDenied(browserName) = brave else {
+                    Issue.record("Expected stored Brave Keychain denial")
+                    return
+                }
+                #expect(browserName == "Brave")
+                #expect(OllamaCookieImporter.suppressedAccessError(
+                    for: .chrome,
+                    now: now.addingTimeInterval(1)) == nil)
             }
-            #expect(browserName == "Brave")
-            #expect(OllamaCookieImporter.suppressedAccessError(
-                for: .chrome,
-                now: now.addingTimeInterval(1)) == nil)
         }
     }
 

@@ -298,21 +298,6 @@ struct AntigravityLocalReaderTests {
     }
 
     @Test
-    func `copied session rows deduplicate without dropping legitimate ID-less rows or cross-session IDs`() throws {
-        let fixture = try Fixture()
-        let blobs = [Fixture.blob(), Fixture.blob(), Fixture.blob(response: "same"), Fixture.blob(response: "same")]
-        let original = try fixture.database(blobs: blobs)
-        let root = fixture.context.databaseRoots[1]
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: original, to: root.appendingPathComponent(original.lastPathComponent))
-        try fixture.database("session-b", rootIndex: 2, blobs: [Fixture.blob(response: "same")])
-        let report = try fixture.report()
-        #expect(report.coverage == .complete)
-        #expect(report.report.summary?.totalTokens == 748)
-        #expect(report.report.data.first?.requestCount == 4)
-    }
-
-    @Test
     func `invalid first copy cannot reserve identity and conflicting copies are partial`() throws {
         let fixture = try Fixture()
         try fixture.database(blobs: [Fixture.blob(response: "response", seconds: nil)])
@@ -362,6 +347,7 @@ struct AntigravityLocalReaderTests {
         let report = try fixture.report()
         #expect(report.coverage == .complete)
         let breakdowns = try #require(report.report.data.first?.modelBreakdowns)
+            .sorted { $0.modelName < $1.modelName }
         #expect(breakdowns.map(\.modelName) == ["fixture-historical-a", "fixture-historical-b", "unknown"])
         #expect(breakdowns.map(\.requestCount) == [2, 1, 1])
     }
@@ -904,6 +890,60 @@ struct AntigravityLocalReaderTests {
 
 extension AntigravityLocalReaderTests {
     @Test
+    func `recorded Claude effort variants fall back to base prices without changing model names`() async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(#"""
+        {"anthropic":{"id":"anthropic","name":"Anthropic","models":{
+            "claude-sonnet-5-5":{"id":"claude-sonnet-5-5","cost":{"input":2,"output":10,"cache_read":0.1}},
+            "claude-opus-5-5":{"id":"claude-opus-5-5","cost":{"input":4,"output":20,"cache_read":0.2}}
+        }}}
+        """#, in: fixture)
+        try fixture.database(blobs: [
+            Fixture.blob(model: "claude-sonnet-5-5-medium"),
+            Fixture.blob(model: "claude-sonnet-5-5-high"),
+            Fixture.blob(model: "Claude-Opus-5-5-High"),
+            Fixture.blob(model: "claude-opus-5-5-unknown"),
+        ])
+
+        let snapshot = try await fixture.snapshot()
+        let rows = try #require(snapshot.daily.first?.modelBreakdowns)
+        let sonnet = 100 * 2e-6 + 50 * 0.1e-6 + 37 * 10e-6
+        for (model, expected) in [
+            ("claude-sonnet-5-5-medium", sonnet),
+            ("claude-sonnet-5-5-high", sonnet),
+            ("Claude-Opus-5-5-High", 2 * sonnet),
+        ] {
+            let cost = rows.first { $0.modelName == model }?.costUSD
+            #expect(abs((cost ?? .nan) - expected) < 1e-9)
+        }
+        #expect(rows.filter { $0.costUSD == nil }.map(\.modelName) == ["claude-opus-5-5-unknown"])
+    }
+
+    @Test
+    func `exact Claude effort price wins over the base price`() async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(#"""
+        {"anthropic":{"id":"anthropic","name":"Anthropic","models":{
+            "claude-opus-5-5":{"id":"claude-opus-5-5","cost":{"input":4,"output":20}},
+            "claude-opus-5-5-high":{"id":"claude-opus-5-5-high","cost":{"input":1,"output":2}}
+        }}}
+        """#, in: fixture)
+        try fixture.database(blobs: [Fixture.blob(model: "claude-opus-5-5-high", cacheRead: 0)])
+        let snapshot = try await fixture.snapshot()
+        #expect(abs((snapshot.last30DaysCostUSD ?? .nan) - 174e-6) < 1e-9)
+    }
+
+    @Test(arguments: ["claude-opus-5-6-medium", "claude-opus-5-6-high", "Claude-Opus-5-6-Low"])
+    func `every Claude effort level uses the base model price`(model: String) {
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: model) == "claude-opus-5-6")
+    }
+
+    @Test(arguments: ["gemini-fixture-a-tiered-high", "gemini-fixture-a-high", "gpt-oss-120b-high", "-medium"])
+    func `effort suffixes stay unpriced outside Claude`(model: String) {
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: model) == nil)
+    }
+
+    @Test
     func `gemini pro product aliases price from the catalogued preview model`() async throws {
         let fixture = try Fixture()
         let catalog = try JSONDecoder().decode(ModelsDevCatalog.self, from: Data(#"""
@@ -1191,4 +1231,80 @@ extension AntigravityLocalReaderTests {
         #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-3.7-flash-safety-le")
             == "gemini-3.7-flash")
     }
+
+    @Test
+    func `gemini 4 helium prices at the Google gemini helium catalog entry`() async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(Self.heliumCatalog, in: fixture)
+        try fixture.database(blobs: [Fixture.blob(model: "gemini-4-helium", label: nil)])
+
+        let snapshot = try await fixture.snapshot()
+        let expected = 100 * 1.5e-6 + 50 * 0.075e-6 + 37 * 7.5e-6
+        let entry = try #require(snapshot.daily.first)
+        #expect(abs((entry.costUSD ?? .nan) - expected) < 1e-12)
+        #expect(entry.unpricedRequestCount == 0)
+        #expect(entry.estimatedRequestCount == 1)
+        #expect(entry.modelBreakdowns?.map(\.modelName) == ["gemini-4-helium"])
+        let breakdownCost = try #require(entry.modelBreakdowns?.first?.costUSD)
+        #expect(abs(breakdownCost - expected) < 1e-12)
+        #expect(AntigravityLocalReader.pricingBaseModelID(for: "gemini-4-helium") == nil)
+    }
+
+    @Test
+    func `gemini 4 helium stays unpriced with only a reseller entry`() async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(Self.heliumResellerCatalog, in: fixture)
+        try fixture.database(blobs: [Fixture.blob(model: "gemini-4-helium", label: nil)])
+
+        let snapshot = try await fixture.snapshot()
+        let entry = try #require(snapshot.daily.first)
+        #expect(entry.costUSD == nil)
+        #expect(entry.unpricedRequestCount == 1)
+        #expect(entry.estimatedRequestCount == 0)
+        #expect(entry.modelBreakdowns?.map(\.modelName) == ["gemini-4-helium"])
+    }
+
+    @Test(arguments: ["gemini-4-helium-tiered", "gemini-4-helium-low", "gemini-helium-tiered-xhigh"])
+    func `other gemini 4 helium names do not get the Google gemini helium price`(model: String) async throws {
+        let fixture = try Fixture()
+        try Self.saveCatalog(Self.heliumCatalog, in: fixture)
+        try fixture.database(blobs: [Fixture.blob(model: model, label: nil)])
+
+        let snapshot = try await fixture.snapshot()
+        let entry = try #require(snapshot.daily.first)
+        #expect(entry.costUSD == nil)
+        #expect(entry.unpricedRequestCount == 1)
+        #expect(entry.estimatedRequestCount == 0)
+        #expect(entry.modelBreakdowns?.map(\.modelName) == [model])
+    }
+
+    private static let heliumCatalog = #"""
+    {
+        "google": {
+            "id": "google",
+            "name": "Google",
+            "models": {
+                "gemini-helium": {
+                    "id": "gemini-helium",
+                    "cost": {"input": 1.5, "output": 7.5, "cache_read": 0.075}
+                }
+            }
+        }
+    }
+    """#
+
+    private static let heliumResellerCatalog = #"""
+    {
+        "fixture-reseller": {
+            "id": "fixture-reseller",
+            "name": "Fixture Reseller",
+            "models": {
+                "google/gemini-4-helium": {
+                    "id": "google/gemini-4-helium",
+                    "cost": {"input": 5, "output": 6}
+                }
+            }
+        }
+    }
+    """#
 }

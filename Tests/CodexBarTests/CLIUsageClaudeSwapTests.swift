@@ -38,25 +38,7 @@ struct CLIUsageClaudeSwapTests {
 
     @Test
     func `explicit auto still follows a single active slot`() async throws {
-        let list = #"""
-        {
-          "schemaVersion": 1,
-          "activeAccountNumber": 3,
-          "accounts": [
-            {
-              "number": 3,
-              "email": "single@example.com",
-              "active": true,
-              "usageStatus": "ok",
-              "usage": {
-                "fiveHour": {
-                  "pct": 50
-                }
-              }
-            }
-          ]
-        }
-        """#
+        let list = try Self.accountList(accounts: [Self.account(email: "single@example.com", percent: 50)])
         let output = try await self.fetch(arguments: ["--source", "auto"], list: list, configSource: .web)
         #expect(output.payload.count == 1)
         #expect(output.payload.first?.source == "claude-swap")
@@ -74,25 +56,9 @@ struct CLIUsageClaudeSwapTests {
 
     @Test
     func `no active slot never borrows an inactive slots usage`() async throws {
-        let list = #"""
-        {
-          "schemaVersion": 1,
-          "activeAccountNumber": null,
-          "accounts": [
-            {
-              "number": 3,
-              "email": "inactive@example.com",
-              "active": false,
-              "usageStatus": "ok",
-              "usage": {
-                "fiveHour": {
-                  "pct": 50
-                }
-              }
-            }
-          ]
-        }
-        """#
+        let list = try Self.accountList(
+            activeNumber: nil,
+            accounts: [Self.account(email: "inactive@example.com", active: false, percent: 50)])
         let output = try await self.fetch(list: list)
         #expect(output.payload.first?.source == "web (claude-swap fallback)")
         #expect(output.payload.first?.usage?.identity?.accountEmail == "browser@example.com")
@@ -100,31 +66,10 @@ struct CLIUsageClaudeSwapTests {
 
     @Test
     func `active slot without usage falls back visibly despite a healthy inactive slot`() async throws {
-        let list = #"""
-        {
-          "schemaVersion": 1,
-          "activeAccountNumber": 3,
-          "accounts": [
-            {
-              "number": 1,
-              "email": "inactive@example.com",
-              "active": false,
-              "usageStatus": "ok",
-              "usage": {
-                "fiveHour": {
-                  "pct": 80
-                }
-              }
-            },
-            {
-              "number": 3,
-              "email": "active@example.com",
-              "active": true,
-              "usageStatus": "token_expired"
-            }
-          ]
-        }
-        """#
+        let list = try Self.accountList(accounts: [
+            Self.account(number: 1, email: "inactive@example.com", active: false, percent: 80),
+            Self.account(email: "active@example.com", status: "token_expired"),
+        ])
         let output = try await self.fetch(list: list)
         #expect(output.payload.first?.source == "web (claude-swap fallback)")
         #expect(output.payload.first?.usage?.identity?.accountEmail == "browser@example.com")
@@ -132,31 +77,81 @@ struct CLIUsageClaudeSwapTests {
 
     @Test
     func `last good active slot retains its timestamp and diagnostic`() async throws {
-        let list = #"""
-        {
-          "schemaVersion": 1,
-          "activeAccountNumber": 3,
-          "accounts": [
-            {
-              "number": 3,
-              "email": "active@example.com",
-              "active": true,
-              "usageStatus": "token_expired",
-              "lastGoodUsage": {
-                "fiveHour": {
-                  "pct": 50
-                }
-              },
-              "lastGoodFetchedAt": "2026-10-18T12:00:00Z"
-            }
-          ]
-        }
-        """#
+        let list = try Self.accountList(accounts: [Self.account(
+            email: "active@example.com",
+            status: "token_expired",
+            percent: 50,
+            lastGoodFetchedAt: "2026-10-18T12:00:00Z")])
         let output = try await self.fetch(list: list)
         #expect(output.payload.first?.source == "claude-swap")
         #expect(output.payload.first?.usage?.identity?.accountEmail == "active@example.com")
         #expect(output.payload.first?.usage?.updatedAt == ISO8601DateParser.parse("2026-10-18T12:00:00Z"))
         #expect(output.payload.first?.diagnostic?.contains("Token expired") == true)
+    }
+
+    @Test
+    func `missing login keeps the active identity and age without expired percentages`() async throws {
+        let list = ClaudeSwapRichUsageFixture.expiredList
+        let output = try await self.fetch(list: list)
+        let payload = try #require(output.payload.first)
+        let usage = try #require(payload.usage)
+        #expect(usage.identity?.accountID == "claude-swap:3")
+        #expect(usage.updatedAt == ISO8601DateParser.parse("2026-08-19T01:00:00Z"))
+        #expect(usage.primary == nil)
+        #expect(usage.secondary == nil)
+        #expect(output.exitCode == .failure)
+        #expect(payload.error?.message.contains("Sign in") == true)
+        #expect((payload.ageSeconds ?? 0) > 0)
+        let text = try await self.fetch(list: list, json: false).sections.joined()
+        #expect(text.contains("Sign in"))
+        #expect(text.contains("2026-08-19"))
+        #expect(!text.contains("%"))
+        #expect(!text.contains("Resets now"))
+    }
+
+    @Test
+    func `old session and monthly spend without resets cannot make a failed refresh succeed`() async throws {
+        let list = """
+        {"schemaVersion":1,"activeAccountNumber":3,"accounts":[
+          {"number":3,"email":"active@example.com","active":true,"usageStatus":"relogin_required",
+           "lastGoodFetchedAt":"2026-08-19T01:00:00Z","lastGoodUsage":{
+             "fiveHour":{"pct":0},"sevenDay":{"pct":54,"resetsAt":"2026-08-24T04:00:00Z"},
+             "spend":{"used":5,"limit":20,"pct":25,"currency":"USD"}}}
+        ]}
+        """
+        let output = try await self.fetch(list: list)
+        let usage = try #require(output.payload.first?.usage)
+        #expect(usage.primary == nil)
+        #expect(usage.secondary == nil)
+        #expect(usage.providerCost == nil)
+        #expect(output.exitCode == .failure)
+    }
+
+    @Test(arguments: [("lastGoodUsage", "lastGoodFetchedAt"), ("usage", "usageFetchedAt")])
+    func `a brief failure keeps unexpired quota and marks it as last known`(
+        measurement: String,
+        timestamp: String) async throws
+    {
+        let now = Date()
+        let list = """
+        {"schemaVersion":1,"activeAccountNumber":3,"accounts":[
+          {"number":3,"email":"active@example.com","active":true,"usageStatus":"unavailable",
+           "\(timestamp)":"\(now.addingTimeInterval(-90).ISO8601Format())","\(measurement)":{
+             "fiveHour":{"pct":100,"resetsAt":"\(now.addingTimeInterval(-30).ISO8601Format())"},
+             "sevenDay":{"pct":54,"resetsAt":"\(now.addingTimeInterval(3600).ISO8601Format())"}}}
+        ]}
+        """
+        let output = try await self.fetch(list: list)
+        let payload = try #require(output.payload.first)
+        #expect(output.exitCode == .success)
+        #expect(payload.error == nil)
+        #expect(payload.usage?.primary == nil)
+        #expect(payload.usage?.secondary?.usedPercent == 54)
+        #expect((payload.ageSeconds ?? 0) >= 90)
+        let text = try await self.fetch(list: list, json: false).sections.joined()
+        #expect(text.contains("Last known usage"))
+        #expect(text.contains("46% left"))
+        #expect(!text.contains("Resets now"))
     }
 
     @Test
@@ -239,11 +234,33 @@ struct CLIUsageClaudeSwapTests {
             await CodexBarCLI.fetchSingleProviderUsageOutput(
                 provider: .claude,
                 includeStatus: false,
-                appAutoVerifier: false,
                 tokenContext: context,
                 command: setup.command)
         }
         #expect(FileManager.default.fileExists(atPath: invocation.path) == expectAdapter)
         return output
+    }
+
+    private static func account(
+        number: Int = 3,
+        email: String,
+        active: Bool = true,
+        status: String = "ok",
+        percent: Int? = nil,
+        lastGoodFetchedAt: String? = nil) -> [String: Any]
+    {
+        var account: [String: Any] = ["number": number, "email": email, "active": active, "usageStatus": status]
+        if let percent {
+            account[lastGoodFetchedAt == nil ? "usage" : "lastGoodUsage"] = ["fiveHour": ["pct": percent]]
+        }
+        if let lastGoodFetchedAt { account["lastGoodFetchedAt"] = lastGoodFetchedAt }
+        return account
+    }
+
+    private static func accountList(activeNumber: Int? = 3, accounts: [[String: Any]]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1, "activeAccountNumber": activeNumber as Any? ?? NSNull(), "accounts": accounts,
+        ])
+        return try #require(String(bytes: data, encoding: .utf8))
     }
 }

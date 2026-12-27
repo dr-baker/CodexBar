@@ -128,6 +128,33 @@ public struct CodexBarConfig: Codable, Sendable {
         return result
     }
 
+    package static func replacingPluginConfig(_ entry: ProviderConfig, in data: Data) throws -> Data {
+        struct RecordID: Decodable {
+            let id: String
+        }
+        guard entry.id.firstPartyProvider == nil else { throw CocoaError(.coderInvalidValue) }
+        let array = try OpaqueConfigJSON.providers(in: data)
+        let decoder = JSONDecoder()
+        let matches = try array.entries.filter {
+            let id = try decoder.decode(RecordID.self, from: data.subdata(in: $0)).id
+            return ProviderInstanceID(rawValue: id) == entry.id
+        }
+        guard matches.count <= 1 else { throw CocoaError(.coderInvalidValue) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let replacement = try encoder.encode(entry)
+        var result = data
+        if let range = matches.first {
+            result.replaceSubrange(range, with: replacement)
+        } else {
+            var insertion = Data((array.entries.isEmpty ? "" : ",").utf8)
+            insertion.append(replacement)
+            let index = array.entries.last?.upperBound ?? (array.range.lowerBound + 1)
+            result.insert(contentsOf: insertion, at: index)
+        }
+        return result
+    }
+
     public static func makeDefault(
         metadata: [UsageProvider: ProviderMetadata] = ProviderDescriptorRegistry.metadata) -> CodexBarConfig
     {
@@ -383,23 +410,21 @@ public struct ProviderConfig: Codable, Sendable, Identifiable {
         SettingsValue.cleaned(self.enterpriseHost)
     }
 
+    package var manualTokenField: ProviderCredentialAdapter.ManualTokenField? {
+        guard let provider = self.id.firstPartyProvider else { return nil }
+        return ProviderDescriptorRegistry.descriptor(for: provider).credentials?.manualTokenField
+    }
+
     public func sanitizedForDump() -> ProviderConfig {
         var copy = self
-        if copy.apiKey != nil {
-            copy.apiKey = "[REDACTED]"
+        copy.apiKey = copy.apiKey.map { _ in "[REDACTED]" }
+        copy.secretKey = copy.secretKey.map { _ in "[REDACTED]" }
+        copy.cookieHeader = copy.cookieHeader.map { _ in "[REDACTED]" }
+        if let field = self.manualTokenField {
+            copy[keyPath: field] = copy[keyPath: field].map { _ in "[REDACTED]" }
         }
-        if copy.secretKey != nil {
-            copy.secretKey = "[REDACTED]"
-        }
-        if copy.cookieHeader != nil {
-            copy.cookieHeader = "[REDACTED]"
-        }
-        if copy.pluginSecrets != nil {
-            copy.pluginSecrets = copy.pluginSecrets?.mapValues { _ in "[REDACTED]" }
-        }
-        if let tokenAccounts = copy.tokenAccounts {
-            copy.tokenAccounts = tokenAccounts.sanitizedForDump()
-        }
+        copy.pluginSecrets = copy.pluginSecrets?.mapValues { _ in "[REDACTED]" }
+        copy.tokenAccounts = copy.tokenAccounts?.sanitizedForDump()
         return copy
     }
 }
@@ -409,12 +434,7 @@ public enum QuotaWarningWindow: String, Codable, Sendable, CaseIterable {
     case weekly
 
     public var displayName: String {
-        switch self {
-        case .session:
-            "session"
-        case .weekly:
-            "weekly"
-        }
+        self.rawValue
     }
 }
 
@@ -448,35 +468,27 @@ public struct QuotaWarningConfig: Codable, Sendable, Equatable {
         self.weekly = weekly
     }
 
-    public func thresholds(for window: QuotaWarningWindow, global: [Int]) -> [Int] {
+    private func override(for window: QuotaWarningWindow) -> QuotaWarningWindowConfig? {
         switch window {
-        case .session:
-            QuotaWarningThresholds.sanitized(self.session?.thresholds ?? global)
-        case .weekly:
-            QuotaWarningThresholds.sanitized(self.weekly?.thresholds ?? global)
+        case .session: self.session
+        case .weekly: self.weekly
         }
+    }
+
+    public func thresholds(for window: QuotaWarningWindow, global: [Int]) -> [Int] {
+        QuotaWarningThresholds.sanitized(self.override(for: window)?.thresholds ?? global)
     }
 
     public func isEnabled(for window: QuotaWarningWindow, global: Bool) -> Bool {
-        switch window {
-        case .session:
-            self.session?.isEnabled(global: global) ?? global
-        case .weekly:
-            self.weekly?.isEnabled(global: global) ?? global
-        }
+        self.override(for: window)?.isEnabled(global: global) ?? global
     }
 
     public func hasOverride(for window: QuotaWarningWindow) -> Bool {
-        switch window {
-        case .session:
-            self.session?.hasOverride ?? false
-        case .weekly:
-            self.weekly?.hasOverride ?? false
-        }
+        self.override(for: window)?.hasOverride ?? false
     }
 
     public var isEmpty: Bool {
-        self.session?.hasOverride != true && self.weekly?.hasOverride != true
+        QuotaWarningWindow.allCases.allSatisfy { !self.hasOverride(for: $0) }
     }
 }
 
@@ -487,9 +499,7 @@ public enum QuotaWarningThresholds {
     public static func sanitized(_ raw: [Int]) -> [Int] {
         guard !raw.isEmpty else { return self.defaults }
 
-        let unique = Set(raw.map(self.clamped))
-        let sorted = unique.sorted(by: >)
-        return sorted.isEmpty ? self.defaults : sorted
+        return Set(raw.map(self.clamped)).sorted(by: >)
     }
 
     public static func active(_ raw: [Int]) -> [Int] {

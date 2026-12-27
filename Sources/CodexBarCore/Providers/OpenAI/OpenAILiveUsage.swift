@@ -54,7 +54,6 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
         public let cachedInputTokens: Int
         public let outputTokens: Int
         public let requests: Int
-        public let isInProgress: Bool
         public let isPending: Bool
         public let batchTokens: Int
         public let batchRequests: Int
@@ -72,7 +71,6 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
         public let minute: Date
         public let modelOrOther: String
         public let tokens: Int
-        public let isInProgress: Bool
         public let isPending: Bool
     }
 
@@ -89,19 +87,6 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
         public let requests: Int
         /// Batch API share of `totalTokens`; it has a separate rate-limit pool.
         public let batchTokens: Int
-    }
-
-    public struct ModelRow: Sendable, Equatable {
-        public let name: String
-        public let latestTPM: Int
-        public let peakTPM: Int
-        public let totalTokens: Int
-        public let requests: Int
-        public var tpmLimit: Int?
-        public var rpmLimit: Int?
-        public var projectCap: Int?
-        public var peakTPMPercent: Double?
-        public var latestTPMPercent: Double?
     }
 
     public let minutes: [Minute]
@@ -130,18 +115,15 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
             }
         }
         return totals.keys.sorted {
-            let leftReported = reported[$0, default: 0]
-            let rightReported = reported[$1, default: 0]
-            if leftReported != rightReported { return leftReported > rightReported }
-            let left = totals[$0, default: 0]
-            let right = totals[$1, default: 0]
-            return left == right ? $0 < $1 : left > right
+            let lhs = (reported[$0, default: 0], totals[$0, default: 0])
+            let rhs = (reported[$1, default: 0], totals[$1, default: 0])
+            return lhs == rhs ? $0 < $1 : lhs > rhs
         }
     }
 
     /// A shared reporting frontier keeps lagging buckets from looking like a drop to zero.
     public var reportingFrontier: Date? {
-        let complete = self.minutes.filter { $0.start.addingTimeInterval(60) <= self.fetchedAt }
+        let complete = self.minutes.lazy.filter { $0.start.addingTimeInterval(60) <= self.fetchedAt }
         guard let last = complete.last else { return nil }
         let cutoff = last.start.addingTimeInterval(-9 * 60)
         return complete.last(where: { minute in
@@ -150,28 +132,41 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
     }
 
     public func series(for filter: OpenAILiveUsageModelFilter) -> [Point] {
+        self.series { model in
+            switch filter {
+            case .allModels: true
+            case let .model(name): model.name == name
+            }
+        }
+    }
+
+    func series(including include: (ModelUsage) -> Bool) -> [Point] {
         let frontier = self.reportingFrontier
         return self.minutes.map { minute in
-            let models = minute.models.filter {
-                switch filter {
-                case .allModels: true
-                case let .model(name): $0.name == name
-                }
+            var input = 0
+            var cached = 0
+            var output = 0
+            var requests = 0
+            var batchTokens = 0
+            var batchRequests = 0
+            for model in minute.models where include(model) {
+                input += model.inputTokens
+                cached += model.cachedInputTokens
+                output += model.outputTokens
+                requests += model.requests
+                batchTokens += model.batchTokens
+                batchRequests += model.batchRequests
             }
-            let input = models.reduce(0) { $0 + $1.inputTokens }
-            let cached = models.reduce(0) { $0 + $1.cachedInputTokens }
-            let output = models.reduce(0) { $0 + $1.outputTokens }
             return Point(
                 start: minute.start,
                 totalTokens: input + output,
                 uncachedInputTokens: input - cached,
                 cachedInputTokens: cached,
                 outputTokens: output,
-                requests: models.reduce(0) { $0 + $1.requests },
-                isInProgress: minute.start.addingTimeInterval(60) > self.fetchedAt,
+                requests: requests,
                 isPending: frontier.map { minute.start > $0 } ?? true,
-                batchTokens: models.reduce(0) { $0 + $1.batchTokens },
-                batchRequests: models.reduce(0) { $0 + $1.batchRequests })
+                batchTokens: batchTokens,
+                batchRequests: batchRequests)
         }
     }
 
@@ -180,26 +175,28 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
         let names = self.modelNames
         let top = Array(names.prefix(max(0, topN)))
         let topSet = Set(top)
-        let hasOther = names.count > top.count
+        let labels = names.count > top.count ? top + ["Other"] : top
         return self.minutes.flatMap { minute in
             var totals: [String: Int] = [:]
             for model in minute.models {
                 let label = topSet.contains(model.name) ? model.name : "Other"
                 totals[label, default: 0] += model.totalTokens
             }
-            return (top + (hasOther ? ["Other"] : [])).map { name in
+            return labels.map { name in
                 ModelStack(
                     minute: minute.start,
                     modelOrOther: name,
                     tokens: totals[name, default: 0],
-                    isInProgress: minute.start.addingTimeInterval(60) > self.fetchedAt,
                     isPending: frontier.map { minute.start > $0 } ?? true)
             }
         }
     }
 
     public func summary(for filter: OpenAILiveUsageModelFilter) -> Summary {
-        let points = self.series(for: filter)
+        self.summary(of: self.series(for: filter))
+    }
+
+    func summary(of points: [Point]) -> Summary {
         let frontier = self.reportingFrontier
         let latest = points.first { $0.start == frontier }
         let recent = points.filter { point in
@@ -208,7 +205,7 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
         }
         // Pending minutes can hold partial data the chart hides, so peaks stop at the frontier.
         // In a tie, keep the earliest peak in the ascending grid.
-        let peak = points.filter { !$0.isPending }.max { $0.totalTokens < $1.totalTokens }
+        let peak = points.lazy.filter { !$0.isPending }.max { $0.totalTokens < $1.totalTokens }
         return Summary(
             latestTPM: latest?.totalTokens ?? 0,
             latestMinuteStart: frontier,
@@ -222,17 +219,5 @@ public struct OpenAILiveUsageSnapshot: Sendable, Equatable {
             outputTokens: points.reduce(0) { $0 + $1.outputTokens },
             requests: points.reduce(0) { $0 + $1.requests },
             batchTokens: points.reduce(0) { $0 + $1.batchTokens })
-    }
-
-    public var modelRows: [ModelRow] {
-        self.modelNames.map { name in
-            let summary = self.summary(for: .model(name))
-            return ModelRow(
-                name: name,
-                latestTPM: summary.latestTPM,
-                peakTPM: summary.peakTPM,
-                totalTokens: summary.totalTokens,
-                requests: summary.requests)
-        }
     }
 }

@@ -10,25 +10,17 @@ struct MoonshotProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.moonshotAPIToken
-        _ = settings.moonshotRegion
-    }
-
-    @MainActor
     func settingsSnapshot(context: ProviderSettingsSnapshotContext)
         -> ProviderSettingsSnapshotContribution?
     {
-        .moonshot(context.settings.moonshotSettingsSnapshot())
+        .moonshot(.init(region: context.settings.configuredMoonshotRegion))
     }
 
     @MainActor
     func isAvailable(context: ProviderAvailabilityContext) -> Bool {
-        let region = context.settings.moonshotRegion
-        if MoonshotSettingsReader.apiKey(for: region, environment: context.environment) != nil {
-            return true
-        }
-        return context.settings.hasMoonshotAPIToken(for: region)
+        let region = context.settings.configuredMoonshotRegion
+            ?? MoonshotSettingsReader.region(environment: context.environment)
+        return MoonshotSettingsReader.apiKey(for: region, environment: context.environment) != nil
     }
 
     @MainActor
@@ -66,7 +58,7 @@ struct MoonshotProviderImplementation: ProviderImplementation {
                     ProviderSettingsActionDescriptor.openURL(
                         id: "moonshot-open-dashboard",
                         title: "Open regional console",
-                        url: context.settings.moonshotRegion.consoleURL),
+                        url: context.settings.moonshotDashboardURL(environment: ProcessInfo.processInfo.environment)),
                 ],
                 isVisible: nil),
         ]

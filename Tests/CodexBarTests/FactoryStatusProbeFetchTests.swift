@@ -32,35 +32,11 @@ struct FactoryStatusProbeFetchTests {
                 return Self.makeResponse(url: url, body: "{}", statusCode: 401)
             }
             if url.host == "api.factory.ai", url.path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
+                let body = Self.teamOrganization
                 return Self.makeResponse(url: url, body: body)
             }
             if url.host == "api.factory.ai", url.path == "/api/organization/subscription/usage" {
-                let body = """
-                {
-                  "usage": {
-                    "standard": {
-                      "userTokens": 100,
-                      "totalAllowance": 1000
-                    }
-                  },
-                  "userId": "user-1"
-                }
-                """
+                let body = Self.standardUsage
                 return Self.makeResponse(url: url, body: body)
             }
             return Self.makeResponse(url: url, body: "{}", statusCode: 404)
@@ -149,35 +125,11 @@ struct FactoryStatusProbeFetchTests {
                 return Self.makeResponse(url: url, body: body)
             }
             if url.host == "api.factory.ai", url.path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
+                let body = Self.teamOrganization
                 return Self.makeResponse(url: url, body: body)
             }
             if url.host == "api.factory.ai", url.path == "/api/organization/subscription/usage" {
-                let body = """
-                {
-                  "usage": {
-                    "standard": {
-                      "userTokens": 100,
-                      "totalAllowance": 1000
-                    }
-                  },
-                  "userId": "user-1"
-                }
-                """
+                let body = Self.standardUsage
                 return Self.makeResponse(url: url, body: body)
             }
             return Self.makeResponse(url: url, body: "{}", statusCode: 404)
@@ -248,21 +200,7 @@ struct FactoryStatusProbeFetchTests {
             guard let url = request.url else { throw URLError(.badURL) }
             let path = url.path
             if path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
+                let body = Self.teamOrganization
                 return Self.makeResponse(url: url, body: body)
             }
             if path == "/api/organization/subscription/usage" {
@@ -387,8 +325,8 @@ struct FactoryStatusProbeFetchTests {
         ])
     }
 
-    @Test
-    func `falls back to legacy usage when billing limits request fails`() async throws {
+    @Test(arguments: [false, true])
+    func `falls back to legacy usage after billing timeout or auth rejection`(rejected: Bool) async throws {
         let registered = URLProtocol.registerClass(FactoryStubURLProtocol.self)
         defer {
             if registered {
@@ -402,97 +340,12 @@ struct FactoryStatusProbeFetchTests {
         FactoryStubURLProtocol.handler = { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
+                let body = Self.teamOrganization
                 return Self.makeResponse(url: url, body: body)
             }
             if url.host == "api.factory.ai", url.path == "/api/billing/limits" {
+                if rejected { return Self.makeResponse(url: url, body: "{}", statusCode: 403) }
                 throw URLError(.timedOut)
-            }
-            if url.path == "/api/organization/subscription/usage" {
-                let body = """
-                {
-                  "usage": {
-                    "standard": {
-                      "userTokens": 100,
-                      "totalAllowance": 1000,
-                      "usedRatio": 0.10
-                    },
-                    "premium": {
-                      "userTokens": 20,
-                      "totalAllowance": 100,
-                      "usedRatio": 0.20
-                    }
-                  },
-                  "userId": "user-1"
-                }
-                """
-                return Self.makeResponse(url: url, body: body)
-            }
-            return Self.makeResponse(url: url, body: "{}", statusCode: 404)
-        }
-
-        let probe = FactoryStatusProbe(browserDetection: BrowserDetection(cacheTTL: 0))
-        let snapshot = try await probe.fetch(cookieHeaderOverride: "access-token=test.jwt.token; session=abc")
-        let usage = snapshot.toUsageSnapshot()
-
-        #expect(snapshot.tokenRateLimits == nil)
-        #expect(usage.primary?.usedPercent == 10)
-        #expect(usage.secondary?.usedPercent == 20)
-        #expect(Self.requestTrace() == [
-            "GET app.factory.ai/api/app/auth/me",
-            "GET api.factory.ai/api/billing/limits",
-            "GET app.factory.ai/api/organization/subscription/usage?useCache=true",
-        ])
-    }
-
-    @Test
-    func `falls back to legacy usage when billing limits rejects auth`() async throws {
-        let registered = URLProtocol.registerClass(FactoryStubURLProtocol.self)
-        defer {
-            if registered {
-                URLProtocol.unregisterClass(FactoryStubURLProtocol.self)
-            }
-            FactoryStubURLProtocol.handler = nil
-            FactoryStubURLProtocol.requests = []
-        }
-        FactoryStubURLProtocol.requests = []
-
-        FactoryStubURLProtocol.handler = { request in
-            guard let url = request.url else { throw URLError(.badURL) }
-            if url.path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
-                return Self.makeResponse(url: url, body: body)
-            }
-            if url.host == "api.factory.ai", url.path == "/api/billing/limits" {
-                return Self.makeResponse(url: url, body: "{}", statusCode: 403)
             }
             if url.path == "/api/organization/subscription/usage" {
                 let body = """
@@ -546,21 +399,7 @@ struct FactoryStatusProbeFetchTests {
         FactoryStubURLProtocol.handler = { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
+                let body = Self.teamOrganization
                 return Self.makeResponse(url: url, body: body)
             }
             if url.host == "api.factory.ai", url.path == "/api/billing/limits" {
@@ -619,21 +458,7 @@ struct FactoryStatusProbeFetchTests {
         FactoryStubURLProtocol.handler = { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path == "/api/app/auth/me" {
-                let body = """
-                {
-                  "organization": {
-                    "id": "org_1",
-                    "name": "Acme",
-                    "subscription": {
-                      "factoryTier": "team",
-                      "orbSubscription": {
-                        "plan": { "name": "Team", "id": "plan_1" },
-                        "status": "active"
-                      }
-                    }
-                  }
-                }
-                """
+                let body = Self.teamOrganization
                 return Self.makeResponse(url: url, body: body)
             }
             if url.host == "api.factory.ai", url.path == "/api/billing/limits" {
@@ -688,6 +513,34 @@ struct FactoryStatusProbeFetchTests {
     }
 
     #if os(macOS)
+    @Test(arguments: ["", "signature"])
+    func `Safari WorkOS tokens keep the matching origin and organization`(signature: String) throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = home.appendingPathComponent("LocalStorage")
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data("auth.factory.ai".utf8).write(to: home.appendingPathComponent("origin"))
+        let token = Self.makeJWT(payload: ["org_id": "fixture-org"]) + signature
+        var database: OpaquePointer?
+        try #require(sqlite3_open(storage.appendingPathComponent("localstorage.sqlite3").path, &database) == SQLITE_OK)
+        defer { sqlite3_close(database) }
+        let sql = """
+        CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO ItemTable VALUES('workos:refresh-token', 'fixture-refresh');
+        INSERT INTO ItemTable VALUES('workos:access-token', '\(token)');
+        """
+        try #require(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
+        let detection = BrowserDetection(
+            homeDirectory: home.path, cacheTTL: 0, fileExists: { _ in false }, directoryContents: { _ in nil })
+        let tokens = FactoryLocalStorageImporter.$safariWebsiteDataRoot.withValue(home) {
+            FactoryLocalStorageImporter.importWorkOSTokens(browserDetection: detection)
+        }
+        #expect(tokens.map(\.sourceLabel) == ["Safari (auth.factory.ai)"])
+        #expect(tokens.first?.refreshToken == "fixture-refresh")
+        #expect(tokens.first?.accessToken == token)
+        #expect(tokens.first?.organizationID == (signature.isEmpty ? nil : "fixture-org"))
+    }
+
     /// A channel-owned Firefox profile rejected under `.firefox` must not abort the loop before
     /// the channel-specific sources run.
     @Test(arguments: [
@@ -754,24 +607,14 @@ struct FactoryStatusProbeFetchTests {
                 guard path.hasPrefix(home.path) else { return nil }
                 return try? FileManager.default.contentsOfDirectory(atPath: path)
             },
-            applicationURLs: { _ in [] },
+            applicationURLs: { [] },
             profileAccessIssue: { _ in nil })
         let probe = FactoryStatusProbe(
             timeout: 1.0, browserDetection: detection, transport: ChannelFallbackStubTransport())
 
         let client = BrowserCookieClient(configuration: .init(homeDirectories: [home]))
         let snapshot = try await FactoryCookieImporter.$cookieClient.withValue(client) {
-            #expect(FactoryCookieImporter.hasSession(browserDetection: detection))
-            let missing = BrowserDetection(
-                homeDirectory: home.appendingPathComponent("empty").path,
-                cacheTTL: 0,
-                now: Date.init,
-                fileExists: { _ in false },
-                directoryContents: { _ in nil },
-                applicationURLs: { _ in [] },
-                profileAccessIssue: { _ in nil })
-            #expect(!FactoryCookieImporter.hasSession(browserDetection: missing))
-            return try await FactoryLocalStorageImporter.$safariWebsiteDataRoot.withValue(
+            try await FactoryLocalStorageImporter.$safariWebsiteDataRoot.withValue(
                 home.appendingPathComponent("empty-safari-store"))
             {
                 try await probe.fetch(logger: { logLines.append($0) })
@@ -788,6 +631,34 @@ struct FactoryStatusProbeFetchTests {
         await FactorySessionStore.shared.clearSession()
     }
     #endif
+
+    private static let teamOrganization = """
+    {
+      "organization": {
+        "id": "org_1",
+        "name": "Acme",
+        "subscription": {
+          "factoryTier": "team",
+          "orbSubscription": {
+            "plan": { "name": "Team", "id": "plan_1" },
+            "status": "active"
+          }
+        }
+      }
+    }
+    """
+
+    private static let standardUsage = """
+    {
+      "usage": {
+        "standard": {
+          "userTokens": 100,
+          "totalAllowance": 1000
+        }
+      },
+      "userId": "user-1"
+    }
+    """
 
     private static func makeResponse(
         url: URL,

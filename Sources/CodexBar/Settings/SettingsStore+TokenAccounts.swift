@@ -5,7 +5,7 @@ import Foundation
 extension SettingsStore {
     func tokenAccountsData(for provider: UsageProvider) -> ProviderTokenAccountData? {
         guard TokenAccountSupportCatalog.support(for: provider) != nil else { return nil }
-        return self.configSnapshot.providerConfig(for: provider.instanceID)?.tokenAccounts
+        return self.providerConfig(for: provider)?.tokenAccounts
     }
 
     func tokenAccounts(for provider: UsageProvider) -> [ProviderTokenAccount] {
@@ -19,19 +19,13 @@ extension SettingsStore {
     }
 
     /// Returns the saved account that currently owns provider fetches and account-scoped state.
-    /// Cursor keeps saved manual credentials when browser login switches back to Automatic, but those credentials
-    /// stay passive until the user explicitly selects one again.
     func effectiveSelectedTokenAccount(for provider: UsageProvider) -> ProviderTokenAccount? {
-        let support = TokenAccountSupportCatalog.support(for: provider)
-        if support?.passiveSourceModes.contains(self.providerConfig(for: provider)?.source ?? .auto) == true {
-            return nil
-        }
-        if support?.selectedAccountRequiresManualCookieSource == true,
-           (self.providerConfig(for: provider)?.cookieSource ?? .auto) == .auto
-        {
-            return nil
-        }
-        return self.selectedTokenAccount(for: provider)
+        guard let support = TokenAccountSupportCatalog.support(for: provider),
+              let config = self.providerConfig(for: provider),
+              !support.passiveSourceModes.contains(config.source ?? .auto),
+              let account = self.selectedTokenAccount(for: provider),
+              !support.isPassive(account, cookieSource: config.cookieSource) else { return nil }
+        return account
     }
 
     func modelRateLimitScope(for provider: UsageProvider) -> ProviderModelRateLimitScope {
@@ -70,13 +64,11 @@ extension SettingsStore {
         workspaceID: String? = nil,
         claudeConfigDirectory: String? = nil)
     {
-        guard TokenAccountSupportCatalog.support(for: provider) != nil else { return }
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty else { return }
-        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard TokenAccountSupportCatalog.support(for: provider) != nil,
+              let trimmedToken = Self.normalizedConfigField(token) else { return }
         let existing = self.tokenAccountsData(for: provider)
         let accounts = existing?.accounts ?? []
-        let fallbackLabel = trimmedLabel.isEmpty ? "Account \(accounts.count + 1)" : trimmedLabel
+        let fallbackLabel = Self.normalizedConfigField(label) ?? "Account \(accounts.count + 1)"
         let account = ProviderTokenAccount(
             id: UUID(),
             label: fallbackLabel,
@@ -92,12 +84,7 @@ extension SettingsStore {
             version: existing?.version ?? 1,
             accounts: accounts + [account],
             activeIndex: accounts.count)
-        self.updateProviderConfig(provider: provider) { entry in
-            entry.tokenAccounts = updated
-            if TokenAccountSupportCatalog.support(for: provider)?.clearsAPIKeyOnMutation == true {
-                entry.apiKey = nil
-            }
-        }
+        self.storeTokenAccounts(updated, for: provider)
         self.applyTokenAccountCookieSourceIfNeeded(provider: provider)
         CodexBarLog.logger(LogCategories.tokenAccounts).info(
             "Token account added",
@@ -119,10 +106,8 @@ extension SettingsStore {
         claudeConfigDirectory: String?? = nil,
         seatCreditEntitlement: String?? = nil)
     {
-        guard let data = self.tokenAccountsData(for: provider), !data.accounts.isEmpty else { return }
-        guard let index = data.accounts.firstIndex(where: { $0.id == accountID }) else { return }
-
-        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = self.tokenAccountsData(for: provider),
+              let index = data.accounts.firstIndex(where: { $0.id == accountID }) else { return }
         let trimmedToken = token?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmedToken, trimmedToken.isEmpty {
             return
@@ -132,7 +117,7 @@ extension SettingsStore {
         let updatesEffectiveAccount = self.effectiveSelectedTokenAccount(for: provider)?.id == accountID
         let updatedAccount = ProviderTokenAccount(
             id: existing.id,
-            label: (trimmedLabel?.isEmpty == false) ? trimmedLabel! : existing.label,
+            label: Self.normalizedConfigField(label) ?? existing.label,
             token: trimmedToken ?? existing.token,
             addedAt: existing.addedAt,
             lastUsed: existing.lastUsed,
@@ -152,12 +137,7 @@ extension SettingsStore {
             version: data.version,
             accounts: accounts,
             activeIndex: data.clampedActiveIndex())
-        self.updateProviderConfig(provider: provider) { entry in
-            entry.tokenAccounts = updated
-            if TokenAccountSupportCatalog.support(for: provider)?.clearsAPIKeyOnMutation == true {
-                entry.apiKey = nil
-            }
-        }
+        self.storeTokenAccounts(updated, for: provider)
         // Editing a dormant saved account must not switch the provider away from its live source.
         if updatesEffectiveAccount {
             self.applyTokenAccountCookieSourceIfNeeded(provider: provider)
@@ -186,41 +166,30 @@ extension SettingsStore {
     }
 
     func removeTokenAccount(provider: UsageProvider, accountID: UUID) {
-        guard let data = self.tokenAccountsData(for: provider), !data.accounts.isEmpty else { return }
-        let activeAccountID = data.accounts[data.clampedActiveIndex()].id
-        guard let removedIndex = data.accounts.firstIndex(where: { $0.id == accountID }) else { return }
-        let removedAccount = data.accounts[removedIndex]
+        guard let data = self.tokenAccountsData(for: provider),
+              let removedIndex = data.accounts.firstIndex(where: { $0.id == accountID }) else { return }
+        let activeID = data.accounts[data.clampedActiveIndex()].id
         let filtered = data.accounts.filter { $0.id != accountID }
-        self.updateProviderConfig(provider: provider) { entry in
-            if filtered.isEmpty {
-                entry.tokenAccounts = nil
-            } else {
-                let nextActiveIndex = if activeAccountID != accountID,
-                                         let preservedIndex = filtered.firstIndex(where: { $0.id == activeAccountID })
-                {
-                    preservedIndex
-                } else {
-                    min(removedIndex, filtered.count - 1)
-                }
-                entry.tokenAccounts = ProviderTokenAccountData(
-                    version: data.version,
-                    accounts: filtered,
-                    activeIndex: nextActiveIndex)
-            }
-            if TokenAccountSupportCatalog.support(for: provider)?.clearsAPIKeyOnMutation == true {
-                entry.apiKey = nil
-            }
-        }
-        self.applyTokenAccountRemovalSideEffectsIfNeeded(
-            provider: provider,
-            removedAccount: removedAccount,
-            remainingAccounts: filtered)
+        let updated = filtered.isEmpty ? nil : ProviderTokenAccountData(
+            version: data.version,
+            accounts: filtered,
+            activeIndex: filtered.firstIndex { $0.id == activeID } ?? min(removedIndex, filtered.count - 1))
+        self.storeTokenAccounts(updated, for: provider)
         CodexBarLog.logger(LogCategories.tokenAccounts).info(
             "Token account removed",
             metadata: [
                 "provider": provider.rawValue,
                 "count": "\(filtered.count)",
             ])
+    }
+
+    private func storeTokenAccounts(_ updated: ProviderTokenAccountData?, for provider: UsageProvider) {
+        self.updateProviderConfig(provider: provider) { entry in
+            entry.tokenAccounts = updated
+            if TokenAccountSupportCatalog.support(for: provider)?.clearsAPIKeyOnMutation == true {
+                entry.apiKey = nil
+            }
+        }
     }
 
     func reloadTokenAccounts() {
@@ -248,99 +217,5 @@ extension SettingsStore {
               support.requiresManualCookieSource
         else { return }
         ProviderCatalog.implementation(for: provider)?.applyTokenAccountCookieSource(settings: self)
-    }
-
-    private func applyTokenAccountRemovalSideEffectsIfNeeded(
-        provider: UsageProvider,
-        removedAccount: ProviderTokenAccount,
-        remainingAccounts: [ProviderTokenAccount])
-    {
-        // Provider-specific by design: removing the final Antigravity account must delete its shared OAuth cache.
-        guard provider == .antigravity else { return }
-        guard let removedCredentials = AntigravityOAuthCredentialsStore.credentials(
-            fromTokenAccountValue: removedAccount.token)
-        else {
-            return
-        }
-        let hasMatchingRemainingAccount = remainingAccounts.contains { account in
-            guard let credentials = AntigravityOAuthCredentialsStore.credentials(fromTokenAccountValue: account.token)
-            else {
-                return false
-            }
-            return Self.antigravityCredentialsMatchAccount(credentials, removedCredentials)
-        }
-        guard !hasMatchingRemainingAccount else { return }
-
-        Self.clearMatchingAntigravitySharedCredentials(
-            store: self.antigravityOAuthCredentialsStore,
-            removedCredentials: removedCredentials)
-    }
-
-    private nonisolated static func clearMatchingAntigravitySharedCredentials(
-        store: AntigravityOAuthCredentialsStore,
-        removedCredentials: AntigravityOAuthCredentials)
-    {
-        do {
-            try store.deleteIfPresent { sharedCredentials in
-                self.antigravitySharedCredentialsMatchRemovedAccount(
-                    sharedCredentials,
-                    removedCredentials)
-            }
-        } catch {
-            CodexBarLog.logger(LogCategories.tokenAccounts).warning(
-                "Failed to clear Antigravity OAuth cache after account removal",
-                metadata: ["error": error.localizedDescription])
-        }
-    }
-
-    private nonisolated static func antigravitySharedCredentialsMatchRemovedAccount(
-        _ shared: AntigravityOAuthCredentials,
-        _ removed: AntigravityOAuthCredentials) -> Bool
-    {
-        if let sharedRefreshToken = self.normalizedConfigField(shared.refreshToken),
-           let removedRefreshToken = self.normalizedConfigField(removed.refreshToken)
-        {
-            return sharedRefreshToken == removedRefreshToken
-        }
-        if let sharedAccessToken = self.normalizedConfigField(shared.accessToken),
-           let removedAccessToken = self.normalizedConfigField(removed.accessToken)
-        {
-            return sharedAccessToken == removedAccessToken
-        }
-        guard self.normalizedConfigField(shared.refreshToken) == nil,
-              self.normalizedConfigField(removed.refreshToken) == nil,
-              self.normalizedConfigField(shared.accessToken) == nil,
-              self.normalizedConfigField(removed.accessToken) == nil
-        else {
-            return false
-        }
-        return self.normalizedAntigravityAccountEmail(shared.resolvedAccountEmail)
-            == self.normalizedAntigravityAccountEmail(removed.resolvedAccountEmail)
-    }
-
-    private nonisolated static func antigravityCredentialsMatchAccount(
-        _ lhs: AntigravityOAuthCredentials,
-        _ rhs: AntigravityOAuthCredentials) -> Bool
-    {
-        if let lhsEmail = self.normalizedAntigravityAccountEmail(lhs.resolvedAccountEmail),
-           let rhsEmail = self.normalizedAntigravityAccountEmail(rhs.resolvedAccountEmail)
-        {
-            return lhsEmail == rhsEmail
-        }
-        if let lhsRefreshToken = self.normalizedConfigField(lhs.refreshToken),
-           let rhsRefreshToken = self.normalizedConfigField(rhs.refreshToken)
-        {
-            return lhsRefreshToken == rhsRefreshToken
-        }
-        if let lhsAccessToken = self.normalizedConfigField(lhs.accessToken),
-           let rhsAccessToken = self.normalizedConfigField(rhs.accessToken)
-        {
-            return lhsAccessToken == rhsAccessToken
-        }
-        return false
-    }
-
-    private nonisolated static func normalizedAntigravityAccountEmail(_ email: String?) -> String? {
-        self.normalizedConfigField(email)?.lowercased()
     }
 }

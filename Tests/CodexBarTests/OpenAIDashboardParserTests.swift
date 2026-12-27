@@ -1,25 +1,9 @@
-import CodexBarCore
 import Foundation
 import Testing
 @testable import CodexBar
+@testable import CodexBarCore
 
 struct OpenAIDashboardParserTests {
-    @Test
-    func `parses signed in email from client bootstrap HTML`() {
-        let html = """
-        <html>
-        <head></head>
-        <body>
-        <script type="application/json" id="client-bootstrap">
-        {"authStatus":"logged_in","session":{"user":{"email":"studpete@gmail.com"}}}
-        </script>
-        </body>
-        </html>
-        """
-        #expect(OpenAIDashboardParser.parseSignedInEmailFromClientBootstrap(html: html) == "studpete@gmail.com")
-        #expect(OpenAIDashboardParser.parseAuthStatusFromClientBootstrap(html: html) == "logged_in")
-    }
-
     @Test
     func `parses code review remaining percent inline`() {
         let body = "Balance\nCode review 42% remaining\nCredits remaining 291"
@@ -40,7 +24,7 @@ struct OpenAIDashboardParserTests {
         42% remaining
         Resets tomorrow at 2:15 PM
         """
-        let limit = OpenAIDashboardParser.parseCodeReviewLimit(bodyText: body)
+        let limit = OpenAIDashboardParser.parseCodeReviewLimit(lines: OpenAIDashboardParser.limitLines(body))
         #expect(abs((limit?.usedPercent ?? 0) - 58) < 0.001)
         #expect(limit?.resetDescription?.lowercased().contains("resets") == true)
     }
@@ -53,7 +37,7 @@ struct OpenAIDashboardParserTests {
         42% remaining
         Resets tomorrow at 2:15 PM
         """
-        let limit = OpenAIDashboardParser.parseCodeReviewLimit(bodyText: body)
+        let limit = OpenAIDashboardParser.parseCodeReviewLimit(lines: OpenAIDashboardParser.limitLines(body))
         #expect(abs((limit?.usedPercent ?? 0) - 58) < 0.001)
         #expect(limit?.resetDescription?.lowercased().contains("resets") == true)
     }
@@ -76,7 +60,7 @@ struct OpenAIDashboardParserTests {
         41% remaining
         Resets Fri at 9:00 AM
         """
-        let limits = OpenAIDashboardParser.parseRateLimits(bodyText: body)
+        let limits = OpenAIDashboardParser.parseRateLimits(lines: OpenAIDashboardParser.limitLines(body))
         #expect(abs((limits.primary?.usedPercent ?? 0) - 28) < 0.001)
         #expect(limits.primary?.windowMinutes == 300)
         #expect(limits.primary?.resetDescription?.lowercased().contains("resets") == true)
@@ -90,37 +74,9 @@ struct OpenAIDashboardParserTests {
         Limite 5 h
         72 % restant
         """
-        let limits = OpenAIDashboardParser.parseRateLimits(bodyText: body)
+        let limits = OpenAIDashboardParser.parseRateLimits(lines: OpenAIDashboardParser.limitLines(body))
         #expect(abs((limits.primary?.usedPercent ?? 0) - 28) < 0.001)
         #expect(limits.primary?.windowMinutes == 300)
-    }
-
-    @Test
-    func `parses plan from client bootstrap`() {
-        let html = """
-        <html>
-        <body>
-        <script type="application/json" id="client-bootstrap">
-        {"session":{"user":{"email":"user@example.com"}},"planType":"plus"}
-        </script>
-        </body>
-        </html>
-        """
-        #expect(OpenAIDashboardParser.parsePlanFromHTML(html: html) == "Plus")
-    }
-
-    @Test
-    func `parses prolite plan from client bootstrap`() {
-        let html = """
-        <html>
-        <body>
-        <script type="application/json" id="client-bootstrap">
-        {"session":{"user":{"email":"user@example.com"}},"planType":"prolite"}
-        </script>
-        </body>
-        </html>
-        """
-        #expect(OpenAIDashboardParser.parsePlanFromHTML(html: html) == "Pro 5x")
     }
 
     @Test

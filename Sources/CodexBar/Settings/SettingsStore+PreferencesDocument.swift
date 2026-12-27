@@ -5,19 +5,19 @@ extension SettingsStore {
     func exportPreferences() throws -> PreferencesDocument {
         var document = PreferencesDocument()
         try document.include(self.syncedPreferences)
+        try document.set("resetTimesShowBoth", self.resetTimesShowBoth)
         try document.set("limitResetNotificationsEnabled", self.limitResetNotificationsEnabled)
         try document.set("codexResetCreditExpiryNotificationsEnabled", self.codexResetCreditExpiryNotificationsEnabled)
         try document.set("upcomingResetNotificationsEnabled", self.upcomingResetNotificationsEnabled)
         try document.set("mergeIcons", self.mergeIcons)
-        try document.set("mergeIconsStacked", self.mergeIconsStacked)
+        try document.set("mergedIconDisplayStyle", self.mergedIconDisplayStyle.rawValue)
         try document.set("switcherShowsIcons", self.switcherShowsIcons)
         try document.set("menuBarColorByProvider", self.menuBarColorByProvider)
         try document.set("mergedOverviewLayout", self.mergedOverviewLayout.rawValue)
         if self.userDefaults.object(forKey: "mergedOverviewSelectedProviders") != nil {
-            let active = self.orderedProviders().filter { self.providerEnablement[$0] ?? false }
             try document.set(
                 "mergedOverviewSelectedProviders",
-                self.resolvedMergedOverviewProviders(activeProviders: active)
+                self.resolvedMergedOverviewProviders(activeProviders: self.enabledProviderOrder)
                     .map(\.rawValue))
         }
         try document.set("switcherShortcuts", self.providerSwitcherShortcuts)
@@ -31,6 +31,7 @@ extension SettingsStore {
         let consent = self.adaptiveActivityScanConsent
         self.applySyncedPreferences(synced)
         if self.adaptiveActivityScanConsent != consent { self.adaptiveActivityScanConsent = consent }
+        if let value = document.resetTimesShowBoth { self.resetTimesShowBoth = value }
         if let value: Bool = try document.value("limitResetNotificationsEnabled") {
             self.limitResetNotificationsEnabled = value
         }
@@ -41,7 +42,13 @@ extension SettingsStore {
             self.upcomingResetNotificationsEnabled = value
         }
         if let value: Bool = try document.value("mergeIcons") { self.mergeIcons = value }
-        if let value: Bool = try document.value("mergeIconsStacked") { self.mergeIconsStacked = value }
+        if let raw: String = try document.value("mergedIconDisplayStyle"),
+           let style = MergedIconDisplayStyle(rawValue: raw)
+        {
+            self.mergedIconDisplayStyle = style
+        } else if let stacked: Bool = try document.value("mergeIconsStacked") {
+            self.mergedIconDisplayStyle = stacked ? .stacked : .switcher
+        }
         if let value: Bool = try document.value("switcherShowsIcons") { self.switcherShowsIcons = value }
         if let value: Bool = try document.value("menuBarColorByProvider") { self.menuBarColorByProvider = value }
         if let value: String = try document.value("mergedOverviewLayout"),
@@ -51,9 +58,8 @@ extension SettingsStore {
         }
         if let value: [String] = try document.value("mergedOverviewSelectedProviders") {
             self.mergedOverviewSelectedProviders = value.compactMap(ProviderInstanceID.init(rawValue:))
-            let active = self.orderedProviders().filter { self.providerEnablement[$0] ?? false }
             self.userDefaults.set(
-                active.map(\.rawValue).sorted(),
+                self.enabledProviderOrder.map(\.rawValue).sorted(),
                 forKey: Self.mergedOverviewSelectionEditedActiveProvidersKey)
         }
         if let value: [String: String] = try document.value("switcherShortcuts") {

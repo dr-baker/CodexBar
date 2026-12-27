@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Yakıt Paketi";
 "Gemini Models" = "Gemini Modelleri";
+"Included API" = "Plana dahil API kotası";
 "Inference" = "Çıkarım";
 "Key allowance" = "Bu API anahtarı için kullanım izni";
 "Kilo Pass" = "Kilo Geçişi";
@@ -126,7 +127,6 @@
 "Refill" = "Yeniden doldurma";
 "Remaining budget compared with an ideal steady burn rate." = "İdeal sabit yazma hızıyla karşılaştırıldığında kalan bütçe.";
 "Requests" = "İstekler";
-"Reset: %@" = "Sıfırla: %@";
 "Resets %@" = "Sıfırlanma: %@";
 "Resets in" = "Sıfırlama süresi";
 "Resets in %@" = "%@ içinde sıfırlanır";
@@ -165,6 +165,7 @@
 "Total" = "Toplam";
 "Two quota burn-down charts in one tile." = "Tek bir kutucukta iki Kota yanma grafiği.";
 "Unavailable account" = "Hesap: kullanılamıyor";
+"Unlimited" = "Sınırsız";
 "Usage" = "Kullanım";
 "Usage history chart with recent totals." = "Son toplamları içeren kullanım geçmişi grafiği.";
 "Usage limit" = "Kullanım sınırı";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Haftalık (7 günlük)";
 "Weekly Window" = "Haftalık Pencere";
 "Weekly quota" = "Haftalık Kota";
-"Weekly tokens" = "Haftalık token";
 "Window" = "Kullanım penceresi";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "sıfırlamadan sonra";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Kota bütçesi tükendi";
 "conserving" = "Kota tasarrufu";

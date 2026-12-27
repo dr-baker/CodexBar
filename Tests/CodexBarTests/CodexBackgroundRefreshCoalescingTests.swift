@@ -11,6 +11,7 @@ struct CodexBackgroundRefreshCoalescingTests {
         let settings = try self.makeSettingsStore(
             suite: "CodexBackgroundRefreshCoalescingTests-credits-coalescing")
         settings.statusChecksEnabled = false
+        settings.costUsageEnabled = false
         settings.openAIWebAccessEnabled = false
         let managedAccount = try Self.installManagedAccount(
             email: "managed@example.com",
@@ -19,8 +20,6 @@ struct CodexBackgroundRefreshCoalescingTests {
 
         let store = self.makeStore(settings: settings)
         let blocker = BlockingCreditsLoader()
-        let firstCompletion = RefreshCompletionProbe()
-        let secondCompletion = RefreshCompletionProbe()
         store._test_providerRefreshOverride = { _ in }
         defer { store._test_providerRefreshOverride = nil }
         store._test_codexCreditsLoaderOverride = {
@@ -28,43 +27,15 @@ struct CodexBackgroundRefreshCoalescingTests {
         }
         defer { store._test_codexCreditsLoaderOverride = nil }
 
-        let firstRefreshTask = Task {
-            await store.refresh(forceTokenUsage: false)
-            await firstCompletion.markCompleted()
-        }
-        let didStartFirstCreditsRefresh = await blocker.waitUntilStartedWithin(count: 1)
-        #expect(didStartFirstCreditsRefresh)
-        guard didStartFirstCreditsRefresh else {
-            await self.cancelCreditsWork(store: store, blocker: blocker, tasks: [firstRefreshTask])
-            return
-        }
-        let didCompleteFirstRefresh = await firstCompletion.waitUntilCompleted()
-        #expect(didCompleteFirstRefresh)
-        guard didCompleteFirstRefresh else {
-            await self.cancelCreditsWork(store: store, blocker: blocker, tasks: [firstRefreshTask])
-            return
-        }
+        try await self.refreshWithBlockedCredits(store, blocker: blocker, expectedStarts: 1)
+        let creditsTask = try #require(store.creditsRefreshTask)
 
-        let secondRefreshTask = Task {
-            await store.refresh(forceTokenUsage: false)
-            await secondCompletion.markCompleted()
-        }
-
-        let didCompleteSecondRefresh = await secondCompletion.waitUntilCompleted()
-        #expect(didCompleteSecondRefresh)
-        guard didCompleteSecondRefresh else {
-            await self.cancelCreditsWork(
-                store: store,
-                blocker: blocker,
-                tasks: [firstRefreshTask, secondRefreshTask])
-            return
-        }
+        try await self.refreshWithBlockedCredits(store, blocker: blocker, expectedStarts: 1)
+        #expect(store.creditsRefreshTask == creditsTask)
+        #expect(!creditsTask.isCancelled)
         #expect(await blocker.startedCount() == 1)
 
-        await blocker.resumeNext(with: .success(CreditsSnapshot(remaining: 25, events: [], updatedAt: Date())))
-
-        await firstRefreshTask.value
-        await secondRefreshTask.value
+        await self.cancelCreditsWork(store: store, blocker: blocker, tasks: [creditsTask])
     }
 
     @Test
@@ -72,6 +43,7 @@ struct CodexBackgroundRefreshCoalescingTests {
         let settings = try self.makeSettingsStore(
             suite: "CodexBackgroundRefreshCoalescingTests-credits-account-switch")
         settings.statusChecksEnabled = false
+        settings.costUsageEnabled = false
         settings.openAIWebAccessEnabled = false
         let alphaAccount = try Self.makeManagedAccount(email: "alpha@example.com")
         let betaAccount = try Self.makeManagedAccount(email: "beta@example.com")
@@ -92,52 +64,48 @@ struct CodexBackgroundRefreshCoalescingTests {
         }
         defer { store._test_codexCreditsLoaderOverride = nil }
 
-        let alphaRefreshTask = Task {
-            await store.refresh(forceTokenUsage: false)
-        }
-        let didStartAlphaRefresh = await blocker.waitUntilStartedWithin(count: 1)
-        #expect(didStartAlphaRefresh)
-        guard didStartAlphaRefresh else {
-            await self.cancelCreditsWork(store: store, blocker: blocker, tasks: [alphaRefreshTask])
-            return
-        }
+        try await self.refreshWithBlockedCredits(store, blocker: blocker, expectedStarts: 1)
         let staleCreditsTask = try #require(store.creditsRefreshTask)
 
         settings._test_activeManagedCodexAccount = betaAccount
         settings.codexActiveSource = .managedAccount(id: betaAccount.id)
-        let betaRefreshTask = Task {
-            await store.refresh(forceTokenUsage: false)
-        }
-        let didStartBetaRefresh = await blocker.waitUntilStartedWithin(count: 2)
-        #expect(didStartBetaRefresh)
-        guard didStartBetaRefresh else {
-            await self.cancelCreditsWork(
-                store: store,
-                blocker: blocker,
-                tasks: [alphaRefreshTask, betaRefreshTask])
+        try await self.refreshWithBlockedCredits(store, blocker: blocker, expectedStarts: 2)
+        guard let replacement = store.creditsRefreshTask, replacement != staleCreditsTask else {
+            Issue.record("Switching accounts must replace the in-flight credits task")
+            await self.cancelCreditsWork(store: store, blocker: blocker, tasks: [staleCreditsTask])
             return
         }
-
-        let didCancelAlphaRefresh = await blocker.waitUntilCancellationCount(1)
-        #expect(didCancelAlphaRefresh)
-        guard didCancelAlphaRefresh else {
-            await self.cancelCreditsWork(
-                store: store,
-                blocker: blocker,
-                tasks: [alphaRefreshTask, betaRefreshTask])
-            return
-        }
+        #expect(staleCreditsTask.isCancelled)
         await blocker.resumeLast(with: .success(CreditsSnapshot(remaining: 25, events: [], updatedAt: Date())))
         await blocker.resumeNext(with: .success(CreditsSnapshot(remaining: 10, events: [], updatedAt: Date())))
 
-        await alphaRefreshTask.value
-        await betaRefreshTask.value
         await staleCreditsTask.value
-        await store.creditsRefreshTask?.value
+        await replacement.value
 
         #expect(await blocker.startedCount() == 2)
         #expect(store.lastCreditsSnapshotAccountKey == "beta@example.com")
         #expect(store.credits?.remaining == 25)
+    }
+
+    private func refreshWithBlockedCredits(
+        _ store: UsageStore,
+        blocker: BlockingCreditsLoader,
+        expectedStarts: Int) async throws
+    {
+        let completion = RefreshCompletionProbe()
+        let refresh = Task {
+            await store.refresh(forceTokenUsage: false)
+            await completion.markCompleted()
+        }
+        do {
+            try await requireEventually {
+                guard await completion.isCompleted else { return false }
+                return await blocker.startedCount() >= expectedStarts
+            }
+        } catch {
+            await self.cancelCreditsWork(store: store, blocker: blocker, tasks: [refresh])
+            throw error
+        }
     }
 
     @Test
@@ -371,8 +339,7 @@ struct CodexBackgroundRefreshCoalescingTests {
 
         let importTask = Task { @MainActor in
             await store.importOpenAIDashboardCookiesIfNeeded(
-                targetEmail: managedAccount.email,
-                force: true)
+                targetEmail: managedAccount.email)
         }
         let didStartImport = await importBlocker.waitUntilStarted()
         #expect(didStartImport)
@@ -459,16 +426,10 @@ struct CodexBackgroundRefreshCoalescingTests {
                 await completion.markCompleted()
             }
             settingsRefreshes.append(task)
-            for _ in 0..<100 where store.requiredRefreshRequestGeneration < expectedGeneration {
-                await Task.yield()
-            }
+            await expectEventually { store.requiredRefreshRequestGeneration >= expectedGeneration }
             #expect(store.requiredRefreshRequestGeneration == expectedGeneration)
         }
-        for _ in 0..<100 where !didObserveWait {
-            await Task.yield()
-        }
-
-        #expect(didObserveWait)
+        await expectEventually { didObserveWait }
         #expect(providerInteractions == [.background])
         #expect(await completion.isCompleted == false)
 
@@ -540,11 +501,7 @@ struct CodexBackgroundRefreshCoalescingTests {
             }
             await completion.markCompleted()
         }
-        for _ in 0..<100 where !didObserveWait {
-            await Task.yield()
-        }
-
-        #expect(didObserveWait)
+        await expectEventually { didObserveWait }
         #expect(providerInteractions == [.background])
         #expect(await completion.isCompleted == false)
 
@@ -635,11 +592,7 @@ struct CodexBackgroundRefreshCoalescingTests {
         settings.costUsageEnabled = false
 
         await retrySleep.resume()
-        for _ in 0..<100 where !didObserveWait {
-            await Task.yield()
-        }
-
-        #expect(didObserveWait)
+        await expectEventually { didObserveWait }
         #expect(statusAttempts == 2)
 
         await tokenGate.resumeNext()
@@ -1323,6 +1276,7 @@ actor BlockingForcedTokenRefresh {
     }
 
     private var calls: [Call] = []
+    private var earlyReleases = 0
     private var continuations: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
 
     func run(
@@ -1343,6 +1297,9 @@ actor BlockingForcedTokenRefresh {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 if Task.isCancelled {
                     continuation.resume()
+                } else if self.earlyReleases > 0 {
+                    self.earlyReleases -= 1
+                    continuation.resume()
                 } else {
                     self.continuations.append((id: id, continuation: continuation))
                 }
@@ -1353,19 +1310,15 @@ actor BlockingForcedTokenRefresh {
     }
 
     @discardableResult
-    func waitUntilStarted(count: Int, timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while self.calls.count < count {
-            if ContinuousClock.now >= deadline {
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+    func waitUntilStarted(count: Int, timeout: Duration = testWaitTimeout) async -> Bool {
+        await pollUntil(timeout: timeout) { self.calls.count >= count }
     }
 
     func resumeNext() {
-        guard !self.continuations.isEmpty else { return }
+        guard !self.continuations.isEmpty else {
+            self.earlyReleases += 1
+            return
+        }
         self.continuations.removeFirst().continuation.resume()
     }
 
@@ -1412,6 +1365,7 @@ private actor LoginThenSuccessDashboardLoader {
 private actor ForcedRefreshRetrySleepGate {
     private var continuation: CheckedContinuation<Void, Error>?
     private var cancelled = false
+    private var released = false
 
     func sleep(_ delay: TimeInterval) async throws {
         #expect(delay == 15)
@@ -1419,6 +1373,8 @@ private actor ForcedRefreshRetrySleepGate {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if self.cancelled || Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
+                } else if self.released {
+                    continuation.resume()
                 } else {
                     self.continuation = continuation
                 }
@@ -1429,18 +1385,12 @@ private actor ForcedRefreshRetrySleepGate {
     }
 
     @discardableResult
-    func waitUntilSleeping(timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while self.continuation == nil {
-            if ContinuousClock.now >= deadline {
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+    func waitUntilSleeping(timeout: Duration = testWaitTimeout) async -> Bool {
+        await pollUntil(timeout: timeout) { self.continuation != nil }
     }
 
     func resume() {
+        self.released = true
         self.continuation?.resume()
         self.continuation = nil
     }
@@ -1478,15 +1428,8 @@ private actor BlockingSecondProviderRefresh {
         }
     }
 
-    func waitUntilStarted(count: Int, timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while self.interactions.count < count {
-            if ContinuousClock.now >= deadline {
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+    func waitUntilStarted(count: Int, timeout: Duration = testWaitTimeout) async -> Bool {
+        await pollUntil(timeout: timeout) { self.interactions.count >= count }
     }
 
     func releaseBlockedCall() {
@@ -1541,15 +1484,8 @@ private actor CancellationAwareOpenAIDashboardLoader {
             updatedAt: Date())
     }
 
-    func waitUntilStarted(timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while !self.started {
-            if ContinuousClock.now >= deadline {
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+    func waitUntilStarted(timeout: Duration = testWaitTimeout) async -> Bool {
+        await pollUntil(timeout: timeout) { self.started }
     }
 
     func wasCancelled() -> Bool {
@@ -1561,6 +1497,7 @@ private actor BlockingOpenAIDashboardCookieImport {
     private typealias ImportResult = OpenAIDashboardBrowserCookieImporter.ImportResult
     private typealias ResultContinuation = CheckedContinuation<Result<ImportResult, Error>, Never>
 
+    private var earlyResults: [Result<ImportResult, Error>] = []
     private var continuations: [(id: UUID, continuation: ResultContinuation)] = []
     private var started = 0
     private var cancellations = 0
@@ -1573,6 +1510,9 @@ private actor BlockingOpenAIDashboardCookieImport {
             await withCheckedContinuation { (continuation: ResultContinuation) in
                 if self.rejectsNewCalls || Task.isCancelled {
                     continuation.resume(returning: .failure(CancellationError()))
+                } else if !self.earlyResults.isEmpty {
+                    self.started += 1
+                    continuation.resume(returning: self.earlyResults.removeFirst())
                 } else {
                     self.continuations.append((id: id, continuation: continuation))
                     self.started += 1
@@ -1584,30 +1524,19 @@ private actor BlockingOpenAIDashboardCookieImport {
         return try result.get()
     }
 
-    func waitUntilStarted(count: Int = 1, timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while self.started < count {
-            if ContinuousClock.now >= deadline {
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+    func waitUntilStarted(count: Int = 1, timeout: Duration = testWaitTimeout) async -> Bool {
+        await pollUntil(timeout: timeout) { self.started >= count }
     }
 
-    func waitUntilCancellationCount(_ count: Int, timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while self.cancellations < count {
-            if ContinuousClock.now >= deadline {
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+    func waitUntilCancellationCount(_ count: Int, timeout: Duration = testWaitTimeout) async -> Bool {
+        await pollUntil(timeout: timeout) { self.cancellations >= count }
     }
 
     func resumeNext(with result: Result<OpenAIDashboardBrowserCookieImporter.ImportResult, Error>) {
-        guard !self.continuations.isEmpty else { return }
+        guard !self.continuations.isEmpty else {
+            self.earlyResults.append(result)
+            return
+        }
         let record = self.continuations.removeFirst()
         self.cancelledIDs.remove(record.id)
         record.continuation.resume(returning: result)

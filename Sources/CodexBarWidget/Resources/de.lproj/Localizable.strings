@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Kraftstoffpaket";
 "Gemini Models" = "Gemini-Modelle";
+"Included API" = "Enthaltenes API-Kontingent";
 "Inference" = "Schlussfolgerung";
 "Key allowance" = "Nutzungserlaubnis für diesen API-Schlüssel";
 "Kilo Pass" = "Kilo Pass";
@@ -126,7 +127,6 @@
 "Refill" = "Nachfüllen";
 "Remaining budget compared with an ideal steady burn rate." = "Verbleibendes Budget im Vergleich zu einer idealen konstanten Brennrate.";
 "Requests" = "Anfragen";
-"Reset: %@" = "Zurücksetzen: %@";
 "Resets %@" = "Setzt %@ zurück";
 "Resets in" = "Wird zurückgesetzt";
 "Resets in %@" = "Zurückgesetzt in %@";
@@ -165,6 +165,7 @@
 "Total" = "Gesamt";
 "Two quota burn-down charts in one tile." = "Zwei Kontingent-Burndown-Diagramme in einer Kachel.";
 "Unavailable account" = "Konto: Nicht verfügbar";
+"Unlimited" = "Unbegrenzt";
 "Usage" = "Verwendung";
 "Usage history chart with recent totals." = "Nutzungsverlaufsdiagramm mit aktuellen Gesamtwerten.";
 "Usage limit" = "Nutzungsbeschränkung";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Wöchentlich (7 Tage)";
 "Weekly Window" = "Wöchentliches Fenster";
 "Weekly quota" = "Wöchentlich Kontingent";
-"Weekly tokens" = "Wöchentlich Token";
 "Window" = "Nutzungsfenster";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "nach dem Zurücksetzen";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Kontingent-Budget aufgebraucht";
 "conserving" = "Kontingent wird geschont";

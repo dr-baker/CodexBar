@@ -1,10 +1,10 @@
 import Foundation
-#if canImport(SQLite3)
-import SQLite3
-#endif
 import Testing
 @testable import CodexBar
 @testable import CodexBarCore
+#if canImport(SQLite3)
+import SQLite3
+#endif
 
 @MainActor
 // Shared JSONL/SQLite fixtures make the attribution and sidecar assertions
@@ -511,6 +511,44 @@ struct CodexLocalProjectUsageTests {
         #endif
     }
 
+    #if canImport(SQLite3)
+    @Test
+    func `workspace refresh imports each rollout once before publishing`() throws {
+        let env = try CostUsageTestEnvironment()
+        defer { env.cleanup() }
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        try self.writeCodexUsageFile(
+            env: env,
+            day: day,
+            fixture: CodexUsageFixture(
+                filename: "single.jsonl", sessionID: "single", cwd: nil, input: 100, cached: 10, output: 25))
+        let options = CodexLocalProjectUsageIndexer.Options(scannerOptions: .init(
+            codexSessionsRoot: env.codexSessionsRoot, cacheRoot: env.cacheRoot))
+        let sidecar = CodexWorkspaceUsageSidecar(cacheRoot: env.cacheRoot)
+        try sidecar.synchronizeSources(cache: CostUsageCache(), catalog: .empty)
+        let url = env.cacheRoot.appendingPathComponent("local-usage/codex-workspaces-v1.sqlite")
+        var database: OpaquePointer?
+        try #require(sqlite3_open(url.path, &database) == SQLITE_OK)
+        defer { sqlite3_close(database) }
+        try self.execSQLite(database, """
+        CREATE TABLE imports (generation TEXT);
+        CREATE TRIGGER inserted AFTER INSERT ON usage_rollouts BEGIN
+          INSERT INTO imports VALUES (NEW.last_seen_generation);
+        END;
+        CREATE TRIGGER updated AFTER UPDATE OF last_seen_generation ON usage_rollouts BEGIN
+          INSERT INTO imports VALUES (NEW.last_seen_generation);
+        END;
+        """)
+        let snapshot = try CodexLocalProjectUsageIndexer.loadSnapshot(
+            now: day, historyDays: 1, forceRefresh: true, options: options)
+        let imports = try CostUsageStore.scalarInt(#require(database), "SELECT COUNT(*) FROM imports")
+        #expect(imports == 1)
+        #expect(snapshot.total.totalTokens == 125)
+        #expect(snapshot.sessions == snapshot.projects.first?.topSessions)
+        #expect(CodexLocalProjectUsageIndexer.cachedSnapshot(now: day, historyDays: 1, options: options) == snapshot)
+    }
+    #endif
+
     @Test
     func `sidecar retains catalog metadata when a sparse rollout update arrives during catalog failure`() throws {
         #if canImport(SQLite3)
@@ -639,7 +677,7 @@ struct CodexLocalProjectUsageTests {
     }
 
     @Test
-    func `partial cost formula invalidates sidecar while preserving last complete project tokens`() throws {
+    func `cached project usage snapshot preserves last complete data when pricing changes`() throws {
         let env = try CostUsageTestEnvironment()
         defer { env.cleanup() }
 
@@ -662,10 +700,7 @@ struct CodexLocalProjectUsageTests {
         var cache = CostUsageCache()
         cache.scanSinceKey = dayKey
         cache.scanUntilKey = dayKey
-        let previousPricingKey = CostUsagePricingKey.codex(modelsDevArtifact: nil, formulaVersion: 4)
-        let currentPricingKey = CostUsageScanner.codexPricingKey(modelsDevArtifact: nil)
-        #expect(previousPricingKey != currentPricingKey)
-        cache.codexPricingKey = previousPricingKey
+        cache.codexPricingKey = "pricing-a"
         cache.roots = CostUsageScanner.codexRootsFingerprint(options: options)
         cache.files[env.root.appendingPathComponent("project.jsonl").path] = self.makeCachedFileUsage(
             dayKey: dayKey,
@@ -680,29 +715,14 @@ struct CodexLocalProjectUsageTests {
             options: options)
         let catalog = CodexThreadCatalogReader.load(options: options)
         let sidecar = CodexWorkspaceUsageSidecar(cacheRoot: env.cacheRoot)
-        try sidecar.synchronize(
-            snapshot: snapshot,
-            cache: cache,
-            catalog: catalog,
-            rootsFingerprint: CostUsageScanner.codexRootsFingerprint(options: options))
+        try sidecar.synchronizeSources(cache: cache, catalog: catalog)
+        try sidecar.saveSnapshot(snapshot, cache: cache, catalog: catalog)
 
         #expect(CodexLocalProjectUsageIndexer.cachedSnapshot(now: day, historyDays: 1, options: .init(
             scannerOptions: options)) != nil)
 
-        #expect(sidecar.loadLatestSnapshot(
-            scopeSignature: snapshot.scopeSignature,
-            historyDays: 1,
-            cache: cache,
-            catalog: catalog) != nil)
-
-        cache.codexPricingKey = currentPricingKey
+        cache.codexPricingKey = "pricing-b"
         CostUsageStoreAccess.replace(cacheRoot: env.cacheRoot, home: env.codexStoreHome, cache: cache)
-
-        #expect(sidecar.loadLatestSnapshot(
-            scopeSignature: snapshot.scopeSignature,
-            historyDays: 1,
-            cache: cache,
-            catalog: catalog) == nil)
 
         #expect(CodexLocalProjectUsageIndexer.cachedSnapshot(now: day, historyDays: 1, options: .init(
             scannerOptions: options))?.total.totalTokens == 130)
@@ -984,7 +1004,7 @@ struct CodexLocalProjectUsageTests {
             codexStandardTokens: nil,
             codexPriorityTokens: nil,
             codexTurnIDs: nil,
-            codexRows: nil,
+            codexRequests: nil,
             claudeRows: nil)
     }
 
@@ -1522,7 +1542,7 @@ extension CodexLocalProjectUsageTests {
         #expect(analytics.cost.knownAmount == 0)
         #expect(analytics.cost.pricedTokens == 10)
         #expect(analytics.cost.unpricedTokens == 20)
-        #expect(analytics.diagnostics.isMatched)
+        #expect(analytics.diagnostics.mismatches.isEmpty)
     }
 
     @Test
@@ -1584,13 +1604,10 @@ extension CodexLocalProjectUsageTests {
         #expect(baselineModel.cost.knownAmount == expectedKnownCost)
         #expect(baselineModel.cost.pricedTokens == Int64(fixture.input + fixture.output))
         #expect(baselineModel.cost.unpricedTokens == 0)
-        #expect(baseline.modelsAnalytics?.allWorkspaces.diagnostics.isMatched == true)
+        #expect(baseline.modelsAnalytics?.allWorkspaces.diagnostics.mismatches.isEmpty == true)
         let sidecar = CodexWorkspaceUsageSidecar(cacheRoot: env.cacheRoot)
-        try sidecar.synchronize(
-            snapshot: baseline,
-            cache: cache,
-            catalog: catalog,
-            rootsFingerprint: cache.roots ?? [:])
+        try sidecar.synchronizeSources(cache: cache, catalog: catalog)
+        try sidecar.saveSnapshot(baseline, cache: cache, catalog: catalog)
         #if canImport(SQLite3)
         let sidecarURL = env.cacheRoot
             .appendingPathComponent("local-usage", isDirectory: true)
@@ -1631,11 +1648,8 @@ extension CodexLocalProjectUsageTests {
             scopeSignature: baseline.scopeSignature,
             historyDays: baseline.historyDays) == nil)
         #expect(try sidecar.usageCache(roots: cache.roots ?? [:]).files[path]?.codexRows?.first?.knownCostNanos == 42)
-        try sidecar.synchronize(
-            snapshot: baseline,
-            cache: cache,
-            catalog: catalog,
-            rootsFingerprint: cache.roots ?? [:])
+        try sidecar.synchronizeSources(cache: cache, catalog: catalog)
+        try sidecar.saveSnapshot(baseline, cache: cache, catalog: catalog)
         statement = nil
         #expect(sqlite3_prepare_v2(
             database,
@@ -1674,7 +1688,7 @@ extension CodexLocalProjectUsageTests {
         #expect(rehydratedModel.cost.knownAmount == expectedKnownCost)
         #expect(rehydratedModel.cost.pricedTokens == Int64(fixture.input + fixture.output))
         #expect(rehydratedModel.cost.unpricedTokens == 0)
-        #expect(rehydrated.modelsAnalytics?.allWorkspaces.diagnostics.isMatched == true)
+        #expect(rehydrated.modelsAnalytics?.allWorkspaces.diagnostics.mismatches.isEmpty == true)
     }
 
     @Test

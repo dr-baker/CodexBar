@@ -23,13 +23,13 @@ App settings writes are coalesced. Normal quit finishes any pending configuratio
 - `~/.codexbar/config.json` for existing legacy installs when no XDG config exists.
 - The directory is created if missing.
 - Writes on macOS and Linux create a `0600` file inside a private `0700` staging directory beside the destination before writing any bytes, then sync and atomically replace the destination. Failed writes preserve the previous file and remove staging.
-- Current app and CLI writers coordinate through a persistent, empty `config.json.lock` beside the config. CLI token refresh compares the saved credential and publishes its replacement under this lock, skipping the update if another writer holds it. Older versions and external editors do not participate in this advisory lock.
+- Current app and CLI writers coordinate through a persistent, empty `config.json.lock` beside the config. CLI token refresh compares the saved credential and publishes its replacement under this lock, skipping the update if another writer holds it. Plugin secret commands also compare the original config file bytes under the lock and reject intervening edits with `config changed, retry`. The app rejects stale pending snapshots and reloads external changes instead of restoring an old secret. Older versions and external editors do not participate in this advisory lock.
 
 A missing, zero-byte, or JSON-whitespace-only file (spaces, tabs, carriage returns, and line feeds) means no
 configuration. Reads use defaults without creating or rewriting the file; the next settings save writes valid JSON.
 If the running app sees a blank file, it retains its in-memory settings just as it does when the file is removed.
 Non-empty malformed JSON still reports a decode error in the CLI, blocks usage and config edits, and is not
-replaced by `loadOrCreateDefault()`.
+replaced by a default config.
 
 ## Root shape
 ```json
@@ -128,7 +128,7 @@ omits `CODEXBAR_ACCOUNT` and the matching JSON field.
 report a raw identifier:
 
 - `plan` (`CODEXBAR_PLAN`): the provider's raw plan/tier identifier, for example `pro`. It is not the display label
-  (`Pro 20x`) and it does not establish an allowance multiplier, baseline, or quota window.
+  (`Pro`) and it does not establish an allowance multiplier, baseline, or quota window.
 - `planSource` (`CODEXBAR_PLAN_SOURCE`): the provider surface that reported it. Current values are `usage_response`
   (provider usage/rate-limit response), `oauth_claims` (OAuth ID-token claims), `pat_whoami` (token-auth whoami
   response), and `local_rpc` (local Codex app-server response).
@@ -185,6 +185,22 @@ All provider fields are optional unless noted.
   `tcr list --json`), the card label and the `<source>:<slot>` identity. Machine-local like the executable path.
 - `claudeSwapShowSingleAccount`: prefer a claude-swap card when exactly one account is available. Defaults to
   `false`; multiple claude-swap accounts retain their existing precedence.
+
+## Automatic cookies
+
+For providers using the shared browser order, choose **Auto** as the cookie source. When two or more
+supported browsers have cookie stores, **Browser** lets you choose just one. Safari profiles count even
+when only a profile has a cookie store. **Automatic** keeps the usual
+order and stops at the first working session. A specific browser never falls back to another browser.
+If it disappears, choose another browser or switch back to **Automatic**.
+
+The app, background refresh, CLI usage and `codexbar cookie refresh` read the same provider setting.
+For example, add `"cookieSource": "auto", "browserID": "brave"` to the provider entry to use Brave.
+If the chosen browser becomes the only supported store, the picker hides and the choice stays active.
+A pinned browser uses its own cache and leaves Automatic’s saved session intact when set in the file.
+Remove `browserID` to restore the default order while the picker is hidden. Changing browsers in Settings
+clears the provider’s cached cookies and previous usage. A browser choice does not select a particular
+profile or account.
 
 ## Manual cookies
 Use manual cookies when automatic browser import is unavailable, disabled, or too noisy for your setup.
@@ -338,6 +354,39 @@ Never synced, by design: `hooks` (sync payloads structurally cannot create or mo
 - Keep the file private; it contains secrets.
 - Validate the file with `codexbar config validate` (JSON output available with `--format json`).
 
+## Network proxy
+
+**Settings → General → Network proxy** optionally routes CodexBar's own HTTP requests through one proxy.
+It is off by default. Enter `http://host:port`, `https://host:port`, or `socks5://host:port` (bare `host:port`
+means HTTP) and save. Restart CodexBar to apply changes. Clearing the field and restarting restores system proxy behavior.
+There is no proxy authentication or per-provider override. This preference stays on this Mac and is not
+part of iCloud or portable-preferences exports.
+
+The shared session factory covers provider requests, including isolated Codex OAuth/reset-credit and
+plugin cookie sessions, plus WebKit dashboard and credit-purchase windows. It preserves redirect, cookie and account isolation.
+HTTP and HTTPS proxies must support CONNECT. For remote destinations, an invalid, unreachable, or refusing
+proxy fails with a clear proxy error and never retries directly. Gemini's curl retry after a URLSession
+timeout is skipped while the app's proxy is set, because curl does not know that setting; a proxy from the
+environment applies to curl as well. Proxy TLS and proxied origins use normal certificate verification.
+Proxied WebKit views disable WebRTC, WebTransport, and WebAuthn because their direct
+sockets or OS services can bypass the data-store proxy. Passkey sign-in is unavailable in these embedded views.
+DNS resolution, including speculative lookups on some WebKit versions, remains managed by macOS.
+
+Local destinations connect directly by design: `localhost`, `127.0.0.0/8`, `::1`, link-local addresses
+(`169.254.0.0/16` and `fe80::/10`), and `*.local`. This keeps local IDE endpoints working, including their
+existing localhost certificate policy. On macOS, URLSession redirects that would change the selected
+proxy or direct route are refused instead of reusing the wrong route.
+
+The CLI uses proxy environment variables instead of the app preference; see [HTTP proxies](cli.md#http-proxies).
+Its optional WebKit dashboard source requires matching HTTP and HTTPS proxy routes; use `ALL_PROXY` or matching
+scheme-specific variables. Host-specific `NO_PROXY` exclusions require an explicit matching proxy route too;
+`NO_PROXY` alone is rejected before navigation because WebKit cannot apply it over system proxy settings.
+Incompatible routes and `NO_PROXY=*` fail before loading the dashboard; WebKit has no supported match-all direct
+override. URLSession requests still honor the global bypass.
+Linux FoundationNetworking uses the installed libcurl's native proxy handling. CodexBar does not rewrite
+the environment. Provider subprocesses (including Claude, Codex, and agy) inherit the caller's environment;
+the app setting does not configure those CLIs. External browsers and Sparkle keep their own networking settings.
+
 ## Portable UI preferences
 
 On macOS, **Settings → General → Portable preferences** exports or imports a versioned `preferences.json`
@@ -379,18 +428,29 @@ and notification windows; sound, on-screen alerts and threshold markers; pace vi
 and tick appearance; usage/reset display; local cost display, comparisons and summary style; privacy,
 blink/confetti effects, highest-usage selection, optional credits/extra usage, changelog links, currency
 and alphabetical provider sorting. JSON keys match the `SyncedPreferences` fields. It additionally includes
-`limitResetNotificationsEnabled`, `upcomingResetNotificationsEnabled`, `mergeIcons`, `mergeIconsStacked`, `switcherShowsIcons`,
+`limitResetNotificationsEnabled`, `upcomingResetNotificationsEnabled`, `mergeIcons`, `mergedIconDisplayStyle`, `switcherShowsIcons`,
 `mergedOverviewLayout`,
 `mergedOverviewSelectedProviders`, and `switcherShortcuts`. An overview selection is applied intentionally
 to the receiving Mac's active providers, including an empty selection. `weeklyProgressWorkDays: null`
 restores the seven-day default. Missing keys leave the receiving Mac's settings unchanged. Unknown preference keys,
 unsupported versions, invalid types and invalid shortcut mappings are rejected before applying changes.
 
+**Countdown + Clock time** adds `resetTimesShowBoth` to portable preferences and keeps the previous
+single style in `resetTimesShowAbsolute`. Older releases reject the new key. Choose **Countdown** or
+**Clock time** before exporting to an older release. Importing either single style also clears combined mode.
+
 Credentials, accounts, hooks, launch at login, global hotkeys, local paths, device identity, iCloud switches,
 debug settings, and consent are excluded. Import does not enable activity-scan consent. Only the existing
 iCloud projection syncs onward; reset and upcoming-reset notifications, the additional menu settings, and switcher
 shortcuts stay local
 unless explicitly exported and imported. Import does not modify `config.json` or iCloud's remote-update suppression.
+The Weekly reset sort option stays on this Mac and is not included in portable preferences.
+
+### Warning sounds
+
+**Settings → Notifications → Play notification sound** applies to quota thresholds and predictive pace warnings.
+When enabled, CodexBar requests the default macOS notification sound. Muting sounds for CodexBar in System Settings
+or denying notification permission silences these warnings. The on-screen alert works independently.
 
 ### Menu bar controls
 
@@ -400,7 +460,9 @@ current account source stays in use: claude-swap/tcr, managed Codex accounts, or
 independently of the provider tab’s stacked/segmented layout. The six-provider cap, provider order, and
 Overview selection still apply to providers before expansion; account rows do not use extra provider
 slots. Rows keep each account’s cached usage and errors; missing usage stays unavailable instead of
-borrowing another account’s quota. The setting adds no fetches and does not change refresh limits.
+borrowing another account’s quota. When Codex is included in Overview, explicit global refresh and **Refresh when the
+menu opens** visit every visible Codex account in batches of up to six. Periodic refresh and ordinary retries keep the
+existing account-tab/widget scope.
 Clicking a row opens its provider tab without selecting another credential. The local additive defaults
 key is `mergedOverviewAllAccounts`; older versions ignore it.
 
@@ -416,6 +478,8 @@ The **Layout** editor applies only to **Icon & percent**. With **Critters** or *
 The layout editor includes an optional **Tokens / min** value token (for example `49M/min`) using the provider’s latest reported complete minute. OpenAI supplies it through the **Tokens per minute** provider setting. It uses the same unavailable placeholder as other value tokens when no throughput is available. The optional **Tokens / min graph** token shows the last hour as a compact graph, using the maximum minute in each column and excluding minutes that are still reporting. Drag either token into your layout to enable it; default layouts include neither. The graph uses the status item’s own provider data and the standard unavailable placeholder when there are no reported minutes.
 
 Switching from **Icon & percent** back to **Meters** or **Critters** redraws the selected style immediately, even when usage has not changed.
+
+With **Merge icons** and **Icon & percent**, select **2×2** under **Combined icon** to display the first four enabled built-in providers in display order. The first two fill the left column from top to bottom. The third starts the right column, and the fourth sits beneath it. Clicking the icon opens the full merged menu.
 
 Custom two-line layouts show a single leading provider icon at full size beside both text rows, including when colored by provider. Merged-provider rows, multiple icons, icon-only rows, and high-contrast mode retain inline icons.
 An empty secondary meter keeps the same height and position as a populated meter. The compact lower lane is reserved for layouts showing a taller credits meter.
@@ -436,6 +500,12 @@ In **Settings → Menu Bar**, inactive combined-icon controls use dimmed labels.
 The open menu's persistent **Refresh** row uses a text label aligned with the other actions, without a decorative icon. Click the row, press **⌘R**, or use its VoiceOver button action to refresh.
 
 ### Provider switcher shortcuts
+
+**Settings → General → Cycle provider** records an optional global shortcut, unset by default. With **Merge Icons**
+and **Current selection**, each press advances the collapsed icon to the next enabled provider in configured order
+and wraps after the last. Overview is never a stop; cycling starts from the provider currently shown in the icon.
+The menu stays closed and the focused app keeps focus. The shortcut does nothing with an open merged menu, stacked
+or separate icons, **Highest usage**, or **Frontmost provider app**. Clear the recorder to disable it.
 
 **Settings → General → Provider Switcher Shortcuts…** edits the same mapping as `switcherShortcuts` above.
 Defaults are `left`/`right` for `previous`/`next` and `cmd+1` through `cmd+9` for `select1` through `select9`.

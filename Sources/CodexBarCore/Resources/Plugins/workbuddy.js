@@ -75,7 +75,9 @@ defineProvider({
     };
 
     const sessionExpired = ctx.fail.authenticationExpired(
-      "WorkBuddy session expired. Sign in at www.workbuddy.cn or paste a fresh Cookie header.",
+      policy === "manual"
+        ? "WorkBuddy session expired. Sign in at www.workbuddy.cn, then replace the Cookie header in CodexBar Settings. For a saved session, choose Edit."
+        : "WorkBuddy session expired. Sign in at www.workbuddy.cn.",
     );
     const post = async (session, agent, path, body, requestTimeout = timeoutSeconds) => {
       const headers = {
@@ -110,9 +112,12 @@ defineProvider({
       if (!raw) return undefined;
       const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(raw);
       if (!match) return undefined;
-      const end = ctx.date.iso(`${match[1]}T${match[2]}+08:00`);
-      // The dashboard refreshes one second after the inclusive end time.
-      return new Date(end.getTime() + 1000);
+      try {
+        return ctx.date.iso(`${match[1]}T${match[2]}+08:00`);
+      } catch (error) {
+        void error;
+        return undefined;
+      }
     };
     // Spent grants stay in the listing until their cycle ends. The dashboard reports the lapse of the
     // grants that still carry credits, so a grant with nothing left must not bound the reward window.
@@ -182,9 +187,13 @@ defineProvider({
               const account = raw;
               if (account.CapacityUnit !== "credits") continue;
               const end = cycleEnd(account.CycleEndTime);
-              if (!end || end.getTime() <= now) continue;
+              if (!end) continue;
+              // The dashboard refreshes one second after the inclusive end time.
+              const reset = new Date(end.getTime() + 1000);
+              if (reset.getTime() <= now) continue;
               if (isFree) {
                 // Reward grants expire piecewise; the earliest grant that still holds credits bounds the window.
+                // Keep the unshifted inclusive CST end time so 23:59:59 expiries stay on that calendar day.
                 const left = creditsLeft(account.CycleCapacityRemain);
                 if (
                   account.PackageCode === benefitPackageCode &&
@@ -195,11 +204,14 @@ defineProvider({
                   rewardExpiry = end;
                 }
                 // Reward grants expire; they never supply the allowance's fallback reset.
-                if (account.PackageCode !== benefitPackageCode && (!freeReset || end.getTime() < freeReset.getTime())) {
-                  freeReset = end;
+                if (
+                  account.PackageCode !== benefitPackageCode &&
+                  (!freeReset || reset.getTime() < freeReset.getTime())
+                ) {
+                  freeReset = reset;
                 }
-              } else if (!paidReset || end.getTime() < paidReset.getTime()) {
-                paidReset = end;
+              } else if (!paidReset || reset.getTime() < paidReset.getTime()) {
+                paidReset = reset;
               }
             }
           }
@@ -223,11 +235,12 @@ defineProvider({
           agent = candidate;
           break;
         } catch (error) {
+          if (error.failureKind === "missing-credential") break;
           if (error !== sessionExpired) throw error;
+          rejected = true;
         }
       }
       if (!summary) {
-        rejected = true;
         ctx.browser.rejectCookie(domain, session);
         if (policy === "manual") break;
         continue;
@@ -244,7 +257,7 @@ defineProvider({
         if (item.CapacityUnit !== "credits") continue;
         total += amount(item.CycleTotalCapacity, "CycleTotalCapacity");
         remaining += amount(item.CycleRemainCapacity, "CycleRemainCapacity");
-        if (item.CycleFrozenCapacity !== undefined) frozen += amount(item.CycleFrozenCapacity, "CycleFrozenCapacity");
+        if (item.CycleFrozenCapacity != null) frozen += amount(item.CycleFrozenCapacity, "CycleFrozenCapacity");
       }
       // Credit groups split the same allowance by origin. Rewards are optional, so an unexpected group
       // shape must not discard the balance the dashboard shows.

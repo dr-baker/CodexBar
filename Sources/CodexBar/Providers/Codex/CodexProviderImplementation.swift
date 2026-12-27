@@ -14,17 +14,8 @@ struct CodexProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.codexUsageDataSource
-        _ = settings.codexCookieSource
-        _ = settings.codexCookieHeader
-        _ = settings.codexExternalOAuthSourcesAllowed
-    }
-
-    @MainActor
     func settingsSnapshot(context: ProviderSettingsSnapshotContext) -> ProviderSettingsSnapshotContribution? {
         .codex(context.settings.codexSettingsSnapshot(
-            tokenOverride: context.tokenOverride,
             activeSourceOverride: context.codexActiveSourceOverride))
     }
 
@@ -47,12 +38,7 @@ struct CodexProviderImplementation: ProviderImplementation {
 
     @MainActor
     func sourceMode(context: ProviderSourceModeContext) -> ProviderSourceMode {
-        switch context.settings.codexUsageDataSource {
-        case .auto: .auto
-        case .pat: .api
-        case .oauth: .oauth
-        case .cli: .cli
-        }
+        context.settings.codexUsageDataSource.providerSourceMode
     }
 
     func makeRuntime() -> (any ProviderRuntime)? {
@@ -71,14 +57,32 @@ struct CodexProviderImplementation: ProviderImplementation {
                         for: .codex)
                 }
             })
-        let batterySaverBinding = context.binding(\.openAIWebBatterySaverEnabled)
+        func toggle(
+            id: String,
+            title: String,
+            subtitle: String,
+            binding: Binding<Bool>,
+            isVisible: (() -> Bool)? = nil) -> ProviderSettingsToggleDescriptor
+        {
+            ProviderSettingsToggleDescriptor(
+                id: id,
+                title: title,
+                subtitle: subtitle,
+                binding: binding,
+                statusText: nil,
+                actions: [],
+                isVisible: isVisible,
+                onChange: nil,
+                onAppearWhenEnabled: nil)
+        }
+
         let historicalTrackingSubtitle = [
             L("Stores local Codex usage history (8 weeks) to personalize Pace predictions."),
             "[\(L("weekly_progress_work_days_title")) = \(L("Automatic"))]",
         ].joined(separator: " ")
 
         return [
-            ProviderSettingsToggleDescriptor(
+            toggle(
                 id: "codex-local-session-cost-ledger",
                 title: "Local session cost estimates",
                 subtitle: [
@@ -87,39 +91,21 @@ struct CodexProviderImplementation: ProviderImplementation {
                     "Uses locally cached or bundled model prices without making a network request.",
                     "This provider-specific toggle does not enable cost summaries for other providers.",
                 ].joined(separator: " "),
-                binding: context.binding(\.codexLocalSessionCostLedgerEnabled),
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                binding: context.binding(\.codexLocalSessionCostLedgerEnabled)),
+            toggle(
                 id: "codex-historical-tracking",
                 title: "Historical tracking",
                 subtitle: historicalTrackingSubtitle,
-                binding: context.binding(\.historicalTrackingEnabled),
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                binding: context.binding(\.historicalTrackingEnabled)),
+            toggle(
                 id: "codex-openai-web-extras",
                 title: "OpenAI web extras",
                 subtitle: [
                     "Optional.",
                     "Turn this on to show code review, usage breakdown, and credits history via chatgpt.com.",
                 ].joined(separator: " "),
-                binding: extrasBinding,
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                binding: extrasBinding),
+            toggle(
                 id: "codex-external-oauth-sources",
                 title: "External Codex OAuth sources",
                 subtitle: [
@@ -127,27 +113,16 @@ struct CodexProviderImplementation: ProviderImplementation {
                     "CodexBar never refreshes or writes those external credentials.",
                     "Off by default because this shares another app's OAuth session with Codex usage requests.",
                 ].joined(separator: " "),
-                binding: context.binding(\.codexExternalOAuthSourcesAllowed),
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                binding: context.binding(\.codexExternalOAuthSourcesAllowed)),
+            toggle(
                 id: "codex-openai-web-battery-saver",
                 title: "OpenAI web battery saver",
                 subtitle: [
                     "Limits background chatgpt.com refreshes to reduce battery and network usage.",
                     "Dashboard extras may stay stale until you refresh them manually.",
                 ].joined(separator: " "),
-                binding: batterySaverBinding,
-                statusText: nil,
-                actions: [],
-                isVisible: { context.settings.openAIWebAccessEnabled },
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
+                binding: context.binding(\.openAIWebBatterySaverEnabled),
+                isVisible: { context.settings.openAIWebAccessEnabled }),
         ]
     }
 
@@ -214,43 +189,6 @@ struct CodexProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func appendUsageMenuEntries(context: ProviderMenuUsageContext, entries: inout [ProviderMenuEntry]) {
-        guard context.settings.showOptionalCreditsAndExtraUsage,
-              context.metadata.supportsCredits
-        else { return }
-
-        if let credits = CodexExtraUsageCost.creditsForDisplay(
-            context.store.credits,
-            attached: context.snapshot?.providerCost)
-        {
-            if let remaining = credits.displayRemaining {
-                entries.append(.text(
-                    String(format: L("credits_remaining"), UsageFormatter.creditsString(from: remaining)),
-                    .primary))
-            } else {
-                entries.append(.text("\(L("Credits")) · \(L("Balance")): \(L("Unavailable"))", .secondary))
-            }
-            if let limit = credits.codexCreditLimit {
-                var parts = [
-                    L("%@ used", UsageFormatter.creditsNumberString(from: limit.used)),
-                ]
-                if let resetsAt = limit.resetsAt {
-                    parts.append(L("resets %@", UsageFormatter.resetDescription(from: resetsAt)))
-                }
-                entries.append(.text(parts.joined(separator: " · "), .secondary))
-            }
-            if let latest = credits.events.first {
-                entries.append(.text(
-                    String(format: L("last_spend"), UsageFormatter.creditEventSummary(latest)),
-                    .secondary))
-            }
-        } else {
-            let hint = context.store.userFacingLastCreditsError ?? context.metadata.creditsHint
-            entries.append(.text(hint, .secondary))
-        }
-    }
-
-    @MainActor
     func loginMenuAction(context _: ProviderMenuLoginContext)
         -> (label: String, action: MenuDescriptor.MenuAction)?
     {
@@ -283,7 +221,7 @@ struct CodexProviderImplementation: ProviderImplementation {
         hidePersonalInfo: Bool,
         isInteractionBlocked: Bool) -> [MenuDescriptor.SubmenuItem]
     {
-        let ordinals = CodexAccountSwitcherLabeling.ordinals(for: projection.visibleAccounts)
+        let ordinals = hidePersonalInfo ? CodexAccountSwitcherLabeling.ordinals(for: projection.visibleAccounts) : [:]
         let submenuItems = projection.visibleAccounts.map { account in
             let isChecked = account.id == projection.liveVisibleAccountID
             let isEnabled = !isInteractionBlocked &&
@@ -297,7 +235,7 @@ struct CodexProviderImplementation: ProviderImplementation {
                 isEnabled: isEnabled,
                 isChecked: isChecked)
         }
-        guard submenuItems.count > 1 || submenuItems.contains(where: { $0.isEnabled && $0.action != nil }) else {
+        guard submenuItems.count > 1 || submenuItems.contains(where: \.isEnabled) else {
             return []
         }
         return submenuItems

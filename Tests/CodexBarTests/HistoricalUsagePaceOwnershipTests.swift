@@ -5,6 +5,22 @@ import Testing
 
 extension HistoricalUsagePaceTests {
     @Test
+    @MainActor
+    func `unchanged weekly history publishes one pace revision`() async throws {
+        let history = HistoricalUsageHistoryStore(fileURL: Self.makeTempURL())
+        let store = try Self.makeUsageStoreForHistoricalTests(
+            suite: "HistoricalUsagePaceTests-unchanged", historicalUsageHistoryStore: history)
+        let key = store.codexOwnershipContext().canonicalKey
+        await Self.recordCompleteWeek(into: history, resetsAt: Date(), accountKey: key)
+
+        await store.refreshHistoricalDatasetIfNeeded()
+        await store.refreshHistoricalDatasetIfNeeded()
+
+        #expect(store.codexHistoricalDataset?.weeks.count == 1)
+        #expect(store.historicalPaceRevision == 1)
+    }
+
+    @Test
     func `history store ownership aware load aliases legacy email hash into canonical email hash`() async {
         let fileURL = Self.makeTempURL()
         let store = HistoricalUsageHistoryStore(fileURL: fileURL)
@@ -35,20 +51,12 @@ extension HistoricalUsagePaceTests {
         let otherCanonicalKey = CodexHistoryOwnership.canonicalKey(for: .providerAccount(id: "acct-other"))
 
         await Self.recordCompleteWeek(into: store, resetsAt: resetsAt, accountKey: nil)
-        _ = await store.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 12,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+        await store.recordCodexWeekly(
+            window: paceWindow(12, minutes: 10080, resetsAt: resetsAt),
             sampledAt: resetsAt.addingTimeInterval(-(10080 * 60)),
             accountKey: targetLegacyEmailHash)
-        _ = await store.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 18,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+        await store.recordCodexWeekly(
+            window: paceWindow(18, minutes: 10080, resetsAt: resetsAt),
             sampledAt: resetsAt.addingTimeInterval(-(10080 * 60) + 60),
             accountKey: otherCanonicalKey)
 
@@ -71,12 +79,8 @@ extension HistoricalUsagePaceTests {
         let canonicalKey = CodexHistoryOwnership.canonicalEmailHashKey(for: normalizedEmail)
 
         await Self.recordCompleteWeek(into: store, resetsAt: resetsAt, accountKey: nil)
-        _ = await store.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 12,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+        await store.recordCodexWeekly(
+            window: paceWindow(12, minutes: 10080, resetsAt: resetsAt),
             sampledAt: resetsAt.addingTimeInterval(-(10080 * 60)),
             accountKey: legacyEmailHash)
 
@@ -102,20 +106,12 @@ extension HistoricalUsagePaceTests {
             CodexHistoryOwnership.canonicalKey(for: .providerAccount(id: "acct-other")))
 
         await Self.recordCompleteWeek(into: store, resetsAt: resetsAt, accountKey: nil)
-        _ = await store.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 12,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+        await store.recordCodexWeekly(
+            window: paceWindow(12, minutes: 10080, resetsAt: resetsAt),
             sampledAt: resetsAt.addingTimeInterval(-(10080 * 60)),
             accountKey: legacyEmailHash)
-        _ = await store.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 18,
-                windowMinutes: 10080,
-                resetsAt: laterResetsAt,
-                resetDescription: nil),
+        await store.recordCodexWeekly(
+            window: paceWindow(18, minutes: 10080, resetsAt: laterResetsAt),
             sampledAt: laterResetsAt.addingTimeInterval(-(10080 * 60)),
             accountKey: otherCanonicalKey)
 
@@ -150,12 +146,8 @@ extension HistoricalUsagePaceTests {
         let managedCanonicalKey = CodexHistoryOwnership.canonicalEmailHashKey(for: managedAccount.email)
 
         await Self.recordCompleteWeek(into: historyStore, resetsAt: resetsAt, accountKey: nil)
-        _ = await historyStore.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 12,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+        await historyStore.recordCodexWeekly(
+            window: paceWindow(12, minutes: 10080, resetsAt: resetsAt),
             sampledAt: resetsAt.addingTimeInterval(-(10080 * 60)),
             accountKey: managedLegacyEmailHash)
 
@@ -255,12 +247,8 @@ extension HistoricalUsagePaceTests {
         let managedCanonicalKey = CodexHistoryOwnership.canonicalEmailHashKey(for: activeManagedAccount.email)
 
         await Self.recordCompleteWeek(into: historyStore, resetsAt: resetsAt, accountKey: nil)
-        _ = await historyStore.recordCodexWeekly(
-            window: RateWindow(
-                usedPercent: 12,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+        await historyStore.recordCodexWeekly(
+            window: paceWindow(12, minutes: 10080, resetsAt: resetsAt),
             sampledAt: resetsAt.addingTimeInterval(-(10080 * 60)),
             accountKey: managedLegacyEmailHash)
 
@@ -393,7 +381,6 @@ extension HistoricalUsagePaceTests {
         let records = try await Self.waitForHistoricalWrite(
             store: store,
             at: historyFileURL,
-            minimumCount: 1,
             expectedAccountKey: expectedKey)
 
         #expect(records.last?.accountKey == expectedKey)
@@ -422,7 +409,6 @@ extension HistoricalUsagePaceTests {
         let records = try await Self.waitForHistoricalWrite(
             store: store,
             at: historyFileURL,
-            minimumCount: 1,
             expectedAccountKey: expectedKey)
 
         #expect(records.last?.accountKey == expectedKey)

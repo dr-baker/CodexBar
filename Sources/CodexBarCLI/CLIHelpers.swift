@@ -54,10 +54,6 @@ extension CodexBarCLI {
         return .custom(enabled)
     }
 
-    static func decodeFormat(from values: ParsedValues) -> OutputFormat {
-        CLIOutputPreferences.resolveOutputFormat(from: values).format
-    }
-
     static func decodeTokenAccountSelection(from values: ParsedValues) throws -> TokenAccountCLISelection {
         let label = values.options["account"]?.last
         let rawIndex = values.options["accountIndex"]?.last
@@ -219,28 +215,7 @@ extension CodexBarCLI {
     }
 
     static func weeklyProgressWorkDaysFromDefaults() -> Int? {
-        let domains = [
-            "com.steipete.codexbar",
-            "com.steipete.codexbar.debug",
-        ]
-        for domain in domains {
-            #if os(macOS)
-            let cfDomain = domain as CFString
-            CFPreferencesSynchronize(cfDomain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
-            if let cfValue = CFPreferencesCopyValue(
-                "weeklyProgressWorkDays" as CFString,
-                cfDomain,
-                kCFPreferencesCurrentUser,
-                kCFPreferencesAnyHost) as? Int
-            {
-                return cfValue
-            }
-            #endif
-            if let value = UserDefaults(suiteName: domain)?.object(forKey: "weeklyProgressWorkDays") as? Int {
-                return value
-            }
-        }
-        return UserDefaults.standard.object(forKey: "weeklyProgressWorkDays") as? Int
+        self.valueFromAppDefaults("weeklyProgressWorkDays")
     }
 
     /// The app's "Hide personal information" privacy toggle. Read per request so the
@@ -326,34 +301,7 @@ extension CodexBarCLI {
         now: Date = Date()) -> OpenAIDashboardSnapshot?
     {
         guard let cache = OpenAIDashboardCacheStore.load() else { return nil }
-        let snapshot: OpenAIDashboardSnapshot = if cache.snapshot.dailyBreakdown.isEmpty,
-                                                   !cache.snapshot.creditEvents.isEmpty
-        {
-            OpenAIDashboardSnapshot(
-                signedInEmail: cache.snapshot.signedInEmail,
-                accountID: cache.snapshot.accountID,
-                codeReviewRemainingPercent: cache.snapshot.codeReviewRemainingPercent,
-                codeReviewLimit: cache.snapshot.codeReviewLimit,
-                creditEvents: cache.snapshot.creditEvents,
-                dailyBreakdown: OpenAIDashboardSnapshot.makeDailyBreakdown(
-                    from: cache.snapshot.creditEvents,
-                    maxDays: 30),
-                usageBreakdown: cache.snapshot.usageBreakdown,
-                creditsPurchaseURL: cache.snapshot.creditsPurchaseURL,
-                primaryLimit: cache.snapshot.primaryLimit,
-                secondaryLimit: cache.snapshot.secondaryLimit,
-                extraRateWindows: cache.snapshot.extraRateWindows,
-                creditsRemaining: cache.snapshot.creditsRemaining,
-                creditsAvailable: cache.snapshot.creditsAvailable,
-                balanceIsWorkspace: cache.snapshot.balanceIsWorkspace,
-                codexCreditLimit: cache.snapshot.codexCreditLimit,
-                accountPlan: cache.snapshot.accountPlan,
-                subscriptionExpiresAt: cache.snapshot.subscriptionExpiresAt,
-                subscriptionRenewsAt: cache.snapshot.subscriptionRenewsAt,
-                updatedAt: cache.snapshot.updatedAt)
-        } else {
-            cache.snapshot
-        }
+        let snapshot = cache.snapshot.fillingMissingDailyBreakdown()
 
         let input = CodexCLIDashboardAuthorityContext.makeCachedDashboardInput(
             dashboard: snapshot,
@@ -446,46 +394,18 @@ extension CodexBarCLI {
         }
     }
 
-    static func printAntigravityPlanInfo(_ info: AntigravityPlanInfoSummary) {
-        let fields: [(String, String?)] = [
-            ("planName", info.planName),
-            ("planDisplayName", info.planDisplayName),
-            ("displayName", info.displayName),
-            ("productName", info.productName),
-            ("planShortName", info.planShortName),
-        ]
-        self.writeStderr("Antigravity plan info:\n")
-        for (label, value) in fields {
-            guard let value, !value.isEmpty else { continue }
-            self.writeStderr("  \(label): \(value)\n")
-        }
-    }
-
     static func loadConfig(output: CLIOutputPreferences) -> CodexBarConfig {
-        let store = CodexBarConfigStore()
         do {
-            if let existing = try store.load() {
-                return existing
-            }
-            return CodexBarConfig.makeDefault()
+            return try CodexBarConfigStore().load() ?? CodexBarConfig.makeDefault()
         } catch {
             if output.usesJSONOutput {
-                let payload = ProviderPayload(
-                    providerID: "cli",
-                    account: nil,
-                    version: nil,
-                    source: "cli",
-                    status: nil,
-                    usage: nil,
-                    credits: nil,
-                    antigravityPlanInfo: nil,
-                    openaiDashboard: nil,
-                    error: self.makeErrorPayload(code: .failure, message: error.localizedDescription, kind: .config))
+                let payload = self.makeCLIErrorProviderPayload(
+                    message: error.localizedDescription, code: .failure, kind: .config)
                 self.printProviderPayloads([payload], output: output)
             } else {
                 self.writeStderr("Error: \(error.localizedDescription)\n")
             }
-            Self.platformExit(ExitCode.failure.rawValue)
+            platformExit(ExitCode.failure.rawValue)
         }
     }
 }
@@ -501,51 +421,3 @@ struct CLIArgumentError: LocalizedError {
         self.message
     }
 }
-
-#if DEBUG
-extension CodexBarCLI {
-    static func _usageSignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(UsageOptions()).flattened()
-    }
-
-    static func _costSignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(CostOptions()).flattened()
-    }
-
-    static func _cacheSignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(CacheOptions()).flattened()
-    }
-
-    static func _diagnoseSignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(DiagnoseOptions()).flattened()
-    }
-
-    static func _configSetAPIKeySignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(ConfigSetAPIKeyOptions()).flattened()
-    }
-
-    static func _configDumpSignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(ConfigDumpOptions()).flattened()
-    }
-
-    static func _configProviderToggleSignatureForTesting() -> CommandSignature {
-        CommandSignature.describe(ConfigProviderToggleOptions()).flattened()
-    }
-
-    static func _decodeFormatForTesting(from values: ParsedValues) -> OutputFormat {
-        self.decodeFormat(from: values)
-    }
-
-    static func _decodeCostGroupByForTesting(from values: ParsedValues) -> CostGroupBy {
-        self.decodeCostGroupBy(from: values)
-    }
-
-    static func _decodeWebTimeoutForTesting(from values: ParsedValues) throws -> TimeInterval? {
-        try self.decodeWebTimeout(from: values)
-    }
-
-    static func _decodeSourceModeForTesting(from values: ParsedValues) -> ProviderSourceMode? {
-        self.decodeSourceMode(from: values)
-    }
-}
-#endif

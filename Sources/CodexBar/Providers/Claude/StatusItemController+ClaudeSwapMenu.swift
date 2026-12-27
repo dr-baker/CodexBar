@@ -7,16 +7,15 @@ extension StatusItemController {
         captureMenu: NSMenu,
         context: MenuCardContext)
     {
-        defer { self.addAccountAgnosticCostMenuSection(to: menu, context: context) }
-        let accounts = self.store.claudeSwapAccountSnapshots
+        defer {
+            self.addAccountAgnosticCostMenuSection(to: menu, context: context) { self.addClaudeCostBuckets(to: $0) }
+        }
         guard let display = self.store.claudeSwapMenuDisplay(
             for: .claude, inspectedAccountID: self.claudeSwapInspectedAccountID)
         else { return }
-        // tcr picks the account for each request, so it never switches and never reports an active account.
-        // Keyed on the rows being drawn, not the setting, so a list read before a source change keeps its wording.
-        let readsFromTcr = accounts.contains { ClaudeSwapAccountSource(identitySource: $0.id.source) == .tcr }
+        let accounts = display.accounts
         if display.showsSwitcher {
-            let headingTitle = readsFromTcr ? L("Claude accounts in tcr") : L("Switch Claude Code account")
+            let headingTitle = display.readsFromTcr ? L("Claude accounts in tcr") : L("Switch Claude Code account")
             let switcherHeading = NSMenuItem(title: headingTitle, action: nil, keyEquivalent: "")
             switcherHeading.isEnabled = false
             menu.addItem(switcherHeading)
@@ -31,7 +30,7 @@ extension StatusItemController {
             item.isEnabled = false
             menu.addItem(item)
             menu.addItem(.separator())
-            if !readsFromTcr, !accounts.contains(where: \.isActive) {
+            if !display.readsFromTcr, !accounts.contains(where: \.isActive) {
                 let notice = NSMenuItem(title: L("No active account"), action: nil, keyEquivalent: "")
                 notice.isEnabled = false
                 menu.addItem(notice)
@@ -52,7 +51,20 @@ extension StatusItemController {
                     to: menu,
                     captureMenu: captureMenu,
                     context: context)
-            } else if self.addStorageMenuCardSection(to: menu, provider: .claude, width: context.menuWidth) {
+                return
+            }
+        }
+        if let model = self.store.claudeCurrentLoginCard(for: display) {
+            menu.addItem(self.makeMenuCardItem(
+                UsageMenuCardView(model: model, width: context.menuWidth),
+                id: "menuCard-current",
+                width: context.menuWidth,
+                heightCacheFingerprint: model.heightFingerprint(section: "card"),
+                containsInteractiveControls: true))
+            menu.addItem(.separator())
+        }
+        if display.showsSwitcher {
+            if self.addStorageMenuCardSection(to: menu, provider: .claude, width: context.menuWidth) {
                 menu.addItem(.separator())
             }
             return
@@ -77,6 +89,34 @@ extension StatusItemController {
             to: menu,
             captureMenu: captureMenu,
             context: context)
+    }
+
+    private func addClaudeCostBuckets(to menu: NSMenu) {
+        guard self.settings.isCostUsageEffectivelyEnabled(for: .claude),
+              let snapshot = self.store.tokenSnapshot(for: .claude),
+              !self.settings.claudeSwapCostDeclarations.isEmpty else { return }
+        var buckets = [(ClaudeCostDeclaration.shared, L("Shared")), (ClaudeCostDeclaration.unassigned, L("Unassigned"))]
+        for (index, declaration) in self.settings.claudeSwapCostDeclarations.enumerated() {
+            let label = ClaudeSwapAccountMenuDisplay.costAccountLabel(
+                for: declaration.accountKey,
+                ordinal: index + 1,
+                accounts: self.store.claudeSwapAccountSnapshots,
+                hidePersonalInfo: self.settings.hidePersonalInfo)
+            buckets.append((declaration.accountKey, label))
+        }
+        for (key, label) in buckets {
+            guard let cost = snapshot.claudeAccountCost(
+                for: key, calendar: self.settings.costUsageBucketCalendar) else { continue }
+            let amount = cost.last30DaysCostUSD.map {
+                "≈ " + UsageFormatter.convertedCostString(
+                    $0, preferredCurrency: self.settings.preferredCurrencyCode, providerCurrency: cost.currencyCode)
+            } ?? L("Unavailable")
+            let period = cost.historyLabel.map { L($0) } ?? CostHistoryChartMenuView.windowLabel(days: cost.historyDays)
+            let item = NSMenuItem(title: "\(label): \(amount) · \(period)", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            item.toolTip = L(UsageFormatter.costEstimateHint)
+            menu.addItem(item)
+        }
     }
 
     func resetClaudeSwapAccountInspection() {

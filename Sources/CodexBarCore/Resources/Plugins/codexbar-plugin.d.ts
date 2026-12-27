@@ -64,6 +64,10 @@ interface CodexBarCostUsageEntry {
   date: string;
   inputTokens: number;
   outputTokens: number;
+  /** Subset of inclusive inputTokens served from cache; absent/null means unknown. */
+  cacheReadTokens?: number | null;
+  /** Subset of inclusive inputTokens written to cache; read + write must not exceed inputTokens. */
+  cacheWriteTokens?: number | null;
   /** Independent reported count; may exceed outputTokens and is not added to input + output totals. */
   reasoningTokens?: number | null;
   requests: number;
@@ -250,6 +254,11 @@ type CodexBarPOSTOptions = CodexBarHTTPRequestOptions &
 
 interface CodexBarPluginContext {
   readonly http: {
+    /** Throw a classified failure for a non-2xx response. Supply authError to handle 401 and 403 alike. */
+    checkStatus(
+      status: number,
+      options?: { only200?: boolean; authError?: Error; message?: string; rateLimitMessage?: string },
+    ): void;
     getWithOptional(
       url: string,
       optional: string | (CodexBarPOSTOptions & { url: string; method: "POST" }),
@@ -316,6 +325,7 @@ interface CodexBarPluginContext {
     decode<T = unknown>(token: string): T;
   };
   log(...values: unknown[]): void;
+  finiteNumber(value: unknown): number | undefined;
   pct(used: number, limit: number): number;
   amountFromPercent(percent: number, limit: number): number;
   isDetailLabel(value: unknown): boolean;

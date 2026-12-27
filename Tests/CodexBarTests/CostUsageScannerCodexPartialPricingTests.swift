@@ -22,7 +22,6 @@ struct CostUsageScannerCodexPartialPricingTests {
         #expect(entry.unpricedRequestCount == 1)
         #expect(entry.coverageCounts.priced == 1)
         #expect(entry.coverageCounts.unpriced == 1)
-        #expect(entry.coverageCounts.coverageRatio == 0.5)
         #expect(report.summary?.totalCostUSD == 2.5)
         #expect(report.hourly.compactMap(\.costUSD).reduce(0, +) == 2.5)
         #expect(report.quotaSlices.compactMap(\.costUSD).reduce(0, +) == 2.5)
