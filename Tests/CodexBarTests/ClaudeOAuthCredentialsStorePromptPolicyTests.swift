@@ -20,9 +20,9 @@ struct ClaudeOAuthCredentialsStorePromptPolicyTests {
 
         let domain = "ClaudeOAuthPromptPolicyIsolationTests.\(UUID().uuidString)"
         let key = "claudeOAuthKeychainPromptMode"
-        let defaults = try #require(UserDefaults(suiteName: domain))
+        let defaults = try #require(UserDefaults(testSuite: domain))
         defer {
-            defaults.removePersistentDomain(forName: domain)
+            defaults.removeTestDomain(forName: domain)
             defaults.synchronize()
         }
         defaults.set(ClaudeOAuthKeychainPromptMode.never.rawValue, forKey: key)

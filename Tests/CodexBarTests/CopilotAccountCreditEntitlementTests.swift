@@ -62,8 +62,8 @@ struct CopilotAccountCreditEntitlementTests {
     @Test
     func `account credit entitlements persist through the config store`() throws {
         let suite = "CopilotAccountCreditEntitlementTests-persistence"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let configStore = testConfigStore(suiteName: suite)
         let first = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
 
@@ -86,8 +86,8 @@ struct CopilotAccountCreditEntitlementTests {
         suiteName: String = "CopilotAccountCreditEntitlementTests")
         -> SettingsStore
     {
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        let defaults = UserDefaults(testSuite: suiteName)!
+        defaults.removeTestDomain(forName: suiteName)
         defaults.set(false, forKey: "debugDisableKeychainAccess")
         return Self.makeSettingsStore(
             userDefaults: defaults,

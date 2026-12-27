@@ -358,7 +358,7 @@ struct LocalizationLanguageCatalogTests {
                 storedAppLanguage: "ja",
                 defaults: defaults)
 
-            #expect(defaults.persistentDomain(forName: suiteName)?["AppleLanguages"] == nil)
+            #expect(defaults.persistentDomain(forName: UserDefaults.testDomain(suiteName))?["AppleLanguages"] == nil)
         }
     }
 
@@ -980,9 +980,9 @@ extension LocalizationLanguageCatalogTests {
         _ body: (UserDefaults, String) -> Void)
     {
         let suiteName = "LocalizationLanguageCatalogTests.\(testName).\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = UserDefaults(testSuite: suiteName)!
+        defaults.removeTestDomain(forName: suiteName)
+        defer { defaults.removeTestDomain(forName: suiteName) }
         body(defaults, suiteName)
     }
 }

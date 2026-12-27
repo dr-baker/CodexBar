@@ -29,8 +29,8 @@ struct CodexBusinessSwitcherTests {
     @Test
     func `codex switcher falls back to business monthly credit remaining`() throws {
         let suite = "CodexBusinessSwitcherTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),

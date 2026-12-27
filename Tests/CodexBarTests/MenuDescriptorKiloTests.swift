@@ -8,8 +8,8 @@ struct MenuDescriptorKiloTests {
     @Test
     func `kilo credits detail does not render as reset line`() throws {
         let suite = "MenuDescriptorKiloTests-kilo-detail"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -60,8 +60,8 @@ struct MenuDescriptorKiloTests {
     @Test
     func `kilo pass detail keeps reset line when reset date exists`() throws {
         let suite = "MenuDescriptorKiloTests-kilo-pass-reset"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -116,8 +116,8 @@ struct MenuDescriptorKiloTests {
     @Test
     func `kilo auto top up only renders activity without plan label`() throws {
         let suite = "MenuDescriptorKiloTests-kilo-activity-only"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,

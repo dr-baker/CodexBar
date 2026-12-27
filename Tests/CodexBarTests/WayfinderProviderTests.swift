@@ -22,8 +22,8 @@ struct WayfinderProviderTests {
     @MainActor
     func `dashboard follows saved gateway instead of the descriptor default`() throws {
         let suite = "WayfinderProviderTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defer { defaults.removeTestDomain(forName: suite) }
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),

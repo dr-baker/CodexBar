@@ -92,7 +92,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
     func `testing startup without an injected history store skips disk loading`() {
         let suiteName = "UsageStorePlanUtilizationAsyncLoad-default-test-\(UUID().uuidString)"
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
 
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -119,7 +119,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
                 entries: [planEntry(at: Date(timeIntervalSince1970: 1_700_000_000), usedPercent: 42)])],
             accounts: [:])])
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
 
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -140,7 +140,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
         let gate = PlanUtilizationHistoryLoadGate()
         let historyStore = testPlanUtilizationHistoryStore(suiteName: suiteName, reset: false)
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings // silence unused
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -173,7 +173,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
             accounts: [:])
         historyStore.save([.codex: buckets])
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -210,7 +210,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
             unscoped: [series],
             accounts: [:])])
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -234,7 +234,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
         let gate = PlanUtilizationHistoryLoadGate()
         let historyStore = testPlanUtilizationHistoryStore(suiteName: suiteName, reset: true)
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -264,7 +264,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
         let badURL = directoryURL.appendingPathComponent("codex.json")
         try? Data("{not valid json".utf8).write(to: badURL)
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -304,7 +304,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
             accounts: [accountKey: [codexSession, claudeWeekly]])
         historyStore.save([.codex: buckets, .claude: buckets])
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
         let store = UsageStore(
             fetcher: UsageFetcher(),
@@ -339,7 +339,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
                 entries: [planEntry(at: oldCapture, usedPercent: 20)])],
             accounts: [:])])
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         let store = UsageStore(
             fetcher: UsageFetcher(),
             browserDetection: BrowserDetection(cacheTTL: 0),
@@ -414,7 +414,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
         let payload = Self.makeSyntheticHistoryPayload(entriesPerProvider: 50000)
         try? payload.write(to: bigURL)
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
 
         let store = UsageStore(
@@ -441,7 +441,7 @@ struct UsageStorePlanUtilizationAsyncLoadTests {
         let gate = PlanUtilizationHistoryLoadGate()
         let historyStore = testPlanUtilizationHistoryStore(suiteName: suiteName, reset: true)
         let settings = Self.makeSettings(suiteName: suiteName)
-        defer { UserDefaults().removePersistentDomain(forName: suiteName) }
+        defer { UserDefaults().removeTestDomain(forName: suiteName) }
         _ = settings
         let store = UsageStore(
             fetcher: UsageFetcher(),

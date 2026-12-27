@@ -494,7 +494,7 @@ struct ClaudeOAuthCredentialsStoreNeverPromptCacheTests {
 
     @Test
     func `shared tombstone propagates across process boundaries`() throws {
-        let domain = "ClaudeOAuthPendingCacheTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -533,7 +533,7 @@ struct ClaudeOAuthCredentialsStoreNeverPromptCacheTests {
 
     @Test(arguments: [false, true])
     func `newer tombstone survives an older cache transaction`(initiallyPending: Bool) throws {
-        let domain = "ClaudeOAuthPendingCacheRaceTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -567,7 +567,7 @@ struct ClaudeOAuthCredentialsStoreNeverPromptCacheTests {
 
     @Test
     func `legacy boolean tombstone remains pending until cache resolution`() throws {
-        let domain = "ClaudeOAuthPendingCacheLegacyTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -593,7 +593,7 @@ struct ClaudeOAuthCredentialsStoreNeverPromptCacheTests {
 
     @Test
     func `cache transaction fails closed when its lock is unavailable`() throws {
-        let domain = "ClaudeOAuthPendingCacheLockFailureTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

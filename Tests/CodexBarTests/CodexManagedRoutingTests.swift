@@ -767,8 +767,8 @@ struct CodexManagedRoutingTests {
     }
 
     private func makeSettingsStore(suite: String) -> SettingsStore {
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(testSuite: suite)!
+        defaults.removeTestDomain(forName: suite)
         let configStore = testConfigStore(suiteName: suite)
         return SettingsStore(
             userDefaults: defaults,

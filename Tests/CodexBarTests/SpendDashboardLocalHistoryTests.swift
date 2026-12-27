@@ -85,7 +85,7 @@ struct SpendDashboardLocalHistoryTests {
 
         for state in [SpendSourcePublication.State.unavailable, .confirmedEmpty] {
             let suiteName = "SpendDashboardLocalHistoryTests-\(UUID().uuidString)"
-            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            let defaults = try #require(UserDefaults(testSuite: suiteName))
             let unavailableSourceIDs: Set<String> = state == .unavailable ? [sourceID] : []
             let confirmedEmptySourceIDs: Set<String> = state == .confirmedEmpty ? [sourceID] : []
             let controller = SpendDashboardController(
@@ -114,7 +114,7 @@ struct SpendDashboardLocalHistoryTests {
             #expect(source.state == state)
             #expect(controller.publication.subscriptionCount(providerScope: [.pi]) == 0)
             controller.stop()
-            defaults.removePersistentDomain(forName: suiteName)
+            defaults.removeTestDomain(forName: suiteName)
         }
     }
 }

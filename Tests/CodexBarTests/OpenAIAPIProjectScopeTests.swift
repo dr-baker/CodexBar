@@ -60,8 +60,8 @@ struct OpenAIAPIProjectScopeTests {
 
     @MainActor
     private static func makeSettingsStore(suite: String) -> SettingsStore {
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(testSuite: suite)!
+        defaults.removeTestDomain(forName: suite)
 
         return SettingsStore(
             userDefaults: defaults,

@@ -156,8 +156,8 @@ struct StatusMenuCodexCostHistoryRefreshTests {
 
     private static func makeSettings() -> SettingsStore {
         let suite = "StatusMenuCodexCostHistoryRefreshTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(testSuite: suite)!
+        defaults.removeTestDomain(forName: suite)
         return SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),

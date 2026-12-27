@@ -27,8 +27,8 @@ struct AugmentProviderRuntimeTests {
     @Test
     func `repeated stop only reports a running keepalive once`() throws {
         let suite = "AugmentProviderRuntimeTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),

@@ -22,7 +22,7 @@ struct ClaudeOAuthApplicationDefaultsTests {
     @Test
     func `child process keeps using the application suite`() throws {
         let suiteDomain = "ClaudeOAuthApplicationDefaultsTests.\(UUID().uuidString)"
-        let suite = try #require(UserDefaults(suiteName: suiteDomain))
+        let suite = try #require(UserDefaults(testSuite: suiteDomain))
         var requestedDomains: [String] = []
 
         let defaults = ClaudeOAuthApplicationDefaults.resolve(

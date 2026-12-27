@@ -1199,8 +1199,8 @@ extension UsageStoreCoverageTests {
         syntheticTokenStore: any SyntheticTokenStoring = NoopSyntheticTokenStore())
         -> SettingsStore
     {
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(testSuite: suite)!
+        defaults.removeTestDomain(forName: suite)
         let configStore = testConfigStore(suiteName: suite)
 
         let settings = SettingsStore(

@@ -89,8 +89,8 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
     @Test
     func `stored consent defaults to off and honors an explicit opt in`() throws {
         let suiteName = "codexbar-consent-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try #require(UserDefaults(testSuite: suiteName))
+        defer { defaults.removeTestDomain(forName: suiteName) }
 
         #expect(ClaudeOAuthDirectKeychainReadConsent.isGranted(userDefaults: defaults) == false)
         defaults.set(true, forKey: ClaudeOAuthDirectKeychainReadConsent.userDefaultsKey)
@@ -177,8 +177,8 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
     @MainActor
     func `revoking consent drops codexbar cached claude credentials and reroutes to the cli fallback`() throws {
         let suite = "codexbar-consent-revocation-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defer { defaults.removeTestDomain(forName: suite) }
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),
@@ -227,8 +227,8 @@ struct ClaudeOAuthDirectKeychainReadConsentTests {
     @MainActor
     func `revoking consent retires cached credentials for every claude config profile`() throws {
         let suite = "codexbar-consent-multi-profile-revocation-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defer { defaults.removeTestDomain(forName: suite) }
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),

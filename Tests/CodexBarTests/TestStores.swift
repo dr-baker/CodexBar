@@ -12,7 +12,7 @@ final class InMemoryUserDefaults: UserDefaults, @unchecked Sendable {
 
     init(values: [String: Any] = [:]) {
         self.values = values
-        super.init(suiteName: "InMemoryUserDefaults-\(UUID().uuidString)")!
+        super.init(suiteName: UserDefaults.testDomain(UUID().uuidString))!
     }
 
     override func object(forKey defaultName: String) -> Any? {
@@ -199,6 +199,24 @@ private let testConfigStoreProcessRoot = FileManager.default.temporaryDirectory
     .appendingPathComponent("codexbar-tests", isDirectory: true)
     .appendingPathComponent(UUID().uuidString, isDirectory: true)
 
+extension UserDefaults {
+    // macOS treats an absolute suite name as a plist path without the extension.
+    // This is undocumented. Keep it in tests, since clearing a named domain still
+    // leaves an empty plist in ~/Library/Preferences.
+    static func testDomain(_ name: String) -> String {
+        let component = name.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
+        return testConfigStoreProcessRoot.appendingPathComponent("defaults-\(component)").path
+    }
+
+    convenience init?(testSuite name: String) {
+        self.init(suiteName: UserDefaults.testDomain(name))
+    }
+
+    func removeTestDomain(forName name: String) {
+        self.removePersistentDomain(forName: UserDefaults.testDomain(name))
+    }
+}
+
 func testConfigStore(suiteName: String, reset: Bool = true) -> CodexBarConfigStore {
     let sanitized = suiteName.replacingOccurrences(of: "/", with: "-")
     let base = testConfigStoreProcessRoot
@@ -232,10 +250,10 @@ func testSettingsStore(
     prepareDefaults: ((UserDefaults) -> Void)? = nil) -> SettingsStore
 {
     let isolatedSuiteName = "\(suiteName)-\(UUID().uuidString)"
-    guard let defaults = userDefaults ?? UserDefaults(suiteName: isolatedSuiteName) else {
+    guard let defaults = userDefaults ?? UserDefaults(testSuite: isolatedSuiteName) else {
         preconditionFailure("Could not create test defaults suite")
     }
-    defaults.removePersistentDomain(forName: isolatedSuiteName)
+    defaults.removeTestDomain(forName: isolatedSuiteName)
     prepareDefaults?(defaults)
     let configStore = testConfigStore(suiteName: isolatedSuiteName)
     if let config {

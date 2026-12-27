@@ -229,8 +229,8 @@ struct CodexBarConfigMigratorTests {
     @MainActor
     func `settings applies stored keychain policy before legacy migration`(disabled: Bool) throws {
         let suite = "CodexBarConfigMigratorTests-keychain-startup-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defer { defaults.removeTestDomain(forName: suite) }
         defaults.set(disabled, forKey: "debugDisableKeychainAccess")
 
         let previousOverride = KeychainAccessGate.currentOverrideForTesting
@@ -271,9 +271,9 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy Moonshot key is bound to its selected region`() throws {
         let suite = "CodexBarConfigMigratorTests-moonshot-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
+        defer { defaults.removeTestDomain(forName: suite) }
         let configStore = testConfigStore(suiteName: suite)
         var config = CodexBarConfig.makeDefault()
         config.setProviderConfig(ProviderConfig(
@@ -297,9 +297,9 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy secret migration completion flag skips repeated scans`() throws {
         let suite = "CodexBarConfigMigratorTests-skip-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
+        defer { defaults.removeTestDomain(forName: suite) }
 
         let secrets = CountingLegacySecretStore()
         let accountStore = CountingTokenAccountStore()
@@ -323,9 +323,9 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy migration completion waits for successful cleanup`() throws {
         let suite = "CodexBarConfigMigratorTests-cleanup-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
+        defer { defaults.removeTestDomain(forName: suite) }
 
         let secrets = CountingLegacySecretStore(token: "legacy-token", throwOnStore: true)
         let accountStore = CountingTokenAccountStore()
@@ -349,9 +349,9 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `legacy stores are kept when migrated config save fails`() throws {
         let suite = "CodexBarConfigMigratorTests-save-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
+        defer { defaults.removeTestDomain(forName: suite) }
 
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("codexbar-tests", isDirectory: true)
@@ -385,9 +385,9 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `all legacy load failures defer cleanup and retry on the next launch`() throws {
         let suite = "CodexBarConfigMigratorTests-load-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
+        defer { defaults.removeTestDomain(forName: suite) }
 
         let secrets = CountingLegacySecretStore(throwOnLoad: true)
         let accountStore = CountingTokenAccountStore(throwOnLoad: true)
@@ -423,9 +423,9 @@ struct CodexBarConfigMigratorTests {
     @Test
     func `mixed legacy load results persist successes without clearing until retry succeeds`() throws {
         let suite = "CodexBarConfigMigratorTests-mixed-load-failure-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
+        defer { defaults.removeTestDomain(forName: suite) }
 
         let readableSecrets = CountingLegacySecretStore(token: "legacy-token")
         let unreadableSecrets = CountingLegacySecretStore(throwOnLoad: true)
@@ -469,8 +469,8 @@ struct CodexBarConfigMigratorTests {
         hidesToken: Bool) throws
     {
         let suite = "CodexBarConfigMigratorTests-deferred-keychain-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defer { defaults.removeTestDomain(forName: suite) }
         defaults.set("fixture-cookie=manual", forKey: "kimiManualCookieHeader")
         let configStore = testConfigStore(suiteName: suite)
         let secrets = CountingLegacySecretStore(token: "legacy-fixture-token")

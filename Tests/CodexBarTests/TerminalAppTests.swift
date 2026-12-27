@@ -9,8 +9,8 @@ struct TerminalAppTests {
     @MainActor
     func `default is terminal`() throws {
         let suite = "TerminalAppTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let store = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),
@@ -23,8 +23,8 @@ struct TerminalAppTests {
     @MainActor
     func `setting terminal app persists it`() throws {
         let suite = "TerminalAppTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let store = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),
@@ -39,8 +39,8 @@ struct TerminalAppTests {
     @MainActor
     func `setting Warp persists and reloads it`() throws {
         let suite = "TerminalAppTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let store = testSettingsStore(suiteName: suite, userDefaults: defaults)
         store.terminalApp = .warp
 
@@ -54,7 +54,7 @@ struct TerminalAppTests {
     @MainActor
     func `invalid stored value falls back to terminal`() throws {
         let suite = "TerminalAppTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults(testSuite: suite))
         defaults.set("nonexistent", forKey: "terminalApp")
         let store = SettingsStore(
             userDefaults: defaults,

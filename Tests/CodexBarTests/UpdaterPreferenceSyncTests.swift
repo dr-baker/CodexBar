@@ -53,7 +53,7 @@ final class SparklePreferenceFixture: UpdaterProviding {
 
     init(install: Bool, checks: Bool = true) throws {
         let domain = "com.example.codexbar.updater-test.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: domain))
+        let defaults = try #require(UserDefaults(testSuite: domain))
         defaults.set(checks, forKey: "SUEnableAutomaticChecks")
         defaults.set(checks, forKey: "autoUpdateEnabled")
         defaults.set(install, forKey: "SUAutomaticallyUpdate")
@@ -61,7 +61,7 @@ final class SparklePreferenceFixture: UpdaterProviding {
         let contents = directory.appendingPathComponent("Contents")
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         let info: [String: Any] = [
-            "CFBundleIdentifier": domain,
+            "CFBundleIdentifier": UserDefaults.testDomain(domain),
             "CFBundleVersion": "1",
             "CFBundleName": "Synthetic updater",
             "SUEnableAutomaticChecks": true,
@@ -92,7 +92,7 @@ final class SparklePreferenceFixture: UpdaterProviding {
     }
 
     func cleanup() {
-        self.defaults.removePersistentDomain(forName: self.domain)
+        self.defaults.removeTestDomain(forName: self.domain)
         try? FileManager.default.removeItem(at: self.directory)
     }
 

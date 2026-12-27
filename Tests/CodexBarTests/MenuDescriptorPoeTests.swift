@@ -8,8 +8,8 @@ struct MenuDescriptorPoeTests {
     @Test
     func `poe balance renders as balance text not plan label`() throws {
         let suite = "MenuDescriptorPoeTests-balance"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -57,8 +57,8 @@ struct MenuDescriptorPoeTests {
     @Test
     func `poe usage history renders today week month and top breakdown`() throws {
         let suite = "MenuDescriptorPoeTests-history"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,

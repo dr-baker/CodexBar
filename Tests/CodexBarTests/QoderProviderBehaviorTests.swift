@@ -164,8 +164,8 @@ struct QoderProviderBehaviorTests {
     @Test
     func `standard menu shows credit total as detail instead of reset line`() throws {
         let suite = "QoderProviderBehaviorTests-menu-detail"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -578,8 +578,8 @@ extension QoderProviderBehaviorTests {
     @MainActor
     func `monthly credits keep nil cadence and do not emit quota notifications`() throws {
         let suiteName = "QoderProviderBehaviorTests-quota-notifications"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
+        let defaults = try #require(UserDefaults(testSuite: suiteName))
+        defaults.removeTestDomain(forName: suiteName)
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suiteName),

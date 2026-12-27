@@ -8,8 +8,8 @@ struct MenuDescriptorAntigravityTests {
     @Test
     func `antigravity identity only snapshot shows limits unavailable`() throws {
         let suite = "MenuDescriptorAntigravityTests-unavailable"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -54,8 +54,8 @@ struct MenuDescriptorAntigravityTests {
     @Test
     func `antigravity menu does not add unavailable notes for missing families`() throws {
         let suite = "MenuDescriptorAntigravityTests-missing-gemini"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -108,8 +108,8 @@ struct MenuDescriptorAntigravityTests {
     @Test
     func `antigravity descriptor does not render session pace for weekly primary window`() throws {
         let suite = "MenuDescriptorAntigravityTests-weekly-primary-pace"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
