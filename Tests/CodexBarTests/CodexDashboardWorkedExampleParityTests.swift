@@ -71,7 +71,7 @@ struct CodexDashboardWorkedExampleParityTests {
                 usedPercent: 35)
 
             do {
-                _ = try CodexWebDashboardStrategy.makeAuthorizedDashboardResultForTesting(
+                _ = try CodexWebDashboardStrategy.makeAuthorizedDashboardResult(
                     dashboard: wrongEmailDashboard,
                     context: cliContext,
                     routingTargetEmail: "work@company.com")
@@ -168,7 +168,7 @@ struct CodexDashboardWorkedExampleParityTests {
                     routingTargetEmail: "work@company.com"))
 
             do {
-                _ = try CodexWebDashboardStrategy.makeAuthorizedDashboardResultForTesting(
+                _ = try CodexWebDashboardStrategy.makeAuthorizedDashboardResult(
                     dashboard: dashboard,
                     context: cliContext,
                     routingTargetEmail: "work@company.com")
@@ -410,13 +410,7 @@ struct CodexDashboardWorkedExampleParityTests {
     }
 
     private func makeAppStore(suite: String) -> UsageStore {
-        let defaults = UserDefaults(testSuite: suite)!
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let settings = testSettingsStore(suiteName: suite)
         settings._test_activeManagedCodexAccount = nil
         settings._test_activeManagedCodexRemoteHomePath = nil
         settings._test_unreadableManagedCodexAccountStore = false

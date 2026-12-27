@@ -56,7 +56,7 @@ struct DeepSeekProviderDescriptorTests {
         let startedAt = ContinuousClock.now
 
         await #expect {
-            _ = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+            _ = try await DeepSeekProviderDescriptor.loadUsage(
                 apiKey: "invalid",
                 context: Self.makeContext(),
                 optionalResolutionJoinGrace: .seconds(5),
@@ -88,7 +88,7 @@ struct DeepSeekProviderDescriptorTests {
             })
         let startedAt = ContinuousClock.now
 
-        let snapshot = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        let snapshot = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: "valid",
             context: Self.makeContext(),
             optionalResolutionJoinGrace: .milliseconds(20),
@@ -128,7 +128,7 @@ struct DeepSeekProviderDescriptorTests {
                     detailedUsageState: .available)
             })
 
-        let snapshot = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        let snapshot = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: "valid",
             context: Self.makeContext(),
             optionalResolutionJoinGrace: .seconds(1),
@@ -142,25 +142,29 @@ struct DeepSeekProviderDescriptorTests {
 
     @Test
     func `automatic resolution timeout is hard when the resolver ignores cancellation`() async throws {
+        // Compare the order of events. A wall-clock limit fails on a busy runner.
+        let released = LockIsolated(false)
+        let finished = LockIsolated(false)
+        defer { released.setValue(true) }
         let operations = DeepSeekProviderDescriptor.FetchOperations(
             fetchUsage: { _, _, _ in Self.balance },
             resolveAutomaticSession: { _, _, _, _, _, _ in
-                let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-                while ContinuousClock.now < deadline {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+                while !released.value, ContinuousClock.now < deadline {
                     await Task.yield()
                 }
+                finished.setValue(true)
                 return Self.unavailableResolution
             })
-        let startedAt = ContinuousClock.now
 
-        let snapshot = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        let snapshot = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: "valid",
             context: Self.makeContext(),
             optionalResolutionJoinGrace: .milliseconds(20),
             operations: operations)
 
         #expect(snapshot.primary?.resetDescription?.contains("$8.06") == true)
-        #expect(startedAt.duration(to: .now) < .milliseconds(200))
+        #expect(!finished.value)
     }
 
     @Test
@@ -184,7 +188,7 @@ struct DeepSeekProviderDescriptorTests {
             DeepSeekSettingsReader.profileScopeEnvironmentKey: otherAccountScope,
         ]
 
-        _ = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        _ = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: "valid",
             context: Self.makeContext(environment: environment, selectedTokenAccountID: selectedAccountID),
             optionalResolutionJoinGrace: .seconds(1),
@@ -212,7 +216,7 @@ struct DeepSeekProviderDescriptorTests {
             DeepSeekSettingsReader.profileScopeEnvironmentKey: oldScope,
         ]
 
-        _ = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        _ = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: "new-key",
             context: Self.makeContext(environment: environment, selectedTokenAccountID: selectedAccountID),
             optionalResolutionJoinGrace: .seconds(1),
@@ -239,7 +243,7 @@ struct DeepSeekProviderDescriptorTests {
             DeepSeekSettingsReader.profileScopeEnvironmentKey: oldScope,
         ]
 
-        _ = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        _ = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: "new-key",
             context: Self.makeContext(environment: environment),
             optionalResolutionJoinGrace: .seconds(1),
@@ -268,7 +272,7 @@ struct DeepSeekProviderDescriptorTests {
             },
             resolveAutomaticSession: { _, _, _, _, _, _ in Self.unavailableResolution })
 
-        _ = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+        _ = try await DeepSeekProviderDescriptor.loadUsage(
             apiKey: credential,
             context: Self.makeContext(
                 environment: environment,
@@ -311,7 +315,7 @@ struct DeepSeekProviderDescriptorTests {
                     detailedUsageState: .available)
             })
 
-        let snapshot = try await DeepSeekProviderDescriptor._loadPlatformUsageForTesting(
+        let snapshot = try await DeepSeekProviderDescriptor.loadPlatformUsage(
             context: Self.makeContext(sourceMode: .auto),
             operations: operations)
 
@@ -355,7 +359,7 @@ struct DeepSeekProviderDescriptorTests {
                     detailedUsageState: .available)
             })
 
-        _ = try await DeepSeekProviderDescriptor._loadPlatformUsageForTesting(
+        _ = try await DeepSeekProviderDescriptor.loadPlatformUsage(
             context: Self.makeContext(
                 environment: environment,
                 selectedTokenAccountID: selectedAccountID,
@@ -387,7 +391,7 @@ struct DeepSeekProviderDescriptorTests {
                     detailedUsageState: .notRequested)
             })
 
-        let snapshot = try await DeepSeekProviderDescriptor._loadPlatformUsageForTesting(
+        let snapshot = try await DeepSeekProviderDescriptor.loadPlatformUsage(
             context: Self.makeContext(sourceMode: .auto, includeOptionalUsage: false),
             operations: operations)
 
@@ -399,20 +403,23 @@ struct DeepSeekProviderDescriptorTests {
     }
 
     @Test
-    func `browser only resolution timeout is hard when Chrome ignores cancellation`() async throws {
+    func `browser only resolution timeout is hard when Chrome ignores cancellation`() async {
+        let released = LockIsolated(false)
+        let finished = LockIsolated(false)
+        defer { released.setValue(true) }
         let operations = DeepSeekProviderDescriptor.FetchOperations(
             fetchUsage: { _, _, _ in Self.balance },
             resolveAutomaticSession: { _, _, _, _, _, _ in
-                let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-                while ContinuousClock.now < deadline {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+                while !released.value, ContinuousClock.now < deadline {
                     await Task.yield()
                 }
+                finished.setValue(true)
                 return Self.unavailableResolution
             })
-        let startedAt = ContinuousClock.now
 
         await #expect {
-            _ = try await DeepSeekProviderDescriptor._loadPlatformUsageForTesting(
+            _ = try await DeepSeekProviderDescriptor.loadPlatformUsage(
                 context: Self.makeContext(sourceMode: .auto),
                 resolutionJoinGrace: .milliseconds(20),
                 operations: operations)
@@ -421,7 +428,7 @@ struct DeepSeekProviderDescriptorTests {
             return transport.owner == nil && (transport.underlyingError as NSError).code == NSURLErrorTimedOut &&
                 error.localizedDescription.contains("timed out")
         }
-        #expect(startedAt.duration(to: .now) < .milliseconds(200))
+        #expect(!finished.value)
     }
 
     @Test
@@ -437,12 +444,46 @@ struct DeepSeekProviderDescriptorTests {
                     detailedUsageState: .webSessionRequired)
             })
 
-        let snapshot = try await DeepSeekProviderDescriptor._loadPlatformUsageForTesting(
+        let snapshot = try await DeepSeekProviderDescriptor.loadPlatformUsage(
             context: Self.makeContext(sourceMode: .auto),
             operations: operations)
 
         #expect(snapshot.primary == nil)
         #expect(snapshot.deepseekDetailedUsageState == .webSessionRequired)
+    }
+
+    @Test
+    func `CLI platform fetch surfaces profile selection and missing session errors instead of blank snapshots`() async {
+        let profileRequiredOps = DeepSeekProviderDescriptor.FetchOperations(
+            fetchUsage: { _, _, _ in throw DeepSeekUsageError.missingCredentials },
+            resolveAutomaticSession: { _, _, _, _, _, _ in
+                DeepSeekPlatformTokenImporter.Resolution(
+                    profiles: [
+                        DeepSeekPlatformProfile(id: "chrome:Default", name: "Chrome Default"),
+                        DeepSeekPlatformProfile(id: "chrome:Profile 2", name: "Chrome Work"),
+                    ],
+                    selectedSummary: nil,
+                    detailedUsageState: .profileSelectionRequired)
+            })
+        await #expect(throws: DeepSeekProviderDescriptor.profileSelectionRequired) {
+            _ = try await DeepSeekProviderDescriptor.loadPlatformUsage(
+                context: Self.makeContext(runtime: .cli, sourceMode: .web),
+                operations: profileRequiredOps)
+        }
+
+        let webSessionRequiredOps = DeepSeekProviderDescriptor.FetchOperations(
+            fetchUsage: { _, _, _ in throw DeepSeekUsageError.missingCredentials },
+            resolveAutomaticSession: { _, _, _, _, _, _ in
+                DeepSeekPlatformTokenImporter.Resolution(
+                    profiles: [],
+                    selectedSummary: nil,
+                    detailedUsageState: .webSessionRequired)
+            })
+        await #expect(throws: DeepSeekUsageError.invalidPlatformToken) {
+            _ = try await DeepSeekProviderDescriptor.loadPlatformUsage(
+                context: Self.makeContext(runtime: .cli, sourceMode: .web),
+                operations: webSessionRequiredOps)
+        }
     }
 
     @Test
@@ -477,22 +518,19 @@ struct DeepSeekProviderDescriptorTests {
         detailedUsageState: .unavailable)
 
     private static func makeContext(
+        runtime: ProviderRuntime = .app,
         environment: [String: String] = [:],
         selectedTokenAccountID: UUID? = nil,
         sourceMode: ProviderSourceMode = .api,
         includeOptionalUsage: Bool = true) -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
-            runtime: .app,
+        return ProviderFetchTestFixture.make(
+            runtime: runtime,
             sourceMode: sourceMode,
-            includeCredits: false,
             includeOptionalUsage: includeOptionalUsage,
             webTimeout: 60,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: environment,
-            settings: nil,
             fetcher: UsageFetcher(environment: [:]),
             claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection),
             browserDetection: browserDetection,

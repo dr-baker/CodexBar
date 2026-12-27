@@ -12,6 +12,26 @@ subscription amounts, coverage, separate currencies, and aggregate-only content 
 Subscription and model rows identify each provider by its bundled mark, which stays legible on
 both the light and dark card.
 
+## Prompt-cache counterfactual
+
+The Usage & Spend summary shows **Cache savings at API list prices** when native Claude or Codex request
+records have priced cache usage in the selected period/day. It estimates the same prompts billed as plain
+input, less their request-level cache-read charges and cache-write premiums. Output stays in both prices.
+This is an API-list-price comparison, separate from subscription charges or an authoritative bill.
+
+Pricing follows each reconciled request's model, context threshold, date, and supported tier; daily/model
+aggregates are never repriced into a savings estimate. Claude retains five-minute writes, one-hour writes,
+and the unknown-duration remainder. Unknown write duration uses the conservative one-hour rate only for
+those tokens. Missing cache tariffs, incomplete requests, vendor-recorded amounts, subscription-included
+requests, and custom-priced Codex requests stay outside the API-priced cohort. Pi/OMP and other sources
+without this accounting also stay outside it. Exclusions and incomplete scans mark the summary **Partial estimate**.
+
+Negative net savings remain negative. The tooltip's ratio uses the API-estimated cost of exactly the same
+priced requests, including the same unknown-duration assumption, and is omitted at zero cost. It never
+divides by combined provider spend or subscription fees. The line hides if no priced cache usage exists;
+no extra menus, model columns, data sources, or settings are added. Currency conversion follows the summary.
+Ordinary cost totals and the combined **This Mac** scan are unchanged.
+
 ## Conversation usage details
 
 In a cost submenu with session records, click a conversation to open the shared Sessions inspector in
@@ -68,9 +88,11 @@ Chart summaries describe **recorded spend**, not an authoritative bill. A priced
 
 Month to date starts at midnight on the first day of the current month and includes today. It uses the pinned cost-bucketing time zone from Settings, falling back to the current local zone. Calendar arithmetic handles leap years and 23/25-hour daylight-saving days. Local log scans reuse Gregorian calendars and the latest day interval for up to eight time zones; crossing a day boundary or changing zones resolves the day again without changing stored cost-cache identities. Each operation resolves its window again, and cache identities include the selection, dates, and time zone.
 
+Daily-backed provider reports also narrow their dated rows and totals when a shorter rolling history window is selected. Equal or wider selections retain the source's original window, including OpenRouter's default 30 completed UTC days. A shorter selection drops wider billing-cycle labels and aggregate metered amounts, preserves unavailable counters, and never expands the source's established history coverage. A positive aggregate without dated rows stays unavailable in a shorter window and cannot establish zero-filled daily coverage. A mixed-source report becomes unknown provenance after narrowing when its daily rows do not retain the metered/estimated spend split. Partial source coverage remains qualified with the selected window's label and in shorter comparison rows.
+
 Codex cached reports project retained history onto the requested period before building daily, hourly, and quota-window entries. A shorter selection preserves the wider cached history while reporting only its own tokens and spend.
 
-Menu cost and token charts retain one slot for every calendar day in the selected window, for every provider. A missing day is zero only after the history scan covers that window; incomplete scans and recorded unpriced costs remain unknown. OpenAI and Mistral keep their fixed UTC billing-day calendars; local history follows the selected bucket time zone.
+Inline menu cost and token charts retain one slot for every calendar day in the selected window. A missing day is zero only after the history scan covers that window; incomplete scans and recorded unpriced costs remain unknown. OpenAI, Mistral, OpenRouter, and xAI use their UTC billing-day calendars for selection, charts, and comparison totals. DeepSeek retains the calendar supplied by each native feed; local history follows the selected bucket time zone. Narrowed provider windows and projected cached reports carry their own end date and billing calendar without changing the source observation timestamp. A shorter selection never reuses a previous billing day's session values as Today.
 
 The menu selection also supplies the default for `codexbar cost`, the HTTP `/cost` endpoint, and widget cost summaries. The widget metric is named **Cost**; its displayed period comes from the app's snapshot. Explicit CLI options override the saved selection:
 
@@ -96,7 +118,7 @@ Within each transcript scan or cache decode, repeated session IDs and model name
 
 Claude and Vertex reserve the final transcript row count during cache decoding and parsed-row assembly, reducing retained spare capacity without changing cache bytes or report ordering.
 
-Claude and Vertex cache saves reuse encoded transcript fragments when their metadata bytes and row contents are unchanged. The bounded memo retains byte ranges in the previous artifact instead of encoded values; saves stream those ranges and newly encoded files into a replacement artifact. Reuse requires the same device, inode, size, and nanosecond modification time. Each cache URL has independent fragments; removed files are discarded and the memo can be evicted without changing saved JSON or report results. Transcript-cache loads use mapped input that is released after decoding. Key ordering and escaping still come from the JSON encoder.
+Claude and Vertex cache saves reuse encoded transcript fragments when their metadata bytes and row contents are unchanged. The bounded memo retains byte ranges in the previous artifact instead of encoded values; saves stream those ranges and newly encoded files into a replacement artifact. Reuse requires the same device, inode, size, and nanosecond modification time. Each cache URL has independent fragments; removed files are discarded and the memo can be evicted without changing saved JSON or report results. Transcript-cache loads use mapped input that is released after decoding. Transcript rows are stored in a packed binary form behind the JSON file records.
 
 The Models lens withholds spend shares when the selected period or day contains unpriced requests, even when known
 model subtotals add up. It keeps the known amounts and marks the breakdown as partial. A fully priced selected day

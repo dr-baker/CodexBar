@@ -8,6 +8,11 @@ struct ClaudeSwapAccountMenuDisplay {
     let errorAccountID: ProviderAccountIdentity?
     var inspectedAccountID: ProviderAccountIdentity?
 
+    /// tcr routes each request separately. Read the source of the displayed rows during settings transitions.
+    var readsFromTcr: Bool {
+        self.accounts.contains { ClaudeSwapAccountSource(identitySource: $0.id.source) == .tcr }
+    }
+
     var showsSwitcher: Bool {
         self.layout == .segmented && self.accounts.count > 1
     }
@@ -27,6 +32,15 @@ struct ClaudeSwapAccountMenuDisplay {
             account.displayLabel,
             isEnabled: hidePersonalInfo,
             ordinal: self.privacyOrdinal(for: account))
+    }
+
+    static func costAccountLabel(
+        for key: String, ordinal: Int, accounts: [ProviderAccountUsageSnapshot], hidePersonalInfo: Bool) -> String
+    {
+        guard let account = accounts.first(where: { $0.localCostAccountKey == key }) else {
+            return L("claude_cost_unlisted_account", String(ordinal))
+        }
+        return self.label(for: account, hidePersonalInfo: hidePersonalInfo)
     }
 
     static func activatesAccount(_ account: ProviderAccountUsageSnapshot) -> Bool {
@@ -69,6 +83,7 @@ struct ClaudeSwapAccountMenuDisplay {
             lastKnownUsageCapturedAt: account.usesLastKnownUsage ? account.snapshot?.updatedAt : nil,
             sourceLabel: ClaudeSwapAccountSource(identitySource: account.id.source)?.label
                 ?? ClaudeSwapAccountProjection.sourceLabel,
+            localCostAccountKey: account.localCostAccountKey,
             includesStoredTokenCosts: includesStoredTokenCosts))
     }
 
@@ -87,5 +102,27 @@ struct ClaudeSwapAccountMenuDisplay {
         if account.isActive, !account.canActivate { return L("Active") }
         guard !switchInFlight, account.canActivate else { return nil }
         return account.isActive ? L("Re-authenticate") : L("Switch Account...")
+    }
+}
+
+extension UsageStore {
+    func claudeCurrentLoginCard(
+        for display: ClaudeSwapAccountMenuDisplay,
+        includesStoredTokenCosts: Bool = false) -> UsageMenuCardView.Model?
+    {
+        guard !display.readsFromTcr, !display.accounts.contains(where: \.isActive),
+              self.settings.effectiveSelectedTokenAccount(for: .claude) == nil,
+              let snapshot = self.presentationSnapshot(for: .claude)
+        else { return nil }
+        let error = self.userFacingErrorPresentation(for: .claude)
+        var model = self.menuCardModel(for: .claude, context: .account(.init(
+            snapshot: snapshot,
+            error: error?.message,
+            historySelection: self.planUtilizationHistorySelection(for: .claude, readOnly: true),
+            lastKnownUsageCapturedAt: error?.lastKnownUsageCapturedAt,
+            sourceLabel: self.sourceLabel(for: .claude),
+            includesStoredTokenCosts: includesStoredTokenCosts)))
+        model.providerName += " · " + L("Current")
+        return model
     }
 }

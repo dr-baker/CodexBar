@@ -19,13 +19,9 @@ struct OllamaUsageFetcherRetryMappingTests {
         settings: ProviderSettingsSnapshot? = nil) -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
             settings: settings,
             fetcher: UsageFetcher(),
@@ -38,21 +34,6 @@ struct OllamaUsageFetcherRetryMappingTests {
         let token = OllamaAPISettingsReader.apiKey(environment: ["OLLAMA_API_KEY": " 'ollama-test' "])
 
         #expect(token == "ollama-test")
-    }
-
-    @Test
-    func `api tags response maps to API key identity`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let snapshot = try OllamaAPIUsageFetcher._parseTagsForTesting(
-            Data(#"{"models":[{"name":"gpt-oss:120b"}]}"#.utf8),
-            now: now)
-        let usage = snapshot.toUsageSnapshot()
-
-        #expect(snapshot.modelCount == 1)
-        #expect(usage.primary == nil)
-        #expect(usage.identity?.providerID == .ollama)
-        #expect(usage.identity?.loginMethod == "API key")
-        #expect(usage.updatedAt == now)
     }
 
     @Test
@@ -344,14 +325,10 @@ struct OllamaUsageFetcherRetryMappingTests {
 
     @Test
     func `cached cookie invalidation excludes network and parse errors`() {
-        #expect(OllamaStatusFetchStrategy.shouldInvalidateCachedCookie(
-            after: OllamaUsageError.invalidCredentials))
-        #expect(OllamaStatusFetchStrategy.shouldInvalidateCachedCookie(
-            after: OllamaUsageError.notLoggedIn))
-        #expect(!OllamaStatusFetchStrategy.shouldInvalidateCachedCookie(
-            after: URLError(.notConnectedToInternet)))
-        #expect(!OllamaStatusFetchStrategy.shouldInvalidateCachedCookie(
-            after: OllamaUsageError.parseFailed("changed page")))
+        #expect(OllamaUsageError.isAuthenticationFailure(OllamaUsageError.invalidCredentials))
+        #expect(OllamaUsageError.isAuthenticationFailure(OllamaUsageError.notLoggedIn))
+        #expect(!OllamaUsageError.isAuthenticationFailure(URLError(.notConnectedToInternet)))
+        #expect(!OllamaUsageError.isAuthenticationFailure(OllamaUsageError.parseFailed("changed page")))
     }
 
     @Test
@@ -411,257 +388,6 @@ struct OllamaUsageFetcherRetryMappingTests {
         }
 
         #expect(events == ["cache", "browser"])
-    }
-
-    @Test(arguments: [401, 403])
-    func `api fetch sends bearer token and rejects unauthorized key`(statusCode: Int) async throws {
-        let url = try #require(URL(string: "https://ollama.com/api/web_search"))
-        let transport = ProviderHTTPTransportHandler { request in
-            #expect(request.url == url)
-            #expect(request.httpMethod == "POST")
-            #expect(request.httpBody == Data(#"{"query":""}"#.utf8))
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer ollama-test")
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: statusCode,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil)!
-            return (Data("{}".utf8), response)
-        }
-
-        do {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(apiKey: "ollama-test", transport: transport)
-            Issue.record("Expected unauthorized API error")
-        } catch let error as OllamaUsageError {
-            guard case .apiUnauthorized = error else {
-                Issue.record("Expected apiUnauthorized, got \(error)")
-                return
-            }
-            #expect(error.localizedDescription == "Ollama API key is invalid or revoked.")
-        } catch {
-            Issue.record("Expected OllamaUsageError.apiUnauthorized, got \(error)")
-        }
-    }
-
-    @Test
-    func `authorized validation continues to model catalog`() async throws {
-        let validationURL = try #require(URL(string: "https://ollama.test/api/web_search"))
-        let tagsURL = try #require(URL(string: "https://ollama.test/api/tags"))
-        let transport = ProviderHTTPTransportHandler { request in
-            let statusCode: Int
-            let data: Data
-            switch request.url {
-            case validationURL:
-                statusCode = 400
-                data = Data(#"{"error":"query is required"}"#.utf8)
-            case tagsURL:
-                statusCode = 200
-                data = Data(#"{"models":[{}]}"#.utf8)
-            default:
-                Issue.record("Unexpected Ollama API URL")
-                statusCode = 500
-                data = Data()
-            }
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: statusCode,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil)!
-            return (data, response)
-        }
-
-        let snapshot = try await OllamaAPIUsageFetcher.fetchUsage(
-            apiKey: "ollama-test",
-            tagsURL: tagsURL,
-            validationURL: validationURL,
-            transport: transport)
-
-        #expect(snapshot.modelCount == 1)
-    }
-
-    @Test(arguments: [401, 403])
-    func `authorized validation still rejects unauthorized model catalog`(statusCode: Int) async throws {
-        let validationURL = try #require(URL(string: "https://ollama.test/api/web_search"))
-        let tagsURL = try #require(URL(string: "https://ollama.test/api/tags"))
-        let transport = ProviderHTTPTransportHandler { request in
-            let responseStatus = request.url == validationURL ? 400 : statusCode
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: responseStatus,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil)!
-            return (Data("{}".utf8), response)
-        }
-
-        do {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(
-                apiKey: "ollama-test",
-                tagsURL: tagsURL,
-                validationURL: validationURL,
-                transport: transport)
-            Issue.record("Expected unauthorized model catalog error")
-        } catch let error as OllamaUsageError {
-            guard case .apiUnauthorized = error else {
-                Issue.record("Expected apiUnauthorized, got \(error)")
-                return
-            }
-        } catch {
-            Issue.record("Expected OllamaUsageError.apiUnauthorized, got \(error)")
-        }
-    }
-
-    @Test
-    func `custom catalog derives validation on the same origin`() async throws {
-        let tagsURL = try #require(URL(string: "https://private.example/prefix/api/tags"))
-        let validationURL = try #require(URL(string: "https://private.example/prefix/api/web_search"))
-        let transport = ProviderHTTPTransportHandler { request in
-            let statusCode: Int
-            let data: Data
-            switch request.url {
-            case validationURL:
-                statusCode = 400
-                data = Data(#"{"error":"query is required"}"#.utf8)
-            case tagsURL:
-                statusCode = 200
-                data = Data(#"{"models":[{}]}"#.utf8)
-            default:
-                Issue.record("Unexpected Ollama API URL")
-                statusCode = 500
-                data = Data()
-            }
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer private-key")
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: statusCode,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil)!
-            return (data, response)
-        }
-
-        let snapshot = try await OllamaAPIUsageFetcher.fetchUsage(
-            apiKey: "private-key",
-            tagsURL: tagsURL,
-            transport: transport)
-
-        #expect(snapshot.modelCount == 1)
-    }
-
-    @Test
-    func `cross origin validation endpoint is rejected before sending credentials`() async throws {
-        let tagsURL = try #require(URL(string: "https://private.example/api/tags"))
-        let validationURL = try #require(URL(string: "https://ollama.com/api/web_search"))
-        let transport = ProviderHTTPTransportHandler { _ in
-            Issue.record("Cross-origin endpoints must fail before transport")
-            throw URLError(.badURL)
-        }
-
-        do {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(
-                apiKey: "private-key",
-                tagsURL: tagsURL,
-                validationURL: validationURL,
-                transport: transport)
-            Issue.record("Expected a same-origin validation error")
-        } catch let error as OllamaUsageError {
-            guard case let .networkError(message) = error else {
-                Issue.record("Expected networkError, got \(error)")
-                return
-            }
-            #expect(message == "Ollama key validation and model catalog endpoints must share an origin.")
-        } catch {
-            Issue.record("Expected OllamaUsageError.networkError, got \(error)")
-        }
-    }
-
-    @Test
-    func `non loopback HTTP catalog is rejected before sending credentials`() async throws {
-        let tagsURL = try #require(URL(string: "http://private.example/api/tags"))
-        let transport = ProviderHTTPTransportHandler { _ in
-            Issue.record("Insecure non-loopback endpoints must fail before transport")
-            throw URLError(.badURL)
-        }
-
-        do {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(
-                apiKey: "private-key",
-                tagsURL: tagsURL,
-                transport: transport)
-            Issue.record("Expected an insecure endpoint error")
-        } catch let error as OllamaUsageError {
-            guard case let .networkError(message) = error else {
-                Issue.record("Expected networkError, got \(error)")
-                return
-            }
-            #expect(message == "Ollama API endpoints must use HTTPS or loopback HTTP.")
-        } catch {
-            Issue.record("Expected OllamaUsageError.networkError, got \(error)")
-        }
-    }
-
-    @Test
-    func `api validation preserves cancellation`() async {
-        let transport = ProviderHTTPTransportHandler { _ in
-            throw CancellationError()
-        }
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(apiKey: "ollama-test", transport: transport)
-        }
-    }
-
-    @Test
-    func `model catalog fetch preserves URL cancellation`() async throws {
-        let validationURL = try #require(URL(string: "https://ollama.test/api/web_search"))
-        let tagsURL = try #require(URL(string: "https://ollama.test/api/tags"))
-        let transport = ProviderHTTPTransportHandler { request in
-            guard request.url == validationURL else { throw URLError(.cancelled) }
-            let response = HTTPURLResponse(
-                url: validationURL,
-                statusCode: 400,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil)!
-            return (Data(#"{"error":"query is required"}"#.utf8), response)
-        }
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(
-                apiKey: "ollama-test",
-                tagsURL: tagsURL,
-                validationURL: validationURL,
-                transport: transport)
-        }
-    }
-
-    @Test
-    func `unproven validation status fails closed`() async throws {
-        let validationURL = try #require(URL(string: "https://ollama.test/api/web_search"))
-        let tagsURL = try #require(URL(string: "https://ollama.test/api/tags"))
-        let transport = ProviderHTTPTransportHandler { request in
-            #expect(request.url == validationURL)
-            let response = HTTPURLResponse(
-                url: validationURL,
-                statusCode: 422,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil)!
-            return (Data(#"{"error":"unprocessable"}"#.utf8), response)
-        }
-
-        do {
-            _ = try await OllamaAPIUsageFetcher.fetchUsage(
-                apiKey: "ollama-test",
-                tagsURL: tagsURL,
-                validationURL: validationURL,
-                transport: transport)
-            Issue.record("Expected an HTTP 422 network error")
-        } catch let error as OllamaUsageError {
-            guard case let .networkError(message) = error else {
-                Issue.record("Expected networkError, got \(error)")
-                return
-            }
-            #expect(message == "HTTP 422")
-        } catch {
-            Issue.record("Expected OllamaUsageError.networkError, got \(error)")
-        }
     }
 
     @Test
@@ -790,25 +516,14 @@ struct OllamaUsageFetcherRetryMappingTests {
         #expect(recorder.count == 1)
     }
 
-    @Test
-    func `token account header survives the manual strategy boundary`() {
-        let header = "__Secure-session=my-cookie:session=abc"
-        let context = self.makeContext(
-            sourceMode: .auto,
-            settings: ProviderSettingsSnapshot.make(
-                ollama: .init(cookieSource: .manual, manualCookieHeader: header)))
-
-        #expect(OllamaStatusFetchStrategy.manualCookieHeader(from: context) == header)
-    }
-
-    @Test
-    func `token account session value reaches outgoing cookie header`() async throws {
+    @Test(arguments: ["account-token", "my-cookie:session=abc"])
+    func `token account session value reaches outgoing cookie header`(token: String) async throws {
         defer { OllamaRetryMappingStubURLProtocol.handler = nil }
 
         let account = ProviderTokenAccount(
             id: UUID(),
             label: "Primary",
-            token: "account-token",
+            token: token,
             addedAt: 0,
             lastUsed: nil)
         let settings = ProviderCookieSettingsResolver.resolve(
@@ -817,7 +532,7 @@ struct OllamaUsageFetcherRetryMappingTests {
             configuredHeader: nil,
             selectedAccount: account)
         OllamaRetryMappingStubURLProtocol.handler = { request in
-            #expect(request.value(forHTTPHeaderField: "Cookie") == "__Secure-session=account-token")
+            #expect(request.value(forHTTPHeaderField: "Cookie") == "__Secure-session=\(token)")
             let url = try #require(request.url)
             return Self.makeResponse(url: url, body: ollamaUsageHTML, statusCode: 200)
         }

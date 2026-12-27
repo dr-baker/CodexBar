@@ -2,8 +2,7 @@ import Foundation
 
 /// Offline Antigravity CLI store (tokscale lesson): counts local SQLite conversations
 /// at `~/.gemini/antigravity-cli/conversations/*.db` without requiring a running
-/// language server or OAuth. Used as a last-resort fallback when live quota
-/// probes and OAuth both fail.
+/// CLI session. Used as a last-resort fallback when documented quota sources fail.
 public enum AntigravityOfflineStore {
     /// Resolve the base Gemini home directory. Mirrors tokscale's `GEMINI_CLI_HOME`
     /// override: if the env var is set and non-empty, use it; otherwise `~/.gemini`.
@@ -64,17 +63,13 @@ public enum AntigravityOfflineStore {
         env: [String: String] = [:],
         fileManager: FileManager = .default) -> Int
     {
-        let primary = self.conversationsDirectory(home: home, env: env)
-        let appData = self.appDataDirectory(home: home, env: env)
-        let appDataConversations = appData.appendingPathComponent("conversations", isDirectory: true)
-        let primaryCount = self.countDBFiles(in: primary, fileManager: fileManager)
-        let appDataCount = self.countDBFiles(in: appData, fileManager: fileManager)
-        let appDataConvCount = self.countDBFiles(in: appDataConversations, fileManager: fileManager)
-        let totalDB = primaryCount + appDataCount + appDataConvCount
-        if totalDB > 0 { return totalDB }
-        // Fallback to tokscale JSONL cache (also counts as offline availability)
-        let cache = self.tokscaleCacheDirectory(home: home)
-        return self.countJSONLFiles(in: cache, fileManager: fileManager)
+        let total = self.databaseDirectories(home: home, env: env).reduce(0) { count, directory in
+            count + self.files(in: directory, fileManager: fileManager).count { $0.pathExtension.lowercased() == "db" }
+        }
+        if total > 0 { return total }
+        // Fall back to the tokscale JSONL cache only when no databases exist.
+        return self.files(in: self.tokscaleCacheDirectory(home: home), fileManager: fileManager)
+            .count { $0.pathExtension.lowercased() == "jsonl" }
     }
 
     public static func hasOfflineData(
@@ -82,22 +77,25 @@ public enum AntigravityOfflineStore {
         env: [String: String] = [:],
         fileManager: FileManager = .default) -> Bool
     {
-        self.countConversations(home: home, env: env, fileManager: fileManager) > 0
+        self.databaseDirectories(home: home, env: env).contains { directory in
+            self.files(in: directory, fileManager: fileManager).contains { $0.pathExtension.lowercased() == "db" }
+        } || self.files(in: self.tokscaleCacheDirectory(home: home), fileManager: fileManager)
+            .contains { $0.pathExtension.lowercased() == "jsonl" }
     }
 
-    private static func countDBFiles(in directory: URL, fileManager: FileManager) -> Int {
-        guard let contents = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]) else { return 0 }
-        return contents.count(where: { $0.pathExtension.lowercased() == "db" })
+    private static func databaseDirectories(home: URL, env: [String: String]) -> [URL] {
+        let appData = self.appDataDirectory(home: home, env: env)
+        return [
+            self.conversationsDirectory(home: home, env: env),
+            appData,
+            appData.appendingPathComponent("conversations", isDirectory: true),
+        ]
     }
 
-    private static func countJSONLFiles(in directory: URL, fileManager: FileManager) -> Int {
-        guard let contents = try? fileManager.contentsOfDirectory(
+    private static func files(in directory: URL, fileManager: FileManager) -> [URL] {
+        (try? fileManager.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]) else { return 0 }
-        return contents.count(where: { $0.pathExtension.lowercased() == "jsonl" })
+            includingPropertiesForKeys: [],
+            options: [.skipsHiddenFiles])) ?? []
     }
 }

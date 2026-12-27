@@ -2,21 +2,18 @@ import CodexBarCore
 import Foundation
 
 extension SettingsStore {
-    var factoryUsageDataSource: ProviderSourceMode {
-        get {
-            switch self.configSnapshot.providerConfig(for: .factory)?.source {
-            case .api: .api
-            case .web: .web
-            case .auto, .cli, .oauth, .none: .auto
-            }
+    private static func factorySource(_ source: ProviderSourceMode?) -> ProviderSourceMode {
+        switch source {
+        case .api: .api
+        case .web: .web
+        case .auto, .cli, .oauth, .statusline, .none: .auto
         }
+    }
+
+    var factoryUsageDataSource: ProviderSourceMode {
+        get { Self.factorySource(self.configSnapshot.providerConfig(for: .factory)?.source) }
         set {
-            let source: ProviderSourceMode? = switch newValue {
-            case .auto: .auto
-            case .api: .api
-            case .web: .web
-            case .cli, .oauth: .auto
-            }
+            let source = Self.factorySource(newValue)
             self.updateProviderConfig(provider: .factory) { entry in
                 entry.source = source
             }
@@ -27,11 +24,6 @@ extension SettingsStore {
     var factoryAPIKey: String {
         get { self[providerConfig: .factory, field: .apiKey] }
         set { self[providerConfig: .factory, field: .apiKey] = newValue }
-    }
-
-    var factoryCookieHeader: String {
-        get { self[providerConfig: .factory, field: .cookieHeader] }
-        set { self[providerConfig: .factory, field: .cookieHeader] = newValue }
     }
 
     var factoryCookieSource: ProviderCookieSource {

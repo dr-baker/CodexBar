@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 /// Bounds cover all decoded source timestamps, including rows excluded by the current report window.
@@ -37,23 +38,30 @@ struct CostUsageClaudeFileStamp: Equatable, Sendable, Codable {
 
     /// Returns nil for a missing path, but throws when an existing source cannot be stat'ed.
     static func readIfPresent(at url: URL) throws -> Self? {
+        try self.readIfPresent(atPath: url.path)
+    }
+
+    static func readIfPresent(atPath path: String) throws -> Self? {
+        try self.status(of: path).flatMap(Self.init)
+    }
+
+    /// Like `readIfPresent`. Files hidden in Finder count as missing.
+    static func readVisible(_ path: String) throws -> Self? {
+        guard let info = try self.status(of: path) else { return nil }
+        #if canImport(Darwin)
+        guard info.st_flags & UInt32(UF_HIDDEN) == 0 else { return nil }
+        #endif
+        return Self(info)
+    }
+
+    private static func status(of path: String) throws -> stat? {
         var info = stat()
-        guard url.path.withCString({ fstatat(AT_FDCWD, $0, &info, 0) }) == 0 else {
+        guard path.withCString({ fstatat(AT_FDCWD, $0, &info, 0) }) == 0 else {
             let code = errno
             if code == ENOENT || code == ENOTDIR { return nil }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: url.path])
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: path])
         }
-        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
-        #if os(Linux)
-        let modifiedTime = info.st_mtim
-        #else
-        let modifiedTime = info.st_mtimespec
-        #endif
-        return Self(
-            fileID: "\(info.st_dev):\(info.st_ino)",
-            size: Int64(info.st_size),
-            modifiedSeconds: Int64(modifiedTime.tv_sec),
-            modifiedNanoseconds: Int64(modifiedTime.tv_nsec))
+        return info
     }
 
     static func isMissingFileError(_ error: Error) -> Bool {
@@ -69,6 +77,22 @@ struct CostUsageClaudeFileStamp: Equatable, Sendable, Codable {
     }
 }
 
+extension CostUsageClaudeFileStamp {
+    fileprivate init?(_ info: stat) {
+        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { return nil }
+        #if os(Linux)
+        let modifiedTime = info.st_mtim
+        #else
+        let modifiedTime = info.st_mtimespec
+        #endif
+        self.init(
+            fileID: "\(info.st_dev):\(info.st_ino)",
+            size: Int64(info.st_size),
+            modifiedSeconds: Int64(modifiedTime.tv_sec),
+            modifiedNanoseconds: Int64(modifiedTime.tv_nsec))
+    }
+}
+
 struct CostUsageClaudeReportMemoKey: Equatable, Sendable, Codable {
     let provider: UsageProvider
     let providerFilter: String
@@ -78,6 +102,7 @@ struct CostUsageClaudeReportMemoKey: Equatable, Sendable, Codable {
     let scanUntilKey: String
     let timeZoneIdentifier: String
     let roots: [String]
+    var accountDeclarations: [String: [String]]?
     var cacheArtifactStamp: CostUsageClaudeFileStamp?
     let pricingArtifactStamp: CostUsageClaudeFileStamp?
 
@@ -89,7 +114,7 @@ struct CostUsageClaudeReportMemoKey: Equatable, Sendable, Codable {
             roots: self.roots)
     }
 
-    struct ScanConfiguration: Equatable, Sendable {
+    struct ScanConfiguration: Equatable, Sendable, Codable {
         let provider: UsageProvider
         let providerFilter: String
         let timeZoneIdentifier: String
@@ -105,13 +130,12 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
         let breakdowns: ClaudeReportBreakdowns?
         /// Established by a full rebuild or continuation of certified rows for this memo's scan window.
         let hasWindowScopedRows: Bool
+        var persistedStamp: CostUsageClaudeFileStamp?
+        var metadataStamp: CostUsageClaudeFileStamp?
+        var needsMetadataSave = false
+        var contentFingerprint: Data?
 
-        func certifiesWindow(reportKey: CostUsageClaudeReportMemoKey, cache: CostUsageCache) -> Bool {
-            self.certifiesStoredWindow(reportKey: reportKey, cache: cache)
-                && self.reportKey.scanSinceKey == reportKey.scanSinceKey
-                && self.reportKey.scanUntilKey == reportKey.scanUntilKey
-        }
-
+        /// Caches saved up to 0.88.1 keep the certificate here only.
         func certifiesStoredWindow(reportKey: CostUsageClaudeReportMemoKey, cache: CostUsageCache) -> Bool {
             self.hasWindowScopedRows
                 && self.reportKey.cacheArtifactStamp == reportKey.cacheArtifactStamp
@@ -129,8 +153,9 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
     #endif
     static let persistedVersion = 1
     /// Bump when bundled pricing, model aliases, daily-report aggregation, or the persisted session/project
-    /// breakdown attribution changes without new artifact stamps.
-    static let reportSemanticsVersion = 11
+    /// breakdown attribution changes without new artifact stamps. Also bump it with the transcript cache
+    /// `schemaVersion`: an unchanged inventory serves the memo before the stale cache is loaded and rejected.
+    static let reportSemanticsVersion = 14
 
     private struct PersistedEnvelope: Codable {
         var version: Int
@@ -144,6 +169,19 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
         var breakdowns: ClaudeReportBreakdowns?
     }
 
+    private struct RefreshMetadata: Codable {
+        var version = 1
+        let reportStamp: CostUsageClaudeFileStamp
+        let reportKey: CostUsageClaudeReportMemoKey
+        let hasWindowScopedRows: Bool
+    }
+
+    private struct ReportContent: Encodable {
+        let report: CostUsageDailyReport
+        let hourly: [CostUsageCodexPreviousReport.HourlyEntry]
+        let breakdowns: ClaudeReportBreakdowns?
+    }
+
     private struct QuotaSlices: Codable {
         let values: [CostUsageTimedEntry]
 
@@ -152,7 +190,10 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
         }
 
         init(from decoder: Decoder) throws {
-            var container = try decoder.unkeyedContainer()
+            guard var container = try? decoder.unkeyedContainer() else {
+                self.values = try Packed(from: decoder).unpack()
+                return
+            }
             var values: [CostUsageTimedEntry] = []
             values.reserveCapacity(container.count ?? 0)
             while !container.isAtEnd {
@@ -166,6 +207,13 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
         }
 
         func encode(to encoder: Encoder) throws {
+            if self.values.count > 4096 {
+                try Packed(self.values).encode(to: encoder)
+                return
+            }
+            #if DEBUG
+            CostUsageScanner.recordClaudeScanWork(.quotaEncodingBatch(self.values.count))
+            #endif
             var container = encoder.unkeyedContainer()
             for value in self.values {
                 let wire = CostUsageCodexPreviousReport.QuotaSlice(value)
@@ -173,6 +221,74 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
                 CostUsageClaudeReportMemo.observeWireEntriesForTesting?(1)
                 #endif
                 try container.encode(wire)
+            }
+        }
+
+        /// Keep the existing JSON array for small reports. A large array builds a JSON object index per
+        /// event on every launch. Pack just those events, preserving the original millisecond and cost bits.
+        private struct Packed: Codable {
+            let eventsV1: Data
+            let checksum: Data
+
+            static let stride = 25
+
+            init(_ values: [CostUsageTimedEntry]) throws {
+                var data = Data(count: values.count * Self.stride)
+                try data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+                    for (index, value) in values.enumerated() {
+                        guard value.costUSD?.isFinite != false,
+                              let milliseconds = Int64(exactly: (value.timestamp.timeIntervalSince1970 * 1000)
+                                  .rounded())
+                        else { throw CocoaError(.fileWriteUnknown) }
+                        let offset = index * Self.stride
+                        bytes.storeBytes(of: milliseconds.littleEndian, toByteOffset: offset, as: Int64.self)
+                        bytes.storeBytes(
+                            of: Int64(value.totalTokens ?? 0).littleEndian,
+                            toByteOffset: offset + 8,
+                            as: Int64.self)
+                        bytes.storeBytes(
+                            of: (value.costUSD ?? 0).bitPattern.littleEndian,
+                            toByteOffset: offset + 16,
+                            as: UInt64.self)
+                        var flags: UInt8 = 0
+                        if value.totalTokens != nil { flags |= 1 }
+                        if value.costUSD != nil { flags |= 2 }
+                        if value.tokensAreComplete { flags |= 4 }
+                        if value.costIsComplete { flags |= 8 }
+                        bytes[offset + 24] = flags
+                    }
+                }
+                self.eventsV1 = data
+                self.checksum = Data(SHA256.hash(data: data))
+            }
+
+            func unpack() throws -> [CostUsageTimedEntry] {
+                guard self.eventsV1.count.isMultiple(of: Self.stride),
+                      self.checksum == Data(SHA256.hash(data: self.eventsV1))
+                else { throw CocoaError(.fileReadCorruptFile) }
+                return try self.eventsV1.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    var values: [CostUsageTimedEntry] = []
+                    values.reserveCapacity(bytes.count / Self.stride)
+                    for offset in Swift.stride(from: 0, to: bytes.count, by: Self.stride) {
+                        let flags = bytes[offset + 24]
+                        let time = Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: Int64.self))
+                        let tokens = Int64(littleEndian: bytes.loadUnaligned(
+                            fromByteOffset: offset + 8,
+                            as: Int64.self))
+                        let bits = UInt64(littleEndian: bytes.loadUnaligned(
+                            fromByteOffset: offset + 16,
+                            as: UInt64.self))
+                        let cost = Double(bitPattern: bits)
+                        guard flags < 16, cost.isFinite else { throw CocoaError(.fileReadCorruptFile) }
+                        values.append(CostUsageTimedEntry(
+                            timestamp: Date(timeIntervalSince1970: Double(time) / 1000),
+                            totalTokens: flags & 1 == 0 ? nil : Int(tokens),
+                            costUSD: flags & 2 == 0 ? nil : cost,
+                            tokensAreComplete: flags & 4 != 0,
+                            costIsComplete: flags & 8 != 0))
+                    }
+                    return values
+                }
             }
         }
     }
@@ -210,8 +326,47 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
             report: report,
             breakdowns: breakdowns,
             hasWindowScopedRows: hasWindowScopedRows)
-        let shared = self.lock.withLock { self.installUnlocked(key: key, entry: entry) }
-        Self.persist(shared, canonicalCachePath: canonicalCachePath)
+        let url = Self.reportMemoFileURL(cacheFileURL: URL(fileURLWithPath: canonicalCachePath))
+        let metadataURL = url.appendingPathExtension("metadata")
+        let shared = self.lock.withLock {
+            let prior = self.entries.first(where: { $0.key == key })?.entry
+            let reportIsCurrent = prior?.persistedStamp != nil
+                && prior?.persistedStamp == CostUsageClaudeFileStamp.read(at: url)
+            let metadataIsCurrent = prior?.metadataStamp.map {
+                $0 == CostUsageClaudeFileStamp.read(at: metadataURL)
+            } ?? true
+            if let prior, reportIsCurrent, metadataIsCurrent, !prior.needsMetadataSave,
+               prior.sourceInventory == entry.sourceInventory,
+               prior.reportKey == entry.reportKey,
+               prior.hasWindowScopedRows == entry.hasWindowScopedRows,
+               entry.breakdowns == nil || prior.breakdowns != nil
+            {
+                return prior
+            }
+            var persisted = entry
+            persisted.contentFingerprint = Self.contentFingerprint(entry)
+            if let prior, reportIsCurrent, let stamp = prior.persistedStamp,
+               let fingerprint = persisted.contentFingerprint,
+               fingerprint == (prior.contentFingerprint ?? Self.contentFingerprint(prior)),
+               Self.sameQuotaSlices(prior.report.quotaSlices, entry.report.quotaSlices)
+            {
+                // Progress records change source stamps without changing accounting. Keep the large report
+                // immutable and bind its new refresh metadata to that exact committed artifact.
+                persisted.persistedStamp = stamp
+                persisted.metadataStamp = Self.persistMetadata(entry, reportStamp: stamp, at: metadataURL)
+                persisted.needsMetadataSave = persisted.metadataStamp == nil
+            } else {
+                persisted.persistedStamp = Self.persist(entry, canonicalCachePath: canonicalCachePath)
+                if let stamp = persisted.persistedStamp,
+                   FileManager.default.fileExists(atPath: metadataURL.path)
+                {
+                    persisted.metadataStamp = Self.persistMetadata(entry, reportStamp: stamp, at: metadataURL)
+                    persisted.needsMetadataSave = persisted.metadataStamp == nil
+                }
+            }
+            return self.installUnlocked(key: key, entry: persisted)
+        }
+        CostUsageClaudeFragments.shared.discardDecodedHeader(at: url)
         CostUsageClaudeFragments.shared.evict(at: URL(fileURLWithPath: canonicalCachePath))
         return shared
     }
@@ -225,33 +380,10 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
     #endif
 
     private func installUnlocked(key: String, entry: Entry) -> Entry {
-        var shared = entry
-        if !entry.report.quotaSlices.isEmpty, let prior = self.entries.last(where: {
-            // Reports retain their own window certificates; only identical event sequences share storage.
-            $0.entry.reportKey.scanConfiguration == entry.reportKey.scanConfiguration
-                && $0.entry.reportKey.pricingArtifactStamp == entry.reportKey.pricingArtifactStamp
-                && $0.entry.sourceInventory == entry.sourceInventory
-                && $0.entry.report.quotaSlices == entry.report.quotaSlices
-                && zip($0.entry.report.quotaSlices, entry.report.quotaSlices).allSatisfy { lhs, rhs in
-                    lhs.timestamp.timeIntervalSince1970.bitPattern == rhs.timestamp.timeIntervalSince1970.bitPattern
-                        && lhs.costUSD?.bitPattern == rhs.costUSD?.bitPattern
-                }
-        })?.entry {
-            shared = Entry(
-                sourceInventory: entry.sourceInventory,
-                reportKey: entry.reportKey,
-                report: CostUsageDailyReport(
-                    data: entry.report.data,
-                    summary: entry.report.summary,
-                    hourly: entry.report.hourly,
-                    quotaSlices: prior.report.quotaSlices),
-                breakdowns: entry.breakdowns,
-                hasWindowScopedRows: entry.hasWindowScopedRows)
-        }
         self.entries.removeAll { $0.key == key }
-        self.entries.append((key: key, entry: shared))
+        self.entries.append((key: key, entry: entry))
         if self.entries.count > self.capacity { self.entries.removeFirst() }
-        return shared
+        return entry
     }
 
     static func reportMemoFileURL(cacheFileURL: URL) -> URL {
@@ -260,29 +392,81 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
 
     private static func loadPersisted(canonicalCachePath: String) -> Entry? {
         let url = Self.reportMemoFileURL(cacheFileURL: URL(fileURLWithPath: canonicalCachePath))
-        guard let loaded = try? CostUsageClaudeFragments.shared.load(at: url, legacy: { data in
-            var envelope = try JSONDecoder().decode(PersistedEnvelope.self, from: data)
-            let inventory = envelope.sourceInventory
-            envelope.sourceInventory = [:]
-            return (envelope, inventory)
-        }) else { return nil }
+        guard let stamp = CostUsageClaudeFileStamp.read(at: url) else { return nil }
+        // A current refresh record replaces the source list next to the report, so read just one of them.
+        let refresh = Self.loadMetadata(reportStamp: stamp, at: url.appendingPathExtension("metadata"))
+        guard let loaded = try? CostUsageClaudeFragments.shared.load(
+            at: url,
+            withValues: refresh == nil,
+            legacy: { data in
+                var envelope = try JSONDecoder().decode(PersistedEnvelope.self, from: data)
+                let inventory = envelope.sourceInventory
+                envelope.sourceInventory = [:]
+                return (envelope, inventory)
+            })
+        else { return nil }
         defer { CostUsageClaudeFragments.shared.discardDecodedHeader(at: url) }
-        var envelope: PersistedEnvelope = loaded.0
-        envelope.sourceInventory = loaded.1
+        let envelope: PersistedEnvelope = loaded.0
         guard envelope.version == Self.persistedVersion,
               envelope.reportSemanticsVersion == Self.reportSemanticsVersion,
-              Self.hasValidIncompleteCounts(envelope.report)
+              Self.hasValidIncompleteCounts(envelope.report),
+              stamp == CostUsageClaudeFileStamp.read(at: url)
         else { return nil }
         return Entry(
-            sourceInventory: envelope.sourceInventory,
-            reportKey: envelope.reportKey,
+            sourceInventory: refresh?.inventory ?? loaded.1,
+            reportKey: refresh?.metadata.reportKey ?? envelope.reportKey,
             report: CostUsageDailyReport(
                 data: envelope.report.data,
                 summary: envelope.report.summary,
                 hourly: (envelope.hourly ?? []).map(\.hourlyValue),
                 quotaSlices: envelope.quotaSlices?.values ?? []),
             breakdowns: envelope.breakdowns,
-            hasWindowScopedRows: envelope.hasWindowScopedRows == true)
+            hasWindowScopedRows: refresh?.metadata.hasWindowScopedRows ?? (envelope.hasWindowScopedRows == true),
+            persistedStamp: stamp,
+            metadataStamp: refresh?.stamp)
+    }
+
+    private static func loadMetadata(reportStamp: CostUsageClaudeFileStamp, at url: URL)
+        -> (metadata: RefreshMetadata, inventory: [String: CostUsageClaudeFileStamp], stamp: CostUsageClaudeFileStamp)?
+    {
+        guard let stamp = CostUsageClaudeFileStamp.read(at: url) else { return nil }
+        let loaded: (RefreshMetadata, [String: CostUsageClaudeFileStamp])? = try? CostUsageClaudeFragments.shared
+            .load(at: url, legacy: { _ in throw CocoaError(.fileReadCorruptFile) })
+        guard let (metadata, inventory) = loaded,
+              metadata.version == 1, metadata.reportStamp == reportStamp,
+              stamp == CostUsageClaudeFileStamp.read(at: url)
+        else { return nil }
+        return (metadata, inventory, stamp)
+    }
+
+    private static func sameQuotaSlices(_ lhs: [CostUsageTimedEntry], _ rhs: [CostUsageTimedEntry]) -> Bool {
+        lhs == rhs && zip(lhs, rhs).allSatisfy { lhs, rhs in
+            lhs.timestamp.timeIntervalSince1970.bitPattern == rhs.timestamp.timeIntervalSince1970.bitPattern
+                && lhs.costUSD?.bitPattern == rhs.costUSD?.bitPattern
+        }
+    }
+
+    private static func contentFingerprint(_ entry: Entry) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try? encoder.encode(ReportContent(
+            report: entry.report,
+            hourly: entry.report.hourly.map(CostUsageCodexPreviousReport.HourlyEntry.init),
+            breakdowns: entry.breakdowns))
+    }
+
+    private static func persistMetadata(
+        _ entry: Entry,
+        reportStamp: CostUsageClaudeFileStamp,
+        at url: URL) -> CostUsageClaudeFileStamp?
+    {
+        try? CostUsageClaudeFragments.shared.save(
+            header: RefreshMetadata(
+                reportStamp: reportStamp,
+                reportKey: entry.reportKey,
+                hasWindowScopedRows: entry.hasWindowScopedRows),
+            values: entry.sourceInventory,
+            at: url)
     }
 
     private static func hasValidIncompleteCounts(_ report: CostUsageDailyReport) -> Bool {
@@ -290,7 +474,7 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
         return counts.allSatisfy { $0 >= 0 } && CheckedSum.integers(counts) != nil
     }
 
-    private static func persist(_ entry: Entry, canonicalCachePath: String) {
+    private static func persist(_ entry: Entry, canonicalCachePath: String) -> CostUsageClaudeFileStamp? {
         let url = Self.reportMemoFileURL(cacheFileURL: URL(fileURLWithPath: canonicalCachePath))
         let envelope = PersistedEnvelope(
             version: Self.persistedVersion,
@@ -302,14 +486,17 @@ final class CostUsageClaudeReportMemo: @unchecked Sendable {
             quotaSlices: QuotaSlices(values: entry.report.quotaSlices),
             hasWindowScopedRows: entry.hasWindowScopedRows,
             breakdowns: entry.breakdowns)
-        _ = try? CostUsageClaudeFragments.shared.save(
-            header: envelope, values: entry.sourceInventory, at: url)
+        return try? CostUsageClaudeFragments.shared.save(
+            header: envelope,
+            values: entry.sourceInventory,
+            at: url)
     }
 }
 
 #if DEBUG
 extension CostUsageScanner {
     enum ClaudeScanWork: Sendable {
+        case inventoryURL
         case cacheDecode
         case transcriptParse(startOffset: Int64)
         case reconcile
@@ -318,7 +505,10 @@ extension CostUsageScanner {
         case artifactRead
         case artifactWrite
         case reprice
+        case quotaEncodingBatch(Int)
+        case groupedRowCopies(Int)
         case normalizationCacheMiss
+        case identifierTrim
         case vertexMetadataWalk
         case claudeLineDecode
         case claudeCostCalculation
@@ -349,6 +539,14 @@ struct CostUsageClaudeCache: Codable {
     /// First cwd per session key in each transcript, so one file can attribute several sessions.
     var sourceProjectPaths: [String: [String: String]] = [:] {
         didSet { self.contentID = UUID() }
+    }
+
+    /// Set when the rows are complete for the stored scan window under this configuration. It lives with the rows, so
+    /// a lost or outdated report costs a rebuild from them instead of reading every transcript again.
+    var windowScope: CostUsageClaudeReportMemoKey.ScanConfiguration? {
+        didSet {
+            if oldValue != self.windowScope { self.contentID = UUID() }
+        }
     }
 
     final class File: Codable, Equatable {
@@ -411,7 +609,7 @@ struct CostUsageClaudeCache: Codable {
 
         private static func sameString(_ lhs: String?, _ rhs: String?) -> Bool {
             guard let lhs, let rhs else { return lhs == nil && rhs == nil }
-            return lhs.utf8.elementsEqual(rhs.utf8)
+            return lhs.hasSameBytes(as: rhs)
         }
     }
 
@@ -459,7 +657,7 @@ struct CostUsageClaudeCache: Codable {
     private var fileRecords: [String: File] = [:]
     private(set) var contentID = UUID() // String equality cannot establish byte-identical JSON.
 
-    private enum CodingKeys: String, CodingKey { case sourceFileIDs, sourceDayBounds, sourceProjectPaths }
+    private enum CodingKeys: String, CodingKey { case sourceFileIDs, sourceDayBounds, sourceProjectPaths, windowScope }
 
     init() {}
 
@@ -471,6 +669,8 @@ struct CostUsageClaudeCache: Codable {
             .decodeIfPresent([String: CostUsageClaudeDayBounds].self, forKey: .sourceDayBounds) ?? [:]
         self.sourceProjectPaths = try decoder.container(keyedBy: CodingKeys.self)
             .decodeIfPresent([String: [String: String]].self, forKey: .sourceProjectPaths) ?? [:]
+        self.windowScope = try decoder.container(keyedBy: CodingKeys.self)
+            .decodeIfPresent(CostUsageClaudeReportMemoKey.ScanConfiguration.self, forKey: .windowScope)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -483,6 +683,7 @@ struct CostUsageClaudeCache: Codable {
         if !self.sourceProjectPaths.isEmpty {
             try container.encode(self.sourceProjectPaths, forKey: .sourceProjectPaths)
         }
+        try container.encodeIfPresent(self.windowScope, forKey: .windowScope)
     }
 }
 
@@ -501,18 +702,21 @@ extension CostUsageScanner.ClaudeUsageRow {
         case cacheRead = "cr"
         case cacheCreate = "cc"
         case cacheCreate1h = "ch"
+        case cacheCreateUnknown = "cu"
         case output = "out"
         case costNanos = "c"
         case costPriced = "priced"
         case isIncomplete = "partial"
+        case isVertexAI = "v"
     }
 }
 
 /// Claude and Vertex retain their transcript cache. Codex deliberately has no route
 /// through this JSON I/O boundary; its only persistence authority is `CostUsageStore`.
 enum CostUsageClaudeCacheIO {
-    /// v6 records per-session transcript cwd; older artifacts rebuild from their source transcripts.
-    private static let schemaVersion = 6
+    /// v8 retains provider identity and unknown cache-write durations; v9 recounts assistant lines larger than
+    /// 512 KB that earlier parsers skipped. Older artifacts rebuild from transcripts.
+    private static let schemaVersion = 9
 
     #if DEBUG
     @TaskLocal static var readForTesting: (@Sendable (URL, Data.ReadingOptions) -> Data?)?

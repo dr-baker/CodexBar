@@ -9,13 +9,6 @@ enum GrokCLISettingsFetcher {
     static let defaultEndpoint = URL(string: "https://cli-chat-proxy.grok.com/v1/settings")!
     static let requestTimeoutSeconds: TimeInterval = 2
 
-    static func endpoint(fromBilling billing: URL) -> URL {
-        var components = URLComponents(url: billing, resolvingAgainstBaseURL: false)
-        components?.path = "/v1/settings"
-        components?.query = nil
-        return components?.url ?? self.defaultEndpoint
-    }
-
     static func subscriptionTierDisplay(
         credentials: GrokCredentials,
         session transport: any ProviderHTTPTransport,
@@ -23,14 +16,8 @@ enum GrokCLISettingsFetcher {
     {
         guard !credentials.isExpired else { return nil }
 
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "GET"
-        request.timeoutInterval = Self.requestTimeoutSeconds
-        request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("xai-grok-cli", forHTTPHeaderField: "x-xai-token-auth")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("CodexBar", forHTTPHeaderField: "User-Agent")
-
+        let request = GrokCreditsProxyFetcher.request(
+            endpoint, credentials: credentials, timeout: Self.requestTimeoutSeconds)
         let response: ProviderHTTPResponse
         do {
             response = try await transport.response(for: request)

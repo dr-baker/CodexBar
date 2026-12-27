@@ -8,12 +8,10 @@ import Testing
 struct CodexManagedRoutingTests {
     @Test
     func `provider registry injects managed home when active source is managed account`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-registry")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-registry")
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/codex-managed-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -39,12 +37,10 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry scopes codex environment with source override without persisting selection`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-source-override-env")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-source-override-env")
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/codex-managed-override-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -73,12 +69,10 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry builds codex snapshot with source override without persisting selection`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-source-override-snapshot")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-source-override-snapshot")
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/codex-managed-override-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -106,20 +100,15 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry preserves ambient live system home when active source is live system`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-live-system-routing")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-live-system-routing")
         let managedHomePath = "/tmp/managed-remote-home"
         let liveHomePath = "/tmp/system-remote-home"
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: managedHomePath,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveSystemAccount = ObservedSystemCodexAccount(
-            email: "system@example.com",
-            codexHomePath: liveHomePath,
-            observedAt: Date())
+        let liveSystemAccount = CodexAccountTestFixtures.live(email: "system@example.com", codexHomePath: liveHomePath)
 
         settings._test_activeManagedCodexAccount = managedAccount
         settings._test_liveSystemCodexAccount = liveSystemAccount
@@ -141,20 +130,15 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry keeps managed home when live account differs`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-active-vs-live")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-active-vs-live")
         let managedHomePath = "/tmp/managed-remote-home"
         let liveHomePath = "/tmp/system-remote-home"
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: managedHomePath,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveSystemAccount = ObservedSystemCodexAccount(
-            email: "system@example.com",
-            codexHomePath: liveHomePath,
-            observedAt: Date())
+        let liveSystemAccount = CodexAccountTestFixtures.live(email: "system@example.com", codexHomePath: liveHomePath)
 
         settings._test_activeManagedCodexAccount = managedAccount
         settings._test_liveSystemCodexAccount = liveSystemAccount
@@ -176,24 +160,19 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry prefers live system routing when managed and live share email`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-same-email-prefers-live")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-same-email-prefers-live")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
         let liveHomePath = "/tmp/system-remote-home"
         defer { try? FileManager.default.removeItem(at: managedHome) }
 
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "person@example.com",
             managedHomePath: managedHome.path,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveSystemAccount = ObservedSystemCodexAccount(
-            email: "PERSON@example.com",
-            codexHomePath: liveHomePath,
-            observedAt: Date())
+        let liveSystemAccount = CodexAccountTestFixtures.live(email: "PERSON@example.com", codexHomePath: liveHomePath)
 
         settings._test_activeManagedCodexAccount = managedAccount
         settings._test_liveSystemCodexAccount = liveSystemAccount
@@ -216,7 +195,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry keeps managed routing when same email rows differ by identity strength`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-same-email-split-by-identity")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-same-email-split-by-identity")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -228,17 +207,14 @@ struct CodexManagedRoutingTests {
             email: "person@example.com",
             plan: "pro",
             accountId: "account-managed")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "person@example.com",
             managedHomePath: managedHome.path,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveSystemAccount = ObservedSystemCodexAccount(
+        let liveSystemAccount = CodexAccountTestFixtures.live(
             email: "PERSON@example.com",
             codexHomePath: liveHomePath,
-            observedAt: Date(),
             identity: .emailOnly(normalizedEmail: "person@example.com"))
 
         settings._test_activeManagedCodexAccount = managedAccount
@@ -262,18 +238,15 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `persisted managed source corrects to live system when selected row collapses with live account`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-same-email-persist-correction")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-same-email-persist-correction")
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "person@example.com",
             managedHomePath: "/tmp/managed-remote-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let liveSystemAccount = ObservedSystemCodexAccount(
+        let liveSystemAccount = CodexAccountTestFixtures.live(
             email: "PERSON@example.com",
-            codexHomePath: "/tmp/system-remote-home",
-            observedAt: Date())
+            codexHomePath: "/tmp/system-remote-home")
 
         settings._test_activeManagedCodexAccount = managedAccount
         settings._test_liveSystemCodexAccount = liveSystemAccount
@@ -291,17 +264,16 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `codex provider refresh persists live correction for stale managed source`() async {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-provider-refresh-persists-correction")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-provider-refresh-persists-correction")
         let ambientHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
         defer { try? FileManager.default.removeItem(at: ambientHome) }
 
         try? self.writeCodexAuthFile(homeURL: ambientHome, email: "live@example.com", plan: "pro")
-        settings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
+        settings._test_liveSystemCodexAccount = CodexAccountTestFixtures.live(
             email: "live@example.com",
-            codexHomePath: ambientHome.path,
-            observedAt: Date())
+            codexHomePath: ambientHome.path)
         settings.codexActiveSource = .managedAccount(id: UUID())
         defer { settings._test_liveSystemCodexAccount = nil }
 
@@ -320,17 +292,16 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `full refresh persists live correction for stale managed source`() async {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-full-refresh-persists-correction")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-full-refresh-persists-correction")
         let ambientHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
         defer { try? FileManager.default.removeItem(at: ambientHome) }
 
         try? self.writeCodexAuthFile(homeURL: ambientHome, email: "live@example.com", plan: "pro")
-        settings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
+        settings._test_liveSystemCodexAccount = CodexAccountTestFixtures.live(
             email: "live@example.com",
-            codexHomePath: ambientHome.path,
-            observedAt: Date())
+            codexHomePath: ambientHome.path)
         settings.codexActiveSource = .managedAccount(id: UUID())
         defer { settings._test_liveSystemCodexAccount = nil }
 
@@ -349,7 +320,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry fails closed when managed account store is unreadable`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-unreadable-store")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-unreadable-store")
         settings._test_unreadableManagedCodexAccountStore = true
         settings.codexActiveSource = .managedAccount(id: UUID())
         defer { settings._test_unreadableManagedCodexAccountStore = false }
@@ -367,7 +338,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry bootstraps live system source instead of inferring managed fallback`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-unreadable-legacy-source")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-unreadable-legacy-source")
         settings._test_unreadableManagedCodexAccountStore = true
         defer { settings._test_unreadableManagedCodexAccountStore = false }
 
@@ -377,7 +348,7 @@ struct CodexManagedRoutingTests {
             provider: .codex,
             settings: settings,
             tokenOverride: nil)
-        let snapshot = settings.codexSettingsSnapshot(tokenOverride: nil)
+        let snapshot = settings.codexSettingsSnapshot()
 
         #expect(env["CODEX_HOME"] == ambientHome)
         #expect(settings.providerConfig(for: .codex)?.codexActiveSource == nil)
@@ -387,12 +358,10 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry fails closed when selected managed source is missing from readable store`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-missing-managed-source")
-        let storedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-missing-managed-source")
+        let storedAccount = CodexAccountTestFixtures.managed(
             email: "stored@example.com",
             managedHomePath: "/tmp/stored-managed-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -427,12 +396,10 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `codex settings snapshot marks missing selected managed source as unavailable`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-missing-managed-snapshot")
-        let storedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-missing-managed-snapshot")
+        let storedAccount = CodexAccountTestFixtures.managed(
             email: "stored@example.com",
             managedHomePath: "/tmp/stored-managed-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -448,7 +415,7 @@ struct CodexManagedRoutingTests {
             try? FileManager.default.removeItem(at: storeURL)
         }
 
-        let snapshot = settings.codexSettingsSnapshot(tokenOverride: nil)
+        let snapshot = settings.codexSettingsSnapshot()
 
         #expect(snapshot.managedAccountStoreUnreadable == false)
         #expect(snapshot.managedAccountTargetUnavailable == true)
@@ -456,12 +423,12 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `codex settings snapshot ignores unreadable added account store when live system is active`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-live-system-snapshot")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-live-system-snapshot")
         settings._test_unreadableManagedCodexAccountStore = true
         settings.codexActiveSource = .liveSystem
         defer { settings._test_unreadableManagedCodexAccountStore = false }
 
-        let snapshot = settings.codexSettingsSnapshot(tokenOverride: nil)
+        let snapshot = settings.codexSettingsSnapshot()
 
         #expect(snapshot.managedAccountStoreUnreadable == false)
         #expect(snapshot.managedAccountTargetUnavailable == false)
@@ -469,20 +436,19 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `codex settings snapshot keeps unreadable managed store fail closed when live account is present`() {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-unreadable-store-live-present")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-unreadable-store-live-present")
         settings._test_unreadableManagedCodexAccountStore = true
         settings.codexActiveSource = .managedAccount(id: UUID())
-        settings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
+        settings._test_liveSystemCodexAccount = CodexAccountTestFixtures.live(
             email: "live@example.com",
             codexHomePath: "/Users/example/.codex",
-            observedAt: Date(),
             identity: .providerAccount(id: "acct-live"))
         defer {
             settings._test_unreadableManagedCodexAccountStore = false
             settings._test_liveSystemCodexAccount = nil
         }
 
-        let snapshot = settings.codexSettingsSnapshot(tokenOverride: nil)
+        let snapshot = settings.codexSettingsSnapshot()
 
         #expect(snapshot.managedAccountStoreUnreadable == true)
         #expect(snapshot.managedAccountTargetUnavailable == false)
@@ -490,12 +456,10 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `codex settings snapshot keeps missing managed target fail closed when live account is present`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-missing-managed-live-present")
-        let storedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-missing-managed-live-present")
+        let storedAccount = CodexAccountTestFixtures.managed(
             email: "stored@example.com",
             managedHomePath: "/tmp/stored-managed-home",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -506,10 +470,9 @@ struct CodexManagedRoutingTests {
             accounts: [storedAccount]))
         settings._test_managedCodexAccountStoreURL = storeURL
         settings.codexActiveSource = .managedAccount(id: UUID())
-        settings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
+        settings._test_liveSystemCodexAccount = CodexAccountTestFixtures.live(
             email: "live@example.com",
             codexHomePath: "/Users/example/.codex",
-            observedAt: Date(),
             identity: .providerAccount(id: "acct-live"))
         defer {
             settings._test_managedCodexAccountStoreURL = nil
@@ -517,7 +480,7 @@ struct CodexManagedRoutingTests {
             try? FileManager.default.removeItem(at: storeURL)
         }
 
-        let snapshot = settings.codexSettingsSnapshot(tokenOverride: nil)
+        let snapshot = settings.codexSettingsSnapshot()
 
         #expect(snapshot.managedAccountStoreUnreadable == false)
         #expect(snapshot.managedAccountTargetUnavailable == true)
@@ -525,7 +488,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry ignores debug managed home override without explicit managed source`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-debug-home-override")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-debug-home-override")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -548,7 +511,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `provider registry builds codex fetcher scoped to managed home`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-registry-fetcher")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-registry-fetcher")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -577,16 +540,14 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `usage store builds codex fetch context with source override without persisting selection`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-usage-source-override")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-usage-source-override")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
         defer { try? FileManager.default.removeItem(at: managedHome) }
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: managedHome.path,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         let storeURL = FileManager.default.temporaryDirectory
@@ -621,7 +582,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `usage store builds codex token account fetcher scoped to managed home`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-usage-store")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-usage-store")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -648,7 +609,7 @@ struct CodexManagedRoutingTests {
 
     @Test
     func `usage store builds codex credits fetcher scoped to managed home`() throws {
-        let settings = self.makeSettingsStore(suite: "CodexManagedRoutingTests-credits-fetcher")
+        let settings = testSettingsStore(suiteName: "CodexManagedRoutingTests-credits-fetcher")
         let managedHome = CodexCredentialFixtures.root.appendingPathComponent(
             UUID().uuidString,
             isDirectory: true)
@@ -666,7 +627,8 @@ struct CodexManagedRoutingTests {
             browserDetection: BrowserDetection(cacheTTL: 0),
             settings: settings,
             startupBehavior: .testing)
-        let account = store.codexCreditsFetcher().loadAccountInfo()
+        let account = store.makeFetchContext(provider: .codex, override: nil, includeCredits: true).fetcher
+            .loadAccountInfo()
 
         #expect(account.email == "credits@example.com")
         #expect(account.plan == "enterprise")
@@ -766,29 +728,6 @@ struct CodexManagedRoutingTests {
             browserDetection: browserDetection)
     }
 
-    private func makeSettingsStore(suite: String) -> SettingsStore {
-        let defaults = UserDefaults(testSuite: suite)!
-        defaults.removeTestDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        return SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: InMemoryZaiTokenStore(),
-            syntheticTokenStore: InMemorySyntheticTokenStore(),
-            codexCookieStore: InMemoryCookieHeaderStore(),
-            claudeCookieStore: InMemoryCookieHeaderStore(),
-            cursorCookieStore: InMemoryCookieHeaderStore(),
-            opencodeCookieStore: InMemoryCookieHeaderStore(),
-            factoryCookieStore: InMemoryCookieHeaderStore(),
-            minimaxCookieStore: InMemoryMiniMaxCookieStore(),
-            minimaxAPITokenStore: InMemoryMiniMaxAPITokenStore(),
-            kimiTokenStore: InMemoryKimiTokenStore(),
-            augmentCookieStore: InMemoryCookieHeaderStore(),
-            ampCookieStore: InMemoryCookieHeaderStore(),
-            copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore())
-    }
-
     private func writeCodexAuthFile(
         homeURL: URL,
         email: String,
@@ -810,42 +749,6 @@ struct CodexManagedRoutingTests {
     }
 
     private static func fakeJWT(email: String, plan: String, accountId: String? = nil) -> String {
-        let header = (try? JSONSerialization.data(withJSONObject: ["alg": "none"])) ?? Data()
-        var authClaims: [String: Any] = [
-            "chatgpt_plan_type": plan,
-        ]
-        if let accountId {
-            authClaims["chatgpt_account_id"] = accountId
-        }
-        let payload = (try? JSONSerialization.data(withJSONObject: [
-            "email": email,
-            "chatgpt_plan_type": plan,
-            "https://api.openai.com/auth": authClaims,
-        ])) ?? Data()
-
-        func base64URL(_ data: Data) -> String {
-            data.base64EncodedString()
-                .replacingOccurrences(of: "=", with: "")
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-        }
-
-        return "\(base64URL(header)).\(base64URL(payload))."
+        CodexAccountScopedRefreshTests.fakeJWT(email: email, plan: plan, accountId: accountId)
     }
-}
-
-private final class InMemoryZaiTokenStore: ZaiTokenStoring, @unchecked Sendable {
-    func loadToken() throws -> String? {
-        nil
-    }
-
-    func storeToken(_: String?) throws {}
-}
-
-private final class InMemorySyntheticTokenStore: SyntheticTokenStoring, @unchecked Sendable {
-    func loadToken() throws -> String? {
-        nil
-    }
-
-    func storeToken(_: String?) throws {}
 }

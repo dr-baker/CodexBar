@@ -11,28 +11,9 @@ struct OpenAIAPIProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.providerConfig(for: self.id)?.pluginSettings?["OPENAI_LIVE_MINUTES"]
-        _ = settings[
-            providerConfig: .openai,
-            field: .apiKey,
-        ]
-        _ = settings[
-            providerConfig: .openai,
-            field: .secretWorkspace(logField: "projectID"),
-        ]
-    }
-
-    @MainActor
     func isAvailable(context: ProviderAvailabilityContext) -> Bool {
-        if OpenAIAPISettingsReader.apiKey(environment: context.environment) != nil {
-            return true
-        }
-        return !context.settings[
-            providerConfig: .openai,
-            field: .apiKey,
-        ]
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        OpenAIAPISettingsReader.apiKey(environment: context.environment) != nil
+            || !context.settings[providerConfig: .openai, field: .apiKey].isEmpty
     }
 
     @MainActor
@@ -89,23 +70,21 @@ struct OpenAIAPIProviderImplementation: ProviderImplementation {
             if groups[key] == nil { keys.append(key) }
             groups[key, default: []].append(model)
         }
-        var highestPercent: Double?
         for key in keys {
             guard let models = groups[key], let first = models.first,
                   let limit = resolver.resolve(first.name) else { continue }
             let series = models.compactMap(\.limitCountedTokensByMinute)
             let peak: Int = if series.count == models.count, series.allSatisfy({ $0.count == snapshot.minutes.count }) {
-                snapshot.minutes.indices.filter { !snapshot.minutes[$0].isPending }.map { index in
+                snapshot.minutes.indices.lazy.filter { !snapshot.minutes[$0].isPending }.map { index in
                     series.reduce(0) { $0 + $1[index] }
                 }.max() ?? 0
             } else {
                 // Older caches lack aligned series, so retain their per-model peak behavior.
-                models.map(\.peakLimitCountedTokens).max() ?? 0
+                models.lazy.map(\.peakLimitCountedTokens).max() ?? 0
             }
             let percent = Double(peak) / Double(limit.tokensPerMinute) * 100
             // Keep the earlier group in snapshot order when utilization ties.
-            guard highestPercent.map({ percent > $0 }) ?? true else { continue }
-            highestPercent = percent
+            guard result.limitPercent.map({ percent > $0 }) ?? true else { continue }
             result.limitPercent = percent
             result.limitLine = L(
                 "%@ · peak %@ · %@ of org limit",
@@ -134,9 +113,7 @@ struct OpenAIAPIProviderImplementation: ProviderImplementation {
             statusText: nil,
             actions: [],
             isVisible: nil,
-            isEnabled: nil,
             onChange: nil,
-            onAppDidBecomeActive: nil,
             onAppearWhenEnabled: nil)]
     }
 

@@ -6,6 +6,46 @@ import Testing
 @MainActor
 struct SettingsStoreCoverageTests {
     @Test
+    func `unchanged display reads share one enabled order until settings change`() throws {
+        let settings = testSettingsStore(suiteName: #function, config: testConfigWithAllProvidersDisabled())
+        let store = testUsageStore(settings: settings, fetcherEnvironment: [:], environmentBase: [:])
+        let metadata = ProviderRegistry.shared.metadata
+        let codex = try #require(metadata[.codex])
+        settings.setProviderEnabled(provider: .codex, metadata: codex, enabled: true)
+        try settings.setProviderEnabled(provider: .claude, metadata: #require(metadata[.claude]), enabled: true)
+        let first = store.enabledProvidersForDisplay()
+        #expect(Set(first) == [.codex, .claude])
+        first.withUnsafeBufferPointer { original in
+            let newBuffers = (0..<4).count { _ in
+                store.enabledProvidersForDisplay().withUnsafeBufferPointer { $0.baseAddress != original.baseAddress }
+            }
+            #expect(newBuffers == 0)
+        }
+
+        settings.setProviderOrder(Array(first.reversed()))
+        #expect(store.enabledProvidersForDisplay() == Array(first.reversed()))
+        settings.setProviderEnabled(provider: .codex, metadata: codex, enabled: false)
+        #expect(store.enabledProvidersForDisplay() == [.claude])
+    }
+
+    @Test(arguments: [false, true])
+    func `combined menu resets persist without changing the menu bar clock`(absolute: Bool) {
+        let defaults = InMemoryUserDefaults()
+        defaults.set(absolute, forKey: "resetTimesShowAbsolute")
+        let config = testConfigStore(suiteName: UUID().uuidString)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: config)
+        #expect(settings.menuResetTimeDisplayStyle == (absolute ? .absolute : .countdown))
+        settings.menuResetTimeDisplayStyle = .combined
+
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: config)
+        #expect(reloaded.menuResetTimeDisplayStyle == .combined)
+        #expect(reloaded.resetTimeDisplayStyle == (absolute ? .absolute : .countdown))
+
+        reloaded.menuResetTimeDisplayStyle = absolute ? .countdown : .absolute
+        #expect(reloaded.menuResetTimeDisplayStyle == (absolute ? .countdown : .absolute))
+    }
+
+    @Test
     func `settings fixtures with the same label keep independent persisted values`() {
         let first = Self.makeSettingsStore(suiteName: #function)
         first.refreshFrequency = .fifteenMinutes
@@ -25,8 +65,7 @@ struct SettingsStoreCoverageTests {
     @Test
     func `provider ordering and caching`() throws {
         let suite = "SettingsStoreCoverageTests-ordering-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
         let config = CodexBarConfig(providers: [
             ProviderConfig(id: .zai),
@@ -34,7 +73,7 @@ struct SettingsStoreCoverageTests {
             ProviderConfig(id: .claude),
         ])
         try configStore.save(config)
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
         let ordered = settings.orderedProviders()
         let cached = settings.orderedProviders()
 
@@ -44,7 +83,7 @@ struct SettingsStoreCoverageTests {
 
         let configRevisionBeforeOrder = settings.configRevision
         let backgroundRevisionBeforeOrder = settings.backgroundWorkSettingsRevision
-        settings.moveProvider(fromOffsets: IndexSet(integer: 0), toOffset: 2)
+        settings.moveVisibleProviders(ordered, fromOffsets: IndexSet(integer: 0), toOffset: 2)
         #expect(settings.orderedProviders() != ordered)
         #expect(settings.configRevision == configRevisionBeforeOrder + 1)
         #expect(settings.backgroundWorkSettingsRevision == backgroundRevisionBeforeOrder)
@@ -54,7 +93,7 @@ struct SettingsStoreCoverageTests {
         try settings.setProviderEnabled(provider: .codex, metadata: #require(metadata[.codex]), enabled: true)
         #expect(settings.backgroundWorkSettingsRevision == backgroundRevisionBeforeEnablement + 1)
         try settings.setProviderEnabled(provider: .claude, metadata: #require(metadata[.claude]), enabled: false)
-        let enabled = settings.enabledProvidersOrdered(metadataByProvider: metadata)
+        let enabled = settings.enabledProviderOrder
         #expect(enabled.contains(.codex))
     }
 
@@ -70,7 +109,7 @@ struct SettingsStoreCoverageTests {
         try settings.setProviderEnabled(provider: .claude, metadata: #require(metadata[.claude]), enabled: false)
 
         #expect(settings.selectedMenuProvider == nil)
-        #expect(settings.enabledProvidersOrdered(metadataByProvider: metadata) == [.codex])
+        #expect(settings.enabledProviderOrder == [.codex])
     }
 
     @Test
@@ -123,31 +162,29 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `copilot budget extras default off and persist in provider snapshot`() throws {
+    func `copilot budget extras default off and persist in provider snapshot`() {
         let suite = "SettingsStoreCoverageTests-copilot-budget-extras-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let initial = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let initial = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(initial.copilotBudgetExtrasEnabled == false)
         #expect(initial.copilotSettingsSnapshot(tokenOverride: nil).budgetExtrasEnabled == false)
 
         initial.copilotBudgetExtrasEnabled = true
 
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.copilotBudgetExtrasEnabled)
         #expect(reloaded.copilotSettingsSnapshot(tokenOverride: nil).budgetExtrasEnabled)
     }
 
     @Test
-    func `agent sessions default off and persist explicit opt in`() throws {
+    func `agent sessions default off and persist explicit opt in`() {
         let suite = "SettingsStoreCoverageTests-agent-sessions-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let initial = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let initial = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(initial.agentSessionsEnabled == false)
         #expect(initial.agentSessionLabelStyle == .project)
         #expect(defaults.object(forKey: "agentSessionsEnabled") == nil)
@@ -158,19 +195,18 @@ struct SettingsStoreCoverageTests {
         #expect(defaults.object(forKey: "agentSessionsEnabled") as? Bool == true)
         #expect(defaults.string(forKey: "agentSessionLabelStyle") == "descriptiveAndProject")
 
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.agentSessionsEnabled)
         #expect(reloaded.agentSessionLabelStyle == .descriptiveAndProject)
     }
 
     @Test
-    func `background low power mode defaults off persists and drives effective web saver`() throws {
+    func `background low power mode defaults off persists and drives effective web saver`() {
         let suite = "SettingsStoreCoverageTests-background-low-power-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let initial = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let initial = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(initial.backgroundWorkLowPowerModePreference == .off)
         #expect(initial.backgroundWorkLowPowerModeEnabled == false)
         #expect(defaults.string(forKey: "backgroundWorkLowPowerModePreference") == "off")
@@ -182,7 +218,7 @@ struct SettingsStoreCoverageTests {
         #expect(initial.backgroundWorkSettingsRevision == revision + 1)
         #expect(initial.effectiveOpenAIWebBatterySaverEnabled)
 
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.backgroundWorkLowPowerModeEnabled)
         #expect(reloaded.effectiveOpenAIWebBatterySaverEnabled)
 
@@ -192,47 +228,43 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `background low power mode migrates legacy enabled flag to on preference`() throws {
+    func `background low power mode migrates legacy enabled flag to on preference`() {
         let suite = "SettingsStoreCoverageTests-background-low-power-migration-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(true, forKey: "backgroundWorkLowPowerModeEnabled")
         let configStore = testConfigStore(suiteName: suite)
 
-        let migrated = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let migrated = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(migrated.backgroundWorkLowPowerModePreference == .on)
         #expect(defaults.string(forKey: "backgroundWorkLowPowerModePreference") == "on")
     }
 
     @Test
-    func `multi account menu layout persists and bridges legacy show all token accounts`() throws {
+    func `multi account menu layout persists`() {
         let suite = "SettingsStoreCoverageTests-multi-account-layout-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let initial = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let initial = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(initial.multiAccountMenuLayout == .segmented)
 
         initial.multiAccountMenuLayout = .stacked
         #expect(defaults.string(forKey: "multiAccountMenuLayout") == MultiAccountMenuLayout.stacked.rawValue)
-        #expect(initial.showAllTokenAccountsInMenu)
 
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.multiAccountMenuLayout == .stacked)
-        reloaded.showAllTokenAccountsInMenu = false
+        reloaded.multiAccountMenuLayout = .segmented
         #expect(reloaded.multiAccountMenuLayout == .segmented)
     }
 
     @Test
-    func `legacy show all token accounts migrates to stacked layout`() throws {
+    func `legacy show all token accounts migrates to stacked layout`() {
         let suite = "SettingsStoreCoverageTests-legacy-token-account-layout-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(true, forKey: "showAllTokenAccountsInMenu")
         let configStore = testConfigStore(suiteName: suite)
 
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
 
         #expect(settings.multiAccountMenuLayout == .stacked)
     }
@@ -341,18 +373,17 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `copilot enterprise host persists in provider config`() throws {
+    func `copilot enterprise host persists in provider config`() {
         let suite = "SettingsStoreCoverageTests-copilot-enterprise-host-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
-        let first = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let first = testSettingsStore(userDefaults: defaults, configStore: configStore)
 
         first.copilotEnterpriseHost = "https://octocorp.ghe.com/login"
         #expect(first.copilotEnterpriseHost == "https://octocorp.ghe.com/login")
         #expect(first.copilotSettingsSnapshot(tokenOverride: nil).enterpriseHost == "octocorp.ghe.com")
 
-        let second = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let second = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(second.copilotEnterpriseHost == "https://octocorp.ghe.com/login")
 
         second.copilotEnterpriseHost = "github.com"
@@ -544,12 +575,11 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `keychain disable forces manual cookie sources`() throws {
+    func `keychain disable forces manual cookie sources`() {
         let suite = "SettingsStoreCoverageTests-keychain-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
 
         settings.codexCookieSource = .auto
         settings.claudeCookieSource = .auto
@@ -568,31 +598,29 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `claude keychain prompt mode persists across store reload`() throws {
+    func `claude keychain prompt mode persists across store reload`() {
         let suite = "SettingsStoreCoverageTests-claude-keychain-prompt-mode-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let first = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let first = testSettingsStore(userDefaults: defaults, configStore: configStore)
         first.claudeOAuthKeychainPromptMode = .never
         #expect(
             defaults.string(forKey: "claudeOAuthKeychainPromptMode")
                 == ClaudeOAuthKeychainPromptMode.never.rawValue)
 
-        let second = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let second = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(second.claudeOAuthKeychainPromptMode == .never)
     }
 
     @Test
-    func `claude keychain prompt mode invalid raw falls back to only on user action`() throws {
+    func `claude keychain prompt mode invalid raw falls back to only on user action`() {
         let suite = "SettingsStoreCoverageTests-claude-keychain-prompt-mode-invalid-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set("invalid-mode", forKey: "claudeOAuthKeychainPromptMode")
         let configStore = testConfigStore(suiteName: suite)
 
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(settings.claudeOAuthKeychainPromptMode == .onlyOnUserAction)
     }
 
@@ -603,33 +631,31 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `claude keychain read strategy persists across store reload`() throws {
+    func `claude keychain read strategy persists across store reload`() {
         let suite = "SettingsStoreCoverageTests-claude-keychain-read-strategy-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let first = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let first = testSettingsStore(userDefaults: defaults, configStore: configStore)
         first.claudeOAuthKeychainReadStrategy = .securityFramework
         #expect(
             defaults.string(forKey: "claudeOAuthKeychainReadStrategy")
                 == ClaudeOAuthKeychainReadStrategy.securityFramework.rawValue)
 
-        let second = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let second = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(second.claudeOAuthKeychainReadStrategy == .securityFramework)
     }
 
     @Test
-    func `claude legacy security CLI read strategy preserves no prompt intent`() throws {
+    func `claude legacy security CLI read strategy preserves no prompt intent`() {
         let suite = "SettingsStoreCoverageTests-claude-keychain-read-strategy-migration-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(
             ClaudeOAuthKeychainReadStrategy.securityCLIExperimental.rawValue,
             forKey: "claudeOAuthKeychainReadStrategy")
         let configStore = testConfigStore(suiteName: suite)
 
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
 
         #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
         #expect(settings.claudeOAuthKeychainPromptMode == .never)
@@ -643,10 +669,9 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `claude legacy security CLI migration preserves explicit prompt policy`() throws {
+    func `claude legacy security CLI migration preserves explicit prompt policy`() {
         let suite = "SettingsStoreCoverageTests-claude-keychain-explicit-prompt-migration-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set(
             ClaudeOAuthKeychainReadStrategy.securityCLIExperimental.rawValue,
             forKey: "claudeOAuthKeychainReadStrategy")
@@ -655,7 +680,7 @@ struct SettingsStoreCoverageTests {
             forKey: "claudeOAuthKeychainPromptMode")
         let configStore = testConfigStore(suiteName: suite)
 
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
 
         #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
         #expect(settings.claudeOAuthKeychainPromptMode == .always)
@@ -663,14 +688,13 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `claude keychain read strategy invalid raw falls back to security framework`() throws {
+    func `claude keychain read strategy invalid raw falls back to security framework`() {
         let suite = "SettingsStoreCoverageTests-claude-keychain-read-strategy-invalid-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         defaults.set("invalid-strategy", forKey: "claudeOAuthKeychainReadStrategy")
         let configStore = testConfigStore(suiteName: suite)
 
-        let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let settings = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
     }
 
@@ -689,197 +713,53 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `upsert antigravity oauth account adds and updates active token account`() throws {
-        let settings = Self.makeSettingsStore()
-        let first = AntigravityOAuthCredentials(
-            accessToken: "first-access",
-            refreshToken: "first-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_000),
-            email: "user@example.com")
-        let updated = AntigravityOAuthCredentials(
-            accessToken: "updated-access",
-            refreshToken: "first-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_100),
-            email: "user@example.com")
-
-        settings.upsertAntigravityOAuthAccount(first)
-        settings.upsertAntigravityOAuthAccount(updated)
-
-        let accounts = settings.tokenAccounts(for: .antigravity)
-        #expect(accounts.count == 1)
-        let account = try #require(accounts.first)
-        #expect(account.label == "user@example.com")
-        #expect(account.externalIdentifier == "user@example.com")
-        #expect(settings.selectedTokenAccount(for: .antigravity)?.id == account.id)
-
-        let decoded = try #require(AntigravityOAuthCredentialsStore.credentials(fromTokenAccountValue: account.token))
-        #expect(decoded.accessToken == "updated-access")
-    }
-
-    @Test
-    func `upsert antigravity oauth account does not merge missing email accounts by fallback label`() {
-        let settings = Self.makeSettingsStore()
-        let first = AntigravityOAuthCredentials(
-            accessToken: "first-access",
-            refreshToken: "first-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_000),
-            email: nil)
-        let second = AntigravityOAuthCredentials(
-            accessToken: "second-access",
-            refreshToken: "second-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_100),
-            email: nil)
-
-        settings.upsertAntigravityOAuthAccount(first)
-        settings.upsertAntigravityOAuthAccount(second)
-
-        let accounts = settings.tokenAccounts(for: .antigravity)
-        #expect(accounts.count == 2)
-        #expect(accounts.map(\.label) == ["Google Account 1", "Google Account 2"])
-        #expect(settings.selectedTokenAccount(for: .antigravity)?.id == accounts.last?.id)
-    }
-
-    @Test
-    func `removing last antigravity oauth account clears matching shared credentials`() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("antigravity-shared-removal-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let sharedStore = AntigravityOAuthCredentialsStore(
-            fileURL: root.appendingPathComponent("oauth_creds.json"))
-        let credentials = AntigravityOAuthCredentials(
-            accessToken: "shared-access",
-            refreshToken: "shared-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_000),
-            email: "user@example.com")
-        try sharedStore.save(credentials)
-        let settings = Self.makeSettingsStore(
-            suiteName: "SettingsStoreCoverageTests-antigravity-remove-shared",
-            antigravityOAuthCredentialsStore: sharedStore)
-
-        settings.upsertAntigravityOAuthAccount(credentials)
-        let account = try #require(settings.selectedTokenAccount(for: .antigravity))
-        settings.removeTokenAccount(provider: .antigravity, accountID: account.id)
-
-        #expect(settings.tokenAccounts(for: .antigravity).isEmpty)
-        #expect(try sharedStore.load() == nil)
-    }
-
-    @Test
-    func `removing antigravity oauth account preserves freshly reauthenticated credentials`() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("antigravity-shared-reauth-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let sharedStore = AntigravityOAuthCredentialsStore(
-            fileURL: root.appendingPathComponent("oauth_creds.json"))
-        let removed = AntigravityOAuthCredentials(
-            accessToken: "removed-access",
-            refreshToken: "removed-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_000),
-            email: "user@example.com")
-        let refreshed = AntigravityOAuthCredentials(
-            accessToken: "fresh-access",
-            refreshToken: "fresh-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_100),
-            email: "user@example.com")
-        try sharedStore.save(refreshed)
-        let settings = Self.makeSettingsStore(
-            suiteName: "SettingsStoreCoverageTests-antigravity-preserve-reauth",
-            antigravityOAuthCredentialsStore: sharedStore)
-
-        settings.upsertAntigravityOAuthAccount(removed)
-        let account = try #require(settings.selectedTokenAccount(for: .antigravity))
-        settings.removeTokenAccount(provider: .antigravity, accountID: account.id)
-
-        #expect(try sharedStore.load() == refreshed)
-    }
-
-    @Test
-    func `removing antigravity oauth account preserves different shared credentials`() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("antigravity-shared-preserve-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let sharedStore = AntigravityOAuthCredentialsStore(
-            fileURL: root.appendingPathComponent("oauth_creds.json"))
-        let removed = AntigravityOAuthCredentials(
-            accessToken: "removed-access",
-            refreshToken: "removed-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_000),
-            email: "removed@example.com")
-        let shared = AntigravityOAuthCredentials(
-            accessToken: "shared-access",
-            refreshToken: "shared-refresh",
-            expiryDate: Date(timeIntervalSince1970: 1_700_000_000),
-            email: "shared@example.com")
-        try sharedStore.save(shared)
-        let settings = Self.makeSettingsStore(
-            suiteName: "SettingsStoreCoverageTests-antigravity-preserve-shared",
-            antigravityOAuthCredentialsStore: sharedStore)
-
-        settings.upsertAntigravityOAuthAccount(removed)
-        let account = try #require(settings.selectedTokenAccount(for: .antigravity))
-        settings.removeTokenAccount(provider: .antigravity, accountID: account.id)
-
-        #expect(settings.tokenAccounts(for: .antigravity).isEmpty)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(try sharedStore.load() == shared)
-    }
-
-    @Test
-    func `weekly progress work days defaults to nil and persists across store reload`() throws {
+    func `weekly progress work days defaults to nil and persists across store reload`() {
         let suite = "SettingsStoreCoverageTests-weekly-progress-work-days-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let fresh = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let fresh = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(fresh.weeklyProgressWorkDays == nil)
 
         fresh.weeklyProgressWorkDays = 5
         #expect(defaults.object(forKey: "weeklyProgressWorkDays") as? Int == 5)
 
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.weeklyProgressWorkDays == 5)
 
         fresh.weeklyProgressWorkDays = 4
         #expect(reloaded.weeklyProgressWorkDays == 5)
 
-        let reloaded2 = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded2 = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded2.weeklyProgressWorkDays == 4)
 
         reloaded2.weeklyProgressWorkDays = 7
-        let reloaded3 = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded3 = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded3.weeklyProgressWorkDays == 7)
 
         reloaded3.weeklyProgressWorkDays = nil
         #expect(defaults.object(forKey: "weeklyProgressWorkDays") == nil)
-        let reloaded4 = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded4 = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded4.weeklyProgressWorkDays == nil)
     }
 
     @Test
-    func `workday tick appearance defaults to subtle and persists valid choices`() throws {
+    func `workday tick appearance defaults to subtle and persists valid choices`() {
         let suite = "SettingsStoreCoverageTests-workday-tick-appearance-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defer { defaults.removeTestDomain(forName: suite) }
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let fresh = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let fresh = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(fresh.workdayTickAppearance == .subtle)
 
         fresh.workdayTickAppearance = .highContrast
         #expect(defaults.string(forKey: "workdayTickAppearance") == WorkdayTickAppearance.highContrast.rawValue)
 
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.workdayTickAppearance == .highContrast)
 
         defaults.set("unknown", forKey: "workdayTickAppearance")
-        let invalid = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let invalid = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(invalid.workdayTickAppearance == .subtle)
     }
 
@@ -889,20 +769,20 @@ struct SettingsStoreCoverageTests {
         let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
 
-        let fresh = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let fresh = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(fresh.preferredCurrencyCode == "USD")
 
         fresh.preferredCurrencyCode = "GBP"
-        let reloaded = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.preferredCurrencyCode == "GBP")
 
         reloaded.preferredCurrencyCode = "AED"
-        let reloadedAED = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+        let reloadedAED = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloadedAED.preferredCurrencyCode == "AED")
 
         for code in ["NZD", "SEK", "NOK", "DKK", "PLN", "BRL", "MXN", "ZAR", "THB", "IDR", "VND", "UAH", "ILS"] {
             reloadedAED.preferredCurrencyCode = code
-            let reloadedCurrency = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
+            let reloadedCurrency = testSettingsStore(userDefaults: defaults, configStore: configStore)
             #expect(reloadedCurrency.preferredCurrencyCode == code)
         }
     }
@@ -924,75 +804,11 @@ struct SettingsStoreCoverageTests {
     }
 
     private static func makeSettingsStore(
-        suiteName: String = "SettingsStoreCoverageTests",
-        antigravityOAuthCredentialsStore: AntigravityOAuthCredentialsStore = AntigravityOAuthCredentialsStore())
+        suiteName: String = "SettingsStoreCoverageTests")
         -> SettingsStore
     {
-        let defaults = InMemoryUserDefaults()
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: "\(suiteName)-\(UUID().uuidString)")
-        return Self.makeSettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            antigravityOAuthCredentialsStore: antigravityOAuthCredentialsStore)
-    }
-
-    private static func makeSettingsStore(
-        userDefaults: UserDefaults,
-        configStore: CodexBarConfigStore,
-        antigravityOAuthCredentialsStore: AntigravityOAuthCredentialsStore = AntigravityOAuthCredentialsStore())
-        -> SettingsStore
-    {
-        SettingsStore(
-            userDefaults: userDefaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore(),
-            codexCookieStore: InMemoryCookieHeaderStore(),
-            claudeCookieStore: InMemoryCookieHeaderStore(),
-            cursorCookieStore: InMemoryCookieHeaderStore(),
-            opencodeCookieStore: InMemoryCookieHeaderStore(),
-            factoryCookieStore: InMemoryCookieHeaderStore(),
-            minimaxCookieStore: InMemoryMiniMaxCookieStore(),
-            minimaxAPITokenStore: InMemoryMiniMaxAPITokenStore(),
-            kimiTokenStore: InMemoryKimiTokenStore(),
-            augmentCookieStore: InMemoryCookieHeaderStore(),
-            ampCookieStore: InMemoryCookieHeaderStore(),
-            copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore(),
-            antigravityOAuthCredentialsStore: antigravityOAuthCredentialsStore)
-    }
-
-    private static func waitForSharedAntigravityCredentials(
-        in store: AntigravityOAuthCredentialsStore,
-        matches predicate: (AntigravityOAuthCredentials?) -> Bool) async throws
-        -> AntigravityOAuthCredentials?
-    {
-        for _ in 0..<100 {
-            let credentials = try store.load()
-            if predicate(credentials) {
-                return credentials
-            }
-            try await Task.sleep(nanoseconds: 10_000_000)
+        testSettingsStore(suiteName: suiteName) { defaults in
+            defaults.set(false, forKey: "debugDisableKeychainAccess")
         }
-        return try store.load()
-    }
-}
-
-extension SettingsStoreCoverageTests {
-    @Test
-    func `test defaults persist under the temporary directory and clear by suite name`() throws {
-        let name = UUID().uuidString
-        let domain = UserDefaults.testDomain(name)
-        #expect(domain.hasPrefix(FileManager.default.temporaryDirectory.path + "/"))
-        let defaults = try #require(UserDefaults(testSuite: name))
-        defaults.set("saved", forKey: "testValue")
-        #expect(defaults.synchronize())
-        #expect(FileManager.default.fileExists(atPath: domain + ".plist"))
-
-        let reopened = try #require(UserDefaults(testSuite: name))
-        #expect(reopened.string(forKey: "testValue") == "saved")
-        defaults.removeTestDomain(forName: name)
-        #expect(reopened.object(forKey: "testValue") == nil)
     }
 }

@@ -116,6 +116,22 @@ struct MenuCardHeightFingerprintTests {
         #expect(partial.hasCompatibleTrackedLayout(with: partial))
     }
 
+    @Test
+    func `fixed height history shares one cache key across daily updates`() {
+        func key(days: Int) -> String {
+            let points = (0..<days).map { index in
+                InlineUsageDashboardModel.Point(
+                    id: "day-\(index)", label: "\(index)", value: Double(index), accessibilityValue: "Spend \(index)")
+            }
+            let dashboard = InlineUsageDashboardModel(
+                accessibilityLabel: "Spend", valueStyle: .currencyUSD, kpis: [], points: points, detailLines: [])
+            return Self.model(dashboard: dashboard).heightFingerprint(section: "usage")
+        }
+
+        #expect(Set([key(days: 1), key(days: 30), key(days: 365)]).count == 1)
+        #expect(key(days: 0) != key(days: 1))
+    }
+
     private static func model(
         percent: Double = 42,
         percentStyle: UsageMenuCardView.Model.PercentStyle = .left,

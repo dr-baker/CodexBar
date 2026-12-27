@@ -7,13 +7,7 @@ import Testing
 struct UsageStorePlanUtilizationTests {
     @Test
     func `coalesces changed usage within hour into single entry`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let hourStart = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone(secondsFromGMT: 0),
-            year: 2026,
-            month: 3,
-            day: 17,
-            hour: 10)))
+        let hourStart = try planMarchDate(day: 17, hour: 10, timeZone: TimeZone(secondsFromGMT: 0))
         let first = planEntry(at: hourStart, usedPercent: 10)
         let second = planEntry(at: hourStart.addingTimeInterval(25 * 60), usedPercent: 35)
 
@@ -32,13 +26,7 @@ struct UsageStorePlanUtilizationTests {
 
     @Test
     func `changed reset boundary within hour appends new entry`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let hourStart = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone(secondsFromGMT: 0),
-            year: 2026,
-            month: 3,
-            day: 17,
-            hour: 10)))
+        let hourStart = try planMarchDate(day: 17, hour: 10, timeZone: TimeZone(secondsFromGMT: 0))
         let first = planEntry(
             at: hourStart.addingTimeInterval(5 * 60),
             usedPercent: 82,
@@ -64,13 +52,7 @@ struct UsageStorePlanUtilizationTests {
 
     @Test
     func `first known reset boundary within hour replaces earlier provisional peak even when usage drops`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let hourStart = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone(secondsFromGMT: 0),
-            year: 2026,
-            month: 3,
-            day: 17,
-            hour: 10)))
+        let hourStart = try planMarchDate(day: 17, hour: 10, timeZone: TimeZone(secondsFromGMT: 0))
         let first = planEntry(
             at: hourStart.addingTimeInterval(5 * 60),
             usedPercent: 82,
@@ -353,19 +335,8 @@ struct UsageStorePlanUtilizationTests {
     @MainActor
     @Test
     func `session chart uses native reset boundaries and fills missing windows`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let firstBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 4,
-            hour: 10)))
-        let thirdBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 4,
-            hour: 20)))
+        let firstBoundary = try planMarchDate(day: 4, hour: 10, timeZone: TimeZone.current)
+        let thirdBoundary = try planMarchDate(day: 4, hour: 20, timeZone: TimeZone.current)
         let histories = [
             planSeries(name: .session, windowMinutes: 300, entries: [
                 planEntry(at: firstBoundary.addingTimeInterval(-30 * 60), usedPercent: 62, resetsAt: firstBoundary),
@@ -391,19 +362,8 @@ struct UsageStorePlanUtilizationTests {
     @MainActor
     @Test
     func `session chart labels only day changes`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let firstBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 4,
-            hour: 20)))
-        let thirdBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 5,
-            hour: 6)))
+        let firstBoundary = try planMarchDate(day: 4, hour: 20, timeZone: TimeZone.current)
+        let thirdBoundary = try planMarchDate(day: 5, hour: 6, timeZone: TimeZone.current)
         let histories = [
             planSeries(name: .session, windowMinutes: 300, entries: [
                 planEntry(at: firstBoundary.addingTimeInterval(-30 * 60), usedPercent: 62, resetsAt: firstBoundary),
@@ -421,33 +381,12 @@ struct UsageStorePlanUtilizationTests {
     }
 
     @MainActor
-    @Test
-    func `session chart labels every second day change`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let firstBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 4,
-            hour: 20)))
-        let secondBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 5,
-            hour: 6)))
-        let thirdBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 6,
-            hour: 6)))
-        let fourthBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 7,
-            hour: 6)))
+    @Test(arguments: [6, 20])
+    func `session chart day labels respect the trailing edge`(lastHour: Int) throws {
+        let firstBoundary = try planMarchDate(day: 4, hour: 20, timeZone: TimeZone.current)
+        let secondBoundary = try planMarchDate(day: 5, hour: 6, timeZone: TimeZone.current)
+        let thirdBoundary = try planMarchDate(day: 6, hour: 6, timeZone: TimeZone.current)
+        let fourthBoundary = try planMarchDate(day: 7, hour: lastHour, timeZone: TimeZone.current)
         let histories = [
             planSeries(name: .session, windowMinutes: 300, entries: [
                 planEntry(at: firstBoundary.addingTimeInterval(-30 * 60), usedPercent: 62, resetsAt: firstBoundary),
@@ -463,53 +402,7 @@ struct UsageStorePlanUtilizationTests {
             provider: .codex,
             referenceDate: fourthBoundary)
 
-        #expect(model.axisIndexes == [0])
-    }
-
-    @MainActor
-    @Test
-    func `session chart drops trailing day label when it would clip at chart edge`() throws {
-        let calendar = Calendar(identifier: .gregorian)
-        let firstBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 4,
-            hour: 20)))
-        let secondBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 5,
-            hour: 6)))
-        let thirdBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 6,
-            hour: 6)))
-        let fourthBoundary = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 3,
-            day: 7,
-            hour: 20)))
-        let histories = [
-            planSeries(name: .session, windowMinutes: 300, entries: [
-                planEntry(at: firstBoundary.addingTimeInterval(-30 * 60), usedPercent: 62, resetsAt: firstBoundary),
-                planEntry(at: secondBoundary.addingTimeInterval(-30 * 60), usedPercent: 20, resetsAt: secondBoundary),
-                planEntry(at: thirdBoundary.addingTimeInterval(-30 * 60), usedPercent: 35, resetsAt: thirdBoundary),
-                planEntry(at: fourthBoundary.addingTimeInterval(-30 * 60), usedPercent: 18, resetsAt: fourthBoundary),
-            ]),
-        ]
-
-        let model = PlanUtilizationHistoryChartMenuView._modelSnapshotForTesting(
-            selectedSeriesRawValue: "session:300",
-            histories: histories,
-            provider: .codex,
-            referenceDate: fourthBoundary)
-
-        #expect(model.axisIndexes == [0, 10])
+        #expect(model.axisIndexes == (lastHour == 6 ? [0] : [0, 10]))
     }
 
     @MainActor
@@ -574,8 +467,8 @@ struct UsageStorePlanUtilizationTests {
     }
 
     @MainActor
-    @Test
-    func `detail line uses lowercase am pm for session hover`() {
+    @Test(arguments: [PlanUtilizationSeriesName.session, .weekly])
+    func `detail line uses lowercase am pm for quota hover`(series: PlanUtilizationSeriesName) {
         let previousLanguage = UserDefaults.standard.object(forKey: "appLanguage")
         UserDefaults.standard.set("en", forKey: "appLanguage")
         defer {
@@ -587,45 +480,15 @@ struct UsageStorePlanUtilizationTests {
         }
 
         let boundary = Date(timeIntervalSince1970: 1_710_048_000) // Mar 11, 2024 1:20 pm UTC
+        let minutes = series == .session ? 300 : 10080
         let histories = [
-            planSeries(name: .session, windowMinutes: 300, entries: [
+            planSeries(name: series, windowMinutes: minutes, entries: [
                 planEntry(at: boundary.addingTimeInterval(-30 * 60), usedPercent: 48, resetsAt: boundary),
             ]),
         ]
 
         let detail = PlanUtilizationHistoryChartMenuView._detailLineForTesting(
-            selectedSeriesRawValue: "session:300",
-            histories: histories,
-            provider: .codex,
-            referenceDate: boundary.addingTimeInterval(-1))
-
-        #expect(detail.contains(" am") || detail.contains(" pm"))
-        #expect(!detail.contains("PM"))
-        #expect(!detail.contains("AM"))
-    }
-
-    @MainActor
-    @Test
-    func `detail line uses lowercase am pm for weekly hover`() {
-        let previousLanguage = UserDefaults.standard.object(forKey: "appLanguage")
-        UserDefaults.standard.set("en", forKey: "appLanguage")
-        defer {
-            if let previousLanguage {
-                UserDefaults.standard.set(previousLanguage, forKey: "appLanguage")
-            } else {
-                UserDefaults.standard.removeObject(forKey: "appLanguage")
-            }
-        }
-
-        let boundary = Date(timeIntervalSince1970: 1_710_048_000) // Mar 11, 2024 1:20 pm UTC
-        let histories = [
-            planSeries(name: .weekly, windowMinutes: 10080, entries: [
-                planEntry(at: boundary.addingTimeInterval(-30 * 60), usedPercent: 48, resetsAt: boundary),
-            ]),
-        ]
-
-        let detail = PlanUtilizationHistoryChartMenuView._detailLineForTesting(
-            selectedSeriesRawValue: "weekly:10080",
+            selectedSeriesRawValue: "\(series.rawValue):\(minutes)",
             histories: histories,
             provider: .codex,
             referenceDate: boundary.addingTimeInterval(-1))
@@ -826,22 +689,24 @@ struct UsageStorePlanUtilizationTests {
     }
 
     @MainActor
-    @Test
-    func `record plan history persists named series from snapshot`() async {
+    @Test(arguments: [false, true])
+    func `record plan history preserves semantic lanes and clamps usage`(drifted: Bool) async {
         let store = Self.makeStore()
         let primaryReset = Date(timeIntervalSince1970: 1_710_000_000)
         let secondaryReset = Date(timeIntervalSince1970: 1_710_086_400)
+        let sessionMinutes = drifted ? 360 : 300
+        let weeklyMinutes = drifted ? 11040 : 10080
         let snapshot = UsageSnapshot(
             primary: RateWindow(
-                usedPercent: 110,
-                windowMinutes: 300,
+                usedPercent: drifted ? 18 : 110,
+                windowMinutes: sessionMinutes,
                 resetsAt: primaryReset,
-                resetDescription: "5h"),
+                resetDescription: drifted ? "6h" : "5h"),
             secondary: RateWindow(
-                usedPercent: -20,
-                windowMinutes: 10080,
+                usedPercent: drifted ? 42 : -20,
+                windowMinutes: weeklyMinutes,
                 resetsAt: secondaryReset,
-                resetDescription: "7d"),
+                resetDescription: drifted ? "7.67d" : "7d"),
             updatedAt: Date(),
             identity: ProviderIdentitySnapshot(
                 providerID: .codex,
@@ -856,10 +721,14 @@ struct UsageStorePlanUtilizationTests {
             now: Date(timeIntervalSince1970: 1_700_000_000))
 
         let histories = store.planUtilizationHistory(for: .codex)
-        #expect(findSeries(histories, name: .session, windowMinutes: 300)?.entries.last?.usedPercent == 100)
-        #expect(findSeries(histories, name: .session, windowMinutes: 300)?.entries.last?.resetsAt == primaryReset)
-        #expect(findSeries(histories, name: .weekly, windowMinutes: 10080)?.entries.last?.usedPercent == 0)
-        #expect(findSeries(histories, name: .weekly, windowMinutes: 10080)?.entries.last?.resetsAt == secondaryReset)
+        #expect(findSeries(histories, name: .session, windowMinutes: sessionMinutes)?.entries.last?
+            .usedPercent == (drifted ? 18 : 100))
+        #expect(findSeries(histories, name: .session, windowMinutes: sessionMinutes)?.entries.last?
+            .resetsAt == primaryReset)
+        #expect(findSeries(histories, name: .weekly, windowMinutes: weeklyMinutes)?.entries.last?
+            .usedPercent == (drifted ? 42 : 0))
+        #expect(findSeries(histories, name: .weekly, windowMinutes: weeklyMinutes)?.entries.last?
+            .resetsAt == secondaryReset)
     }
 
     @MainActor
@@ -893,43 +762,6 @@ struct UsageStorePlanUtilizationTests {
         let histories = store.planUtilizationHistory(for: .codex)
         #expect(findSeries(histories, name: .session, windowMinutes: 0) == nil)
         #expect(findSeries(histories, name: .weekly, windowMinutes: 10080)?.entries.last?.usedPercent == 44)
-    }
-
-    @MainActor
-    @Test
-    func `record plan history keeps semantic codex lanes when durations drift`() async {
-        let store = Self.makeStore()
-        let primaryReset = Date(timeIntervalSince1970: 1_710_000_000)
-        let secondaryReset = Date(timeIntervalSince1970: 1_710_086_400)
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(
-                usedPercent: 18,
-                windowMinutes: 360,
-                resetsAt: primaryReset,
-                resetDescription: "6h"),
-            secondary: RateWindow(
-                usedPercent: 42,
-                windowMinutes: 11040,
-                resetsAt: secondaryReset,
-                resetDescription: "7.67d"),
-            updatedAt: Date(),
-            identity: ProviderIdentitySnapshot(
-                providerID: .codex,
-                accountEmail: "alice@example.com",
-                accountOrganization: nil,
-                loginMethod: "plus"))
-        store._setSnapshotForTesting(snapshot, provider: .codex)
-
-        await store.recordPlanUtilizationHistorySample(
-            provider: .codex,
-            snapshot: snapshot,
-            now: Date(timeIntervalSince1970: 1_700_000_000))
-
-        let histories = store.planUtilizationHistory(for: .codex)
-        #expect(findSeries(histories, name: .session, windowMinutes: 360)?.entries.last?.usedPercent == 18)
-        #expect(findSeries(histories, name: .session, windowMinutes: 360)?.entries.last?.resetsAt == primaryReset)
-        #expect(findSeries(histories, name: .weekly, windowMinutes: 11040)?.entries.last?.usedPercent == 42)
-        #expect(findSeries(histories, name: .weekly, windowMinutes: 11040)?.entries.last?.resetsAt == secondaryReset)
     }
 
     @MainActor
@@ -996,45 +828,24 @@ struct UsageStorePlanUtilizationTests {
     }
 
     @MainActor
-    @Test
-    func `record plan history stores mimo monthly series`() async {
+    @Test(arguments: [(UsageProvider.mimo, 34.0), (.stepfun, 58.0)])
+    func `record plan history stores monthly provider series`(provider: UsageProvider, used: Double) async {
         let store = Self.makeStore()
         store.settings.historicalTrackingEnabled = true
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let snapshot = UsageSnapshot(
             primary: RateWindow(
-                usedPercent: 34,
+                usedPercent: used,
                 windowMinutes: ProviderPaceCapability.monthlyWindowSentinelMinutes,
                 resetsAt: now.addingTimeInterval(20 * 24 * 60 * 60),
                 resetDescription: nil),
             secondary: nil,
             updatedAt: now)
 
-        await store.recordPlanUtilizationHistorySample(provider: .mimo, snapshot: snapshot, now: now)
+        await store.recordPlanUtilizationHistorySample(provider: provider, snapshot: snapshot, now: now)
 
-        let histories = store.planUtilizationHistory(for: .mimo)
-        #expect(findSeries(histories, name: .monthly, windowMinutes: 43200)?.entries.last?.usedPercent == 34)
-    }
-
-    @MainActor
-    @Test
-    func `record plan history stores stepfun monthly series`() async {
-        let store = Self.makeStore()
-        store.settings.historicalTrackingEnabled = true
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(
-                usedPercent: 58,
-                windowMinutes: ProviderPaceCapability.monthlyWindowSentinelMinutes,
-                resetsAt: now.addingTimeInterval(20 * 24 * 60 * 60),
-                resetDescription: nil),
-            secondary: nil,
-            updatedAt: now)
-
-        await store.recordPlanUtilizationHistorySample(provider: .stepfun, snapshot: snapshot, now: now)
-
-        let histories = store.planUtilizationHistory(for: .stepfun)
-        #expect(findSeries(histories, name: .monthly, windowMinutes: 43200)?.entries.last?.usedPercent == 58)
+        let histories = store.planUtilizationHistory(for: provider)
+        #expect(findSeries(histories, name: .monthly, windowMinutes: 43200)?.entries.last?.usedPercent == used)
     }
 
     @MainActor
@@ -1116,9 +927,14 @@ struct UsageStorePlanUtilizationTests {
 
         let providerURL = try #require(store.planUtilizationHistoryStore.directoryURL?
             .appendingPathComponent("zai.json", isDirectory: false))
-        await store.planUtilizationPersistenceCoordinator.waitForPendingWrites()
+        var persistedBuckets: PlanUtilizationHistoryBuckets?
+        try await requireEventually {
+            persistedBuckets = store.planUtilizationHistoryStore.load()[.zai]
+            return persistedBuckets?.histories(for: persistedBuckets?.preferredAccountKey)
+                .first { $0.name == .weekly }?.entries.count == 2
+        }
         #expect(FileManager.default.fileExists(atPath: providerURL.path))
-        let persisted = try #require(store.planUtilizationHistoryStore.load()[.zai])
+        let persisted = try #require(persistedBuckets)
         #expect(persisted.histories(for: persisted.preferredAccountKey)
             .first { $0.name == .weekly }?.entries.map(\.usedPercent) == [42, 58])
     }
@@ -1140,7 +956,6 @@ struct UsageStorePlanUtilizationTests {
         #expect(store.supportsPlanUtilizationHistory(for: .zai) == false)
         await store.recordPlanUtilizationHistorySample(provider: .zai, snapshot: before, now: before.updatedAt)
         #expect(store.planUtilizationHistory(for: .zai).isEmpty)
-        await store.planUtilizationPersistenceCoordinator.waitForPendingWrites()
         #expect(FileManager.default.fileExists(atPath: providerURL.path) == false)
 
         store.settings.historicalTrackingEnabled = true
@@ -1159,8 +974,7 @@ struct UsageStorePlanUtilizationTests {
         #expect(findSeries(store.planUtilizationHistory(for: .zai), name: .weekly, windowMinutes: 10080)?
             .entries.map(\.usedPercent) == [42])
 
-        await store.planUtilizationPersistenceCoordinator.waitForPendingWrites()
-        #expect(FileManager.default.fileExists(atPath: providerURL.path))
+        await expectEventually { FileManager.default.fileExists(atPath: providerURL.path) }
     }
 
     @MainActor
@@ -1254,13 +1068,7 @@ struct UsageStorePlanUtilizationTests {
         let store = Self.makeStore()
         let snapshot = Self.makeSnapshot(provider: .codex, email: "alice@example.com")
         store._setSnapshotForTesting(snapshot, provider: .codex)
-        let calendar = Calendar(identifier: .gregorian)
-        let hourStart = try #require(calendar.date(from: DateComponents(
-            timeZone: TimeZone(secondsFromGMT: 0),
-            year: 2026,
-            month: 3,
-            day: 17,
-            hour: 10)))
+        let hourStart = try planMarchDate(day: 17, hour: 10, timeZone: TimeZone(secondsFromGMT: 0))
         let writeTimes = [
             hourStart.addingTimeInterval(5 * 60),
             hourStart.addingTimeInterval(25 * 60),
@@ -1472,21 +1280,18 @@ struct UsageStorePlanUtilizationTests {
     }
 
     @Test
-    func `saving empty provider removes existing history file`() {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let directoryURL = root
-            .appendingPathComponent("com.steipete.codexbar", isDirectory: true)
-            .appendingPathComponent("history", isDirectory: true)
-        let providerURL = directoryURL.appendingPathComponent("codex.json")
-        let store = PlanUtilizationHistoryStore(directoryURL: directoryURL)
+    func `saving removes only existing stale histories and preserves omitted plugins`() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PlanUtilizationHistoryStore(directoryURL: root)
+        let plugin = try #require(ProviderInstanceID(rawValue: "fixture-plugin"))
+        let buckets = Self.persistedBuckets(usedPercent: 12)
 
-        store.save([.codex: Self.persistedBuckets(usedPercent: 12)])
-        #expect(FileManager.default.fileExists(atPath: providerURL.path))
-
+        store.save([.codex: buckets, plugin: buckets])
         store.save([:])
-
-        #expect(!FileManager.default.fileExists(atPath: providerURL.path))
+        #expect(store.load() == [plugin: buckets])
+        store.save([plugin: PlanUtilizationHistoryBuckets()])
+        #expect(store.load().isEmpty)
     }
 
     @Test
@@ -1557,10 +1362,6 @@ extension UsageStorePlanUtilizationTests {
     @MainActor
     static func makeStore() -> UsageStore {
         let suiteName = "UsageStorePlanUtilizationTests-\(UUID().uuidString)"
-        guard let defaults = UserDefaults(testSuite: suiteName) else {
-            fatalError("Failed to create isolated UserDefaults suite for tests")
-        }
-        defaults.removeTestDomain(forName: suiteName)
         let configStore = testConfigStore(suiteName: suiteName)
         let planHistoryStore = testPlanUtilizationHistoryStore(suiteName: suiteName)
         let temporaryRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
@@ -1581,7 +1382,7 @@ extension UsageStorePlanUtilizationTests {
             fatalError("Failed to seed isolated managed Codex account store: \(error)")
         }
         let isolatedSettings = SettingsStore(
-            userDefaults: defaults,
+            userDefaults: InMemoryUserDefaults(),
             configStore: configStore,
             tokenAccountStore: InMemoryTokenAccountStore())
         let store = UsageStore(
@@ -1677,4 +1478,9 @@ func formattedBoundary(_ date: Date) -> String {
     formatter.timeZone = TimeZone.current
     formatter.dateFormat = "yyyy-MM-dd HH:mm"
     return formatter.string(from: date)
+}
+
+func planMarchDate(day: Int, hour: Int, timeZone: TimeZone?) throws -> Date {
+    try #require(Calendar(identifier: .gregorian).date(from: DateComponents(
+        timeZone: timeZone, year: 2026, month: 3, day: day, hour: hour)))
 }

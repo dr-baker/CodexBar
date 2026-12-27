@@ -82,6 +82,17 @@ struct ClaudeCLIScreenProbeTests {
     }
 
     @Test
+    func `classic renderer usage from a reused session keeps the all models weekly quota`() throws {
+        let text = try Self.capture("usage-pty-2.1.332-classic-reused-session")
+        let snapshot = try ClaudeStatusProbe.parse(text: text)
+        #expect(snapshot.sessionPercentLeft == nil)
+        #expect(snapshot.weeklyPercentLeft == 53)
+        #expect(snapshot.secondaryResetDescription == "Resets Dec 2 at 1:59pm (Europe/Stockholm)")
+        let fable = try #require(snapshot.extraRateWindows.first { $0.id == "claude-weekly-scoped-fable" })
+        #expect(fable.window.usedPercent == 42)
+    }
+
+    @Test
     func `panel taller than fifty rows keeps the session quota on screen`() throws {
         let text = try Self.capture("usage-pty-2.1.294-tall-panel")
         let snapshot = try ClaudeStatusProbe.parse(text: text)
@@ -96,15 +107,11 @@ struct ClaudeCLIScreenProbeTests {
     @Test
     func `identity uses the final status frame with cursor positioned spaces`() throws {
         let status = try Self.capture("status-pty-differential-redraw")
-        let identity = ClaudeStatusProbe.parseIdentity(usageText: nil, statusText: status)
-        #expect(identity.accountEmail == "fixture@example.com")
-        #expect(identity.accountOrganization == "Example Org")
-        #expect(identity.loginMethod == "Max")
         let usage = "Current session\n3% used"
         let snapshot = try ClaudeStatusProbe.parse(text: usage, statusText: status)
-        #expect(snapshot.accountEmail == identity.accountEmail)
-        #expect(snapshot.accountOrganization == identity.accountOrganization)
-        #expect(snapshot.loginMethod == identity.loginMethod)
+        #expect(snapshot.accountEmail == "fixture@example.com")
+        #expect(snapshot.accountOrganization == "Example Org")
+        #expect(snapshot.loginMethod == "Max")
         #expect(snapshot.rawText == usage + status)
     }
 

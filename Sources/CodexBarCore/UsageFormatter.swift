@@ -1,8 +1,9 @@
 import Foundation
 
-public enum ResetTimeDisplayStyle: String, Codable, Sendable {
+public enum ResetTimeDisplayStyle: String, CaseIterable, Codable, Sendable {
     case countdown
     case absolute
+    case combined
 }
 
 public enum UsageFormatter {
@@ -13,41 +14,28 @@ public enum UsageFormatter {
     private nonisolated(unsafe) static var localeProvider: (@Sendable () -> Locale)?
 
     public static func setLocalizationProvider(_ provider: @escaping @Sendable (String) -> String) {
-        self.localizationLock.lock()
-        self.localizationProvider = provider
-        self.localizationLock.unlock()
+        self.localizationLock.withLock { self.localizationProvider = provider }
     }
 
     public static func clearLocalizationProvider() {
-        self.localizationLock.lock()
-        self.localizationProvider = nil
-        self.localizationLock.unlock()
+        self.localizationLock.withLock { self.localizationProvider = nil }
     }
 
     public static func setLocaleProvider(_ provider: @escaping @Sendable () -> Locale) {
-        self.localizationLock.lock()
-        self.localeProvider = provider
-        self.localizationLock.unlock()
+        self.localizationLock.withLock { self.localeProvider = provider }
     }
 
     public static func clearLocaleProvider() {
-        self.localizationLock.lock()
-        self.localeProvider = nil
-        self.localizationLock.unlock()
+        self.localizationLock.withLock { self.localeProvider = nil }
     }
 
     static func currentLocale() -> Locale {
-        self.localizationLock.lock()
-        let provider = self.localeProvider
-        self.localizationLock.unlock()
+        let provider = self.localizationLock.withLock { self.localeProvider }
         return provider?() ?? Locale(identifier: "en_US_POSIX")
     }
 
     public static func localized(_ key: String) -> String {
-        self.localizationLock.lock()
-        let provider = self.localizationProvider
-        self.localizationLock.unlock()
-        if let provider {
+        if let provider = self.localizationLock.withLock({ self.localizationProvider }) {
             return provider(key)
         }
         #if canImport(ObjectiveC)
@@ -62,8 +50,7 @@ public enum UsageFormatter {
         #endif
 
         switch key {
-        case "Updated relative %@": return "Updated %@"
-        case "Updated absolute %@": return "Updated %@"
+        case "Updated relative %@", "Updated absolute %@": return "Updated %@"
         case "usage_percent_suffix_left": return "left"
         case "usage_percent_suffix_used": return "used"
         case "reset_tomorrow_format": return "tomorrow, %@"
@@ -149,18 +136,23 @@ public enum UsageFormatter {
     }
 
     public static func resetDescription(from date: Date, now: Date = .init()) -> String {
-        // Human-friendly phrasing: today / tomorrow / date+time.
         let calendar = Calendar.current
+        let clock = Date.FormatStyle.dateTime.hour().minute().locale(self.currentLocale())
         if calendar.isDate(date, inSameDayAs: now) {
-            return date.formatted(.dateTime.hour().minute().locale(self.currentLocale()))
+            return date.formatted(clock)
         }
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
            calendar.isDate(date, inSameDayAs: tomorrow)
         {
-            let timeStr = date.formatted(.dateTime.hour().minute().locale(self.currentLocale()))
-            return self.localized("reset_tomorrow_format", timeStr)
+            return self.localized("reset_tomorrow_format", date.formatted(clock))
         }
-        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(self.currentLocale()))
+        // At the next occurrence of today's weekday, use the date to avoid ambiguity.
+        if date > now, let nextWeek = calendar.date(byAdding: .day, value: 7, to: now),
+           date < calendar.startOfDay(for: nextWeek)
+        {
+            return date.formatted(clock.weekday(.abbreviated))
+        }
+        return date.formatted(clock.month(.abbreviated).day())
     }
 
     public static func resetLine(
@@ -169,12 +161,14 @@ public enum UsageFormatter {
         now: Date = .init()) -> String?
     {
         if let date = window.resetsAt, self.resetCountdownMinutes(from: date, now: now) != nil {
-            if style == .countdown {
+            if style != .absolute {
                 let duration = self.resetCountdownDuration(from: date, now: now)
                 if duration == "now" {
                     return self.localized("Resets now")
                 }
-                return self.localized("Resets in %@", duration)
+                let countdown = self.localized("Resets in %@", duration)
+                guard style == .combined else { return countdown }
+                return "\(countdown) (\(self.resetDescription(from: date, now: now)))"
             }
             let text = self.resetDescription(from: date, now: now)
             return self.localized("Resets %@", text)
@@ -208,7 +202,13 @@ public enum UsageFormatter {
             let rel = RelativeDateTimeFormatter()
             rel.locale = self.currentLocale()
             rel.unitsStyle = .abbreviated
-            return self.localized("Updated relative %@", rel.localizedString(for: date, relativeTo: now))
+            var elapsed = rel.localizedString(for: date, relativeTo: now)
+            // French, Russian and Swedish abbreviate the past to a signed number, such as "-5 h".
+            if elapsed.hasPrefix("-") || elapsed.hasPrefix("\u{2212}") {
+                rel.unitsStyle = .short
+                elapsed = rel.localizedString(for: date, relativeTo: now)
+            }
+            return self.localized("Updated relative %@", elapsed)
             #else
             let seconds = max(0, elapsedSeconds)
             if seconds < 3600 {
@@ -221,7 +221,8 @@ public enum UsageFormatter {
         } else {
             return self.localized(
                 "Updated absolute %@",
-                date.formatted(.dateTime.hour().minute().locale(self.currentLocale())))
+                date.formatted(
+                    .dateTime.month(.abbreviated).day().hour().minute().locale(self.currentLocale())))
         }
     }
 
@@ -248,33 +249,6 @@ public enum UsageFormatter {
             return String(format: "%.0f", rounded)
         }
         return String(format: "%.2f", value)
-    }
-
-    /// Formats a USD value into a target currency code with exchange rate conversion applied.
-    public static func convertedCostString(_ usdValue: Double, targetCurrency: String) -> String {
-        let converted = Self.convertedCost(
-            usdValue,
-            preferredCurrency: targetCurrency,
-            providerCurrency: "USD")
-        return self.currencyString(converted.value, currencyCode: converted.currencyCode)
-    }
-
-    /// Formats a value from one currency into another via USD pivot conversion.
-    /// Useful when displaying provider costs that are denominated in non-USD currencies
-    /// (e.g., Anthropic extra usage returned in GBP) under the user's preferred currency.
-    public static func convertedCostString(
-        _ value: Double,
-        fromCurrency: String,
-        targetCurrency: String) -> String
-    {
-        guard let converted = CurrencyExchange.shared.convert(
-            amount: value,
-            from: fromCurrency,
-            to: targetCurrency)
-        else {
-            return self.currencyString(value, currencyCode: fromCurrency)
-        }
-        return self.currencyString(converted, currencyCode: targetCurrency)
     }
 
     /// Resolves the effective currency code for cost display given user preference
@@ -327,10 +301,8 @@ public enum UsageFormatter {
         return (converted, targetCurrency)
     }
 
-    /// Formats a USD value with proper negative handling and thousand separators.
-    /// Uses Swift's modern FormatStyle API (iOS 15+/macOS 12+) for robust, locale-aware formatting.
     public static func usdString(_ value: Double) -> String {
-        value.formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")))
+        self.currencyString(value, currencyCode: "USD")
     }
 
     public static let costEstimateHint = "Estimated from local logs · may differ from your bill"
@@ -426,34 +398,6 @@ public enum UsageFormatter {
         return "\(bytes) \(word)"
     }
 
-    public static func creditEventSummary(_ event: CreditEvent) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        let number = NumberFormatter()
-        number.numberStyle = .decimal
-        number.maximumFractionDigits = 2
-        let credits = number.string(from: NSNumber(value: event.creditsUsed)) ?? "0"
-        return "\(formatter.string(from: event.date)) · \(event.service) · \(credits) credits"
-    }
-
-    public static func creditEventCompact(_ event: CreditEvent) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d"
-        let number = NumberFormatter()
-        number.numberStyle = .decimal
-        number.maximumFractionDigits = 2
-        let credits = number.string(from: NSNumber(value: event.creditsUsed)) ?? "0"
-        return "\(formatter.string(from: event.date)) — \(event.service): \(credits)"
-    }
-
-    public static func creditShort(_ value: Double) -> String {
-        if value >= 1000 {
-            let k = value / 1000
-            return String(format: "%.1fk", k)
-        }
-        return String(format: "%.0f", value)
-    }
-
     public static func truncatedSingleLine(_ text: String, max: Int = 80) -> String {
         let single = text
             .replacingOccurrences(of: "\n", with: " ")
@@ -486,6 +430,7 @@ public enum UsageFormatter {
             cleaned.removeSubrange(trailing)
         }
 
+        if cleaned == "gpt-6.3-astra" || cleaned == "openai/gpt-6.3-astra" { return "GPT-6.3 Astra" }
         return cleaned.isEmpty ? raw : cleaned
     }
 

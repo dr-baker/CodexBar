@@ -50,17 +50,4 @@ struct BackgroundWorkPowerPolicyTests {
 
         #expect(ContinuousClock.now >= fallback)
     }
-
-    @Test
-    func `usage refresh wiring applies the shared policy`() {
-        #expect(UsageStore.effectiveAutomaticRefreshInterval(
-            60,
-            lowPowerModeEnabled: false) == 60)
-        #expect(UsageStore.effectiveAutomaticRefreshInterval(
-            60,
-            lowPowerModeEnabled: true) == 1800.0)
-        #expect(UsageStore.effectiveAutomaticRefreshInterval(
-            nil,
-            lowPowerModeEnabled: true) == nil)
-    }
 }

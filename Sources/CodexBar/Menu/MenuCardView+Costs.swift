@@ -143,8 +143,7 @@ extension UsageMenuCardView.Model {
         metadata: ProviderMetadata,
         snapshot: UsageSnapshot?,
         credits: CreditsSnapshot?,
-        error: String?,
-        preferredCurrencyCode: String = "auto") -> String?
+        error: String?) -> String?
     {
         guard metadata.supportsCredits else { return nil }
         let visibility = ProviderDescriptorRegistry.descriptor(for: metadata.id).presentation.menuCard.creditsVisibility
@@ -197,14 +196,13 @@ extension UsageMenuCardView.Model {
         snapshot: CostUsageTokenSnapshot?,
         error: String?,
         preferredCurrencyCode: String = "auto",
-        calendar: Calendar = .current) -> TokenUsageSection?
+        calendar sourceCalendar: Calendar = .current) -> TokenUsageSection?
     {
-        guard ProviderDescriptorRegistry.descriptor(for: provider).tokenCost.supportsTokenCost else {
-            return nil
-        }
-        guard enabled else { return nil }
-        guard let snapshot else { return nil }
-        let tokensOnly = ProviderDescriptorRegistry.descriptor(for: provider).tokenCost.presentation == .tokensOnly
+        let tokenCost = ProviderDescriptorRegistry.descriptor(for: provider).tokenCost
+        guard tokenCost.supportsTokenCost, enabled, let snapshot else { return nil }
+        let presentation = tokenCost.presentation
+        let tokensOnly = presentation.showsTokensOnly(hasEstimates: snapshot.last30DaysCostUSD != nil)
+        let calendar = tokenCost.chartCalendar ?? sourceCalendar
 
         let sessionCost = snapshot.sessionCostUSD.map {
             UsageFormatter.convertedCostString(
@@ -267,15 +265,25 @@ extension UsageMenuCardView.Model {
                 $0,
                 preferredCurrency: preferredCurrencyCode,
                 providerCurrency: snapshot.currencyCode)
-            return String(format: L("Cursor-metered: %@ (%@)"), amount, windowLabel.lowercased())
+            return String(format: L("Grok Build-metered: %@ (%@)"), amount, windowLabel.lowercased())
+        }
+        let grokBotLine: String? = (tokensOnly ? nil : snapshot.cursorGrokBot).map { spend in
+            Self.cursorGrokBotLine(
+                spend: spend,
+                preferredCurrencyCode: preferredCurrencyCode,
+                providerCurrencyCode: snapshot.currencyCode,
+                windowLabel: windowLabel)
         }
         let incompleteCount = CostUsageIncompleteRequests.sum(snapshot.daily.map(\.incompleteRequestCount))
         let todayIncompleteCount = snapshot.summary(forLastDays: 1, calendar: calendar).incompleteRequestCount
         let err = (error?.isEmpty ?? true) ? nil : error
+        let showsCoverage = tokensOnly || (presentation == .costWhenAvailable && snapshot.historyScanIsPartial)
+        let unpricedCount = snapshot.daily.reduce(0) { $0 + max(0, $1.unpricedRequestCount ?? 0) }
         let hints = [
-            Self.tokenUsageHint(provider: provider),
+            Self.tokenUsageHint(provider: provider, tokensOnly: tokensOnly),
             UsageFormatter.incompleteUsageNote(incompleteCount),
-            tokensOnly ? Self.tokenHistoryCoverageHint(snapshot) : nil,
+            showsCoverage ? Self.tokenHistoryCoverageHint(snapshot) : nil,
+            !tokensOnly ? UsageFormatter.unpricedUsageNote(unpricedCount) : nil,
         ]
             .compactMap(\.self)
         return TokenUsageSection(
@@ -283,7 +291,7 @@ extension UsageMenuCardView.Model {
             sessionLine: sessionLine + UsageFormatter.incompleteUsageSuffix(todayIncompleteCount),
             monthLine: monthLine + UsageFormatter.incompleteUsageSuffix(incompleteCount),
             meteredLine: meteredLine,
-            comparisonLines: comparisonPeriodsEnabled
+            comparisonLines: [grokBotLine].compactMap(\.self) + (comparisonPeriodsEnabled
                 ? snapshot.comparisonSummaries(calendar: calendar).map {
                     tokensOnly ? Self.tokenWindowLine(
                         label: Self.costHistoryWindowLabel(days: $0.days), tokens: $0.totalTokens) : Self
@@ -292,20 +300,39 @@ extension UsageMenuCardView.Model {
                             currencyCode: UsageFormatter.effectiveCurrencyCode(
                                 preferred: preferredCurrencyCode,
                                 providerCurrency: snapshot.currencyCode),
-                            sourceCurrencyCode: snapshot.currencyCode)
+                            sourceCurrencyCode: snapshot.currencyCode,
+                            historyIsFullyScanned: snapshot.historyIsFullyScanned)
                 }
-                : [],
+                : []),
             hintLine: hints.isEmpty ? nil : hints.joined(separator: "\n"),
             errorLine: err,
-            errorCopyText: (error?.isEmpty ?? true) ? nil : error)
+            errorCopyText: err)
+    }
+
+    static func cursorGrokBotLine(
+        spend: CursorGrokBotSpend,
+        preferredCurrencyCode: String,
+        providerCurrencyCode: String?,
+        windowLabel: String) -> String
+    {
+        let amount = UsageFormatter.convertedCostString(
+            spend.chargedUSD,
+            preferredCurrency: preferredCurrencyCode,
+            providerCurrency: providerCurrencyCode)
+        let format = spend.requests == 1
+            ? L("Grok Bot: %@ charged · %d request (%@)")
+            : L("Grok Bot: %@ charged · %d requests (%@)")
+        return String(format: format, amount, spend.requests, windowLabel.lowercased())
     }
 
     static func costWindowLine(
         summary: CostUsageWindowSummary,
         currencyCode: String,
-        sourceCurrencyCode: String? = nil) -> String
+        sourceCurrencyCode: String? = nil,
+        historyIsFullyScanned: Bool = true) -> String
     {
-        let label = Self.costHistoryWindowLabel(days: summary.days)
+        let period = Self.costHistoryWindowLabel(days: summary.days)
+        let label = historyIsFullyScanned ? period : L("%@ (partial)", period)
         let cost = summary.totalCostUSD.map {
             UsageFormatter.convertedCostString(
                 $0,
@@ -321,8 +348,8 @@ extension UsageMenuCardView.Model {
             UsageFormatter.tokenCountString(totalTokens)) + suffix
     }
 
-    static func tokenUsageHint(provider: UsageProvider) -> String? {
-        let lines = Self.tokenUsageHintLines(provider: provider)
+    static func tokenUsageHint(provider: UsageProvider, tokensOnly: Bool = false) -> String? {
+        let lines = Self.tokenUsageHintLines(provider: provider, tokensOnly: tokensOnly)
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
@@ -343,8 +370,12 @@ extension UsageMenuCardView.Model {
             : L("Local token history is unavailable or incomplete.")
     }
 
-    static func tokenUsageHintLines(provider: UsageProvider) -> [String] {
-        ProviderDescriptorRegistry.descriptor(for: provider).tokenCost.menuHintLines.map { hint in
+    static func tokenUsageHintLines(provider: UsageProvider, tokensOnly: Bool = false) -> [String] {
+        let tokenCost = ProviderDescriptorRegistry.descriptor(for: provider).tokenCost
+        if tokensOnly, tokenCost.presentation == .costWhenAvailable {
+            return [L("Local token history · dollar costs unavailable")]
+        }
+        return tokenCost.menuHintLines.map { hint in
             switch hint {
             case let .localized(key): L(key)
             case .estimate: UsageFormatter.costEstimateHint(provider: provider)
@@ -457,51 +488,41 @@ extension UsageMenuCardView.Model {
         isClaudeAdminAPI: Bool = false,
         preferredCurrencyCode: String = "auto") -> ProviderCostSection?
     {
-        guard style != .hidden else { return nil }
-        guard let cost else { return nil }
+        guard style != .hidden, let cost else { return nil }
 
-        /// Formats a cost value using the user's currency preference.
-        func formatCost(_ value: Double, providerCurrency: String? = nil) -> String {
+        // Formats a cost value using the user's currency preference.
+        func formatCost(_ value: Double) -> String {
             UsageFormatter.convertedCostString(
                 value,
                 preferredCurrency: preferredCurrencyCode,
-                providerCurrency: providerCurrency ?? cost.currencyCode)
+                providerCurrency: cost.currencyCode)
         }
 
-        if style == .extraUsageBalance {
-            let balance = formatCost(cost.used)
-            return ProviderCostSection(
-                title: L("Extra usage"),
+        func balanceSection(_ title: String, _ value: String) -> ProviderCostSection {
+            ProviderCostSection(
+                title: title,
                 percentUsed: nil,
-                spendLine: "\(L("Balance")): \(balance)",
+                spendLine: "\(L("Balance")): \(value)",
                 percentLine: nil)
         }
 
-        if style == .zenBalance {
-            let balance = formatCost(cost.used)
-            return ProviderCostSection(
-                title: L("Zen balance"),
-                percentUsed: nil,
-                spendLine: "\(L("Balance")): \(balance)",
-                percentLine: nil)
-        }
-
-        if style == .pointsBalance {
-            let balance = String(format: "%.0f", cost.used)
-            return ProviderCostSection(
-                title: L("Credits"),
-                percentUsed: nil,
-                spendLine: "\(L("Balance")): \(balance)",
-                percentLine: nil)
-        }
-
-        if style == .prepaidCredits {
-            let balance = UsageFormatter.currencyString(cost.used, currencyCode: cost.currencyCode)
-            return ProviderCostSection(
-                title: L("Credits"),
-                percentUsed: nil,
-                spendLine: "\(L("Balance")): \(balance)",
-                percentLine: nil)
+        switch style {
+        case .extraUsageBalance:
+            return balanceSection(L("Extra usage"), formatCost(cost.used))
+        case .zenBalance:
+            return balanceSection(L("Zen balance"), formatCost(cost.used))
+        case .pointsBalance:
+            return balanceSection(L("Credits"), String(format: "%.0f", cost.used))
+        case .prepaidCredits:
+            return balanceSection(
+                L("Credits"),
+                UsageFormatter.currencyString(cost.used, currencyCode: cost.currencyCode))
+        case .payAsYouGoBalance:
+            return balanceSection(L("metric_mistral_payg"), formatCost(cost.used))
+        case .creditsUsage:
+            return Self.creditsUsageSection(cost: cost, percentStyle: percentStyle)
+        default:
+            break
         }
 
         if style == .payAsYouGoSpend {
@@ -516,19 +537,6 @@ extension UsageMenuCardView.Model {
                 balanceLine: balanceLine)
         }
 
-        if style == .payAsYouGoBalance {
-            let balance = formatCost(cost.used)
-            return ProviderCostSection(
-                title: L("metric_mistral_payg"),
-                percentUsed: nil,
-                spendLine: "\(L("Balance")): \(balance)",
-                percentLine: nil)
-        }
-
-        if style == .creditsUsage {
-            return Self.creditsUsageSection(cost: cost, percentStyle: percentStyle)
-        }
-
         if style == .apiSpend || (style == .claude && isClaudeAdminAPI) {
             let spend = formatCost(cost.used)
             let periodLabel = Self.localizedPeriodLabel(cost.period ?? "Last 30 days")
@@ -541,7 +549,17 @@ extension UsageMenuCardView.Model {
 
         if style == .claude {
             if cost.limit <= 0 {
-                guard let balance = cost.balance else { return nil }
+                guard let balance = cost.balance else {
+                    // Uncapped spend-only accounts have no quota denominator, including at zero spend.
+                    guard cost.limit == 0, cost.period == "This month", cost.used.isFinite, cost.used >= 0
+                    else { return nil }
+                    let periodLabel = Self.localizedPeriodLabel("This month")
+                    return ProviderCostSection(
+                        title: L("Extra usage"),
+                        percentUsed: nil,
+                        spendLine: "\(periodLabel): \(formatCost(cost.used))",
+                        percentLine: nil)
+                }
                 let value = formatCost(balance)
                 return .inlineBalance(
                     title: L("Credits"),
@@ -566,7 +584,7 @@ extension UsageMenuCardView.Model {
         let title: String
 
         if style == .clawRouter {
-            title = "Monthly budget"
+            title = L("Monthly budget")
             used = formatCost(cost.used)
             limit = formatCost(cost.limit)
         } else if cost.currencyCode == "Quota" {
@@ -594,7 +612,7 @@ extension UsageMenuCardView.Model {
             title: title,
             percentUsed: percentUsed,
             spendLine: "\(periodLabel): \(used) / \(limit)",
-            percentLine: String(format: L("%.0f%% used"), min(100, max(0, percentUsed))),
+            percentLine: String(format: L("%.0f%% used"), percentUsed),
             balanceLine: style == .claude ? cost.balance.map { "\(L("Balance")): \(formatCost($0))" } : nil,
             personalSpendLine: personalSpendLine,
             showsInProviderDetails: style != .claude,
@@ -677,5 +695,9 @@ extension UsageFormatter {
 
     static func incompleteUsageNote(_ count: Int) -> String? {
         count > 0 ? L("Excluded requests with missing final usage: %d", count) : nil
+    }
+
+    static func unpricedUsageNote(_ count: Int) -> String? {
+        count > 0 ? "\(L("Partial estimate")) · \(L("Unpriced")) \(count)" : nil
     }
 }

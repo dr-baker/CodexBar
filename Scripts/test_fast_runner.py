@@ -30,6 +30,7 @@ class NativeTestRunnerTests(unittest.TestCase):
             "Path(os.environ['NATIVE_TEST_CAPTURE']).write_text(json.dumps("
             "{'arguments': sys.argv[1:], 'environment': {key: os.environ.get(key) for key in keys}}))\n"
             "if sys.argv[1:] == ['test', 'list']: print('CodexBarTests.FixtureTests/example()')\n"
+            "else: print('◇ Test run started.\\n✔ Test run with 1 test passed after 0.001 seconds.')\n"
             "raise SystemExit(int(os.environ.get('NATIVE_TEST_EXIT', '0')))\n",
             encoding="utf-8",
         )
@@ -87,15 +88,12 @@ class NativeTestRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 23, result.stderr)
 
     def test_make_does_not_launch_swift_when_environment_setup_fails(self):
-        for target in ["test-tty", "test-live"]:
-            with self.subTest(target=target):
-                self.capture.unlink(missing_ok=True)
-                # This fixture directory intentionally has no Scripts/test_environment.sh.
-                result = self.run_command([
-                    "make", "-s", "-C", str(self.directory), "-f", str(ROOT / "Makefile"), target,
-                ])
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(self.capture.exists())
+        # This fixture directory intentionally has no Scripts/test_environment.sh.
+        result = self.run_command([
+            "make", "-s", "-C", str(self.directory), "-f", str(ROOT / "Makefile"), "test-tty",
+        ])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.capture.exists())
 
     def test_scrubber_preserves_explicit_build_search_paths(self):
         for name in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
@@ -179,7 +177,8 @@ class NativeTestRunnerTests(unittest.TestCase):
             "'flag_preserved': os.environ.get('CODEXBAR_DISABLE_KEYCHAIN_ACCESS') == '1',\n"
             "'local_dependency_preserved': os.environ.get('CODEXBAR_USE_LOCAL_SWEETCOOKIEKIT') == '1',\n"
             "}))\n"
-            "if sys.argv[1:] == ['test', 'list']: print('CodexBarTests.FixtureTests/example()')\n",
+            "if sys.argv[1:] == ['test', 'list']: print('CodexBarTests.FixtureTests/example()')\n"
+            "else: print('◇ Test run started.\\n✔ Test run with 1 test passed after 0.001 seconds.')\n",
             encoding="utf-8",
         )
         self.environment.update(dict.fromkeys(sensitive_names, "sentinel-harness-secret"))
@@ -190,7 +189,7 @@ class NativeTestRunnerTests(unittest.TestCase):
             ["bash", "Scripts/test.sh", "--direct-workers", "4"],
             ["bash", "Scripts/test-plugin-engines.sh"],
             *[["make", "-s", target] for target in
-              ["test", "test-fast", "test-skip-build", "test-tty", "test-live"]],
+              ["test", "test-fast", "test-skip-build", "test-tty"]],
         ]
         for command in commands:
             with self.subTest(command=command):

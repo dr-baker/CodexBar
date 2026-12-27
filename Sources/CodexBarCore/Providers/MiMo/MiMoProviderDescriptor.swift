@@ -27,7 +27,7 @@ public enum MiMoProviderDescriptor {
                 let encoded = try? JSONEncoder().encode(messages)
                 return .init(
                     settings: [
-                        "REGION": context.env["MIMO_TOKEN_PLAN_REGION"] ?? "cn",
+                        "REGION": SettingsValue.cleaned(context.env["MIMO_TOKEN_PLAN_REGION"])?.lowercased() ?? "cn",
                         "MESSAGES": encoded.flatMap { String(data: $0, encoding: .utf8) } ?? "{}",
                     ],
                     secrets: ["MIMO_API_KEY": key])
@@ -64,7 +64,7 @@ public enum MiMoProviderDescriptor {
                 debugLogUnavailableMessage: "Xiaomi MiMo debug log not yet implemented",
                 usesDetailBackedWindow: true,
                 browserCookieOrder: ProviderBrowserCookieDefaults.defaultImportOrder,
-                dashboardURL: "https://platform.xiaomimimo.com/#/console/balance",
+                dashboardURL: "https://mimo.mi.com/platform/console/balance",
                 statusPageURL: nil),
             branding: ProviderBranding(
                 iconStyle: .init(provider: .mimo),
@@ -94,10 +94,10 @@ public enum MiMoProviderDescriptor {
                     creditsVisibility: .hiddenWhenUsageSnapshotPresent,
                     showsPrimaryBalanceDescription: true,
                     hidesPrimaryResetWithoutDate: true),
-                menu: ProviderMenuDescriptorPresentation(primaryDescriptionIsDetail: { _ in true }),
                 planRow: ProviderPlanRowPresentation(stripsBalancePrefix: true)),
             fetchPlan: ProviderFetchPlan(
                 sourceModes: [.auto, .api, .web],
+                hasDirectWebSource: { MiMoWebFetchStrategy.resolveManualCookieHeader(context: $0) != nil },
                 pipeline: ProviderFetchPipeline(resolveStrategies: { context in
                     if context.sourceMode == .api || (context.sourceMode == .auto && Self.apiKey(context.env) != nil) {
                         return [Self.apiStrategy()]
@@ -110,11 +110,7 @@ public enum MiMoProviderDescriptor {
             cli: ProviderCLIConfig(
                 name: "mimo",
                 aliases: ["xiaomi-mimo"],
-                versionDetector: nil,
-                browserSupportExemption: { sourceMode, environment, _ in
-                    guard sourceMode == .auto, let environment else { return false }
-                    return MiMoLocalUsageFallback.cacheExists(environment: environment)
-                }))
+                versionDetector: nil))
     }
 }
 
@@ -151,14 +147,15 @@ struct MiMoWebFetchStrategy: ProviderFetchStrategy {
         guard context.settings?.mimo?.cookieSource != .off else {
             throw MiMoSettingsError.missingCookie()
         }
+        func fetchResult(cookieHeader: String) async throws -> ProviderFetchResult {
+            let snapshot = try await MiMoUsageFetcher.fetchUsage(cookieHeader: cookieHeader, environment: context.env)
+            return self.makeResult(usage: snapshot.toUsageSnapshot(), sourceLabel: "web")
+        }
         if context.settings?.mimo?.cookieSource == .manual {
             guard let manualCookie = Self.resolveManualCookieHeader(context: context) else {
                 throw MiMoSettingsError.invalidCookie
             }
-            let snapshot = try await MiMoUsageFetcher.fetchUsage(
-                cookieHeader: manualCookie,
-                environment: context.env)
-            return self.makeResult(usage: snapshot.toUsageSnapshot(), sourceLabel: "web")
+            return try await fetchResult(cookieHeader: manualCookie)
         }
         #if os(macOS)
         var lastError: Error?
@@ -167,10 +164,7 @@ struct MiMoWebFetchStrategy: ProviderFetchStrategy {
            let cachedHeader = MiMoCookieHeader.normalizedHeader(from: cached.cookieHeader)
         {
             do {
-                let snapshot = try await MiMoUsageFetcher.fetchUsage(
-                    cookieHeader: cachedHeader,
-                    environment: context.env)
-                return self.makeResult(usage: snapshot.toUsageSnapshot(), sourceLabel: "web")
+                return try await fetchResult(cookieHeader: cachedHeader)
             } catch {
                 guard Self.shouldRetryNextSession(for: error) else {
                     throw error
@@ -183,45 +177,37 @@ struct MiMoWebFetchStrategy: ProviderFetchStrategy {
         let sessions = try MiMoCookieImporter.sessionCandidates(browserDetection: context.browserDetection)
         for session in sessions {
             do {
-                let snapshot = try await MiMoUsageFetcher.fetchUsage(
-                    cookieHeader: session.cookieHeader,
-                    environment: context.env)
+                let result = try await fetchResult(cookieHeader: session.cookieHeader)
                 CookieHeaderCache.store(
                     provider: .mimo,
                     cookieHeader: session.cookieHeader,
                     sourceLabel: session.sourceLabel)
-                return self.makeResult(usage: snapshot.toUsageSnapshot(), sourceLabel: "web")
+                return result
             } catch {
                 guard Self.shouldRetryNextSession(for: error) else {
                     throw error
                 }
                 lastError = error
-                continue
             }
         }
 
         if let lastError {
             throw lastError
         }
-        throw MiMoSettingsError.missingCookie()
-        #else
-        throw MiMoSettingsError.missingCookie()
         #endif
+        throw MiMoSettingsError.missingCookie()
     }
 
     func shouldFallback(on error: Error, context _: ProviderFetchContext) -> Bool {
         Self.shouldFallbackToLocal(error: error)
     }
 
-    private static func resolveManualCookieHeader(context: ProviderFetchContext) -> String? {
+    fileprivate static func resolveManualCookieHeader(context: ProviderFetchContext) -> String? {
         guard context.settings?.mimo?.cookieSource == .manual else { return nil }
         return MiMoCookieHeader.normalizedHeader(from: context.settings?.mimo?.manualCookieHeader)
     }
 
     private static func shouldRetryNextSession(for error: Error) -> Bool {
-        if error is DecodingError {
-            return true
-        }
         guard let mimoError = error as? MiMoUsageError else {
             return false
         }
@@ -254,18 +240,10 @@ struct MiMoLocalFetchStrategy: ProviderFetchStrategy {
     }
 
     func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        let path = Self.cachePath(context: context)
+        let path = MiMoLocalUsageFallback.cachePath(environment: context.env)
         guard let snapshot = MiMoLocalUsageFallback.snapshot(cachePath: path) else {
             throw MiMoLocalUsageError.invalidCache(path)
         }
         return self.makeResult(usage: snapshot.toUsageSnapshot(includeBalance: false), sourceLabel: "local")
-    }
-
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
-    }
-
-    private static func cachePath(context: ProviderFetchContext) -> String {
-        MiMoLocalUsageFallback.cachePath(environment: context.env)
     }
 }

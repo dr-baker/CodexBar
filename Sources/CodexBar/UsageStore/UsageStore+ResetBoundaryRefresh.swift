@@ -2,7 +2,7 @@ import CodexBarCore
 import Foundation
 
 extension UsageStore {
-    private struct ResetBoundaryRefreshCandidate {
+    struct ResetBoundaryRefreshCandidate {
         var refreshAt: Date
         var boundaryRefreshAt: Date
     }
@@ -68,74 +68,36 @@ extension UsageStore {
         self.scheduledResetBoundaryRefreshAt = nil
     }
 
-    nonisolated static func nextResetBoundaryRefreshDate(
-        snapshots: [ProviderInstanceID: UsageSnapshot],
-        normalRefreshInterval: TimeInterval?,
-        minimumAutomaticRefreshInterval: TimeInterval? = nil,
-        attemptedBoundaryRefreshes: Set<Date> = [],
-        now: Date)
-        -> Date?
-    {
-        self.nextResetBoundaryRefreshCandidate(
-            snapshots: snapshots,
-            normalRefreshInterval: normalRefreshInterval,
-            minimumAutomaticRefreshInterval: minimumAutomaticRefreshInterval,
-            attemptedBoundaryRefreshes: attemptedBoundaryRefreshes,
-            now: now)?
-            .refreshAt
-    }
-
     nonisolated static func shouldRecordResetBoundaryAttempt(isRefreshing: Bool) -> Bool {
         !isRefreshing
     }
 
-    private nonisolated static func nextResetBoundaryRefreshCandidate(
+    nonisolated static func nextResetBoundaryRefreshCandidate(
         snapshots: [ProviderInstanceID: UsageSnapshot],
         normalRefreshInterval: TimeInterval?,
-        minimumAutomaticRefreshInterval: TimeInterval?,
+        minimumAutomaticRefreshInterval: TimeInterval? = nil,
         attemptedBoundaryRefreshes: Set<Date> = [],
         now: Date)
         -> ResetBoundaryRefreshCandidate?
     {
         guard let normalRefreshInterval else { return nil }
         let normalRefreshDate = now.addingTimeInterval(normalRefreshInterval)
-        let earliestAutomaticRefreshDate = minimumAutomaticRefreshInterval.map(now.addingTimeInterval)
-        return snapshots.values
-            .flatMap { snapshot in
-                Self.resetBoundaryRefreshCandidates(
-                    snapshot: snapshot,
-                    now: now,
-                    normalRefreshDate: normalRefreshDate,
-                    earliestAutomaticRefreshDate: earliestAutomaticRefreshDate,
-                    attemptedBoundaryRefreshes: attemptedBoundaryRefreshes)
+        let minimumDelay = max(Self.resetBoundaryRefreshMinimumDelaySeconds, minimumAutomaticRefreshInterval ?? 0)
+        let earliest = now.addingTimeInterval(minimumDelay)
+        guard earliest <= normalRefreshDate else { return nil }
+        var next: ResetBoundaryRefreshCandidate?
+        for snapshot in snapshots.values {
+            for window in snapshot.allRateWindows() {
+                guard let resetsAt = window.resetsAt else { continue }
+                let boundary = resetsAt.addingTimeInterval(Self.resetBoundaryRefreshGraceSeconds)
+                guard snapshot.updatedAt < boundary, boundary <= normalRefreshDate,
+                      !attemptedBoundaryRefreshes.contains(boundary) else { continue }
+                let refreshAt = max(boundary, earliest)
+                if let next, next.refreshAt <= refreshAt { continue }
+                next = ResetBoundaryRefreshCandidate(refreshAt: refreshAt, boundaryRefreshAt: boundary)
             }
-            .min { $0.refreshAt < $1.refreshAt }
-    }
-
-    private nonisolated static func resetBoundaryRefreshCandidates(
-        snapshot: UsageSnapshot,
-        now: Date,
-        normalRefreshDate: Date,
-        earliestAutomaticRefreshDate: Date?,
-        attemptedBoundaryRefreshes: Set<Date>)
-        -> [ResetBoundaryRefreshCandidate]
-    {
-        snapshot.allRateWindows().compactMap { window in
-            guard let resetsAt = window.resetsAt else { return nil }
-            let boundaryRefreshAt = resetsAt.addingTimeInterval(Self.resetBoundaryRefreshGraceSeconds)
-            guard !attemptedBoundaryRefreshes.contains(boundaryRefreshAt) else { return nil }
-            guard boundaryRefreshAt <= normalRefreshDate else { return nil }
-            guard snapshot.updatedAt < boundaryRefreshAt else { return nil }
-            let minimumDelayRefreshAt = now.addingTimeInterval(Self.resetBoundaryRefreshMinimumDelaySeconds)
-            let earliestAllowedRefreshAt = max(
-                minimumDelayRefreshAt,
-                earliestAutomaticRefreshDate ?? minimumDelayRefreshAt)
-            let refreshAt = max(boundaryRefreshAt, earliestAllowedRefreshAt)
-            guard refreshAt <= normalRefreshDate else { return nil }
-            return ResetBoundaryRefreshCandidate(
-                refreshAt: refreshAt,
-                boundaryRefreshAt: boundaryRefreshAt)
         }
+        return next
     }
 }
 

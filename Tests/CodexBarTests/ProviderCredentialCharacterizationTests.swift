@@ -89,6 +89,7 @@ struct ProviderCredentialCharacterizationTests {
         let moonshotEnvironment = ProviderConfigEnvironment.applyAPIKeyOverride(
             base: [:], provider: .moonshot, config: moonshot)
         #expect(moonshotEnvironment == [
+            "CODEXBAR_MOONSHOT_REGION": "international",
             "CODEXBAR_MOONSHOT_API_KEY": "config-token",
             "CODEXBAR_MOONSHOT_API_KEY_REGION": "international",
         ])
@@ -141,7 +142,7 @@ struct ProviderCredentialCharacterizationTests {
             base: ["ARK_API_KEY": "remove-me"],
             provider: .doubao,
             config: ProviderConfig(id: .doubao, apiKey: "AKLT-access", secretKey: "secret", region: "cn-beijing"))
-        #expect(doubao["ARK_API_KEY"] == "remove-me")
+        #expect(doubao["ARK_API_KEY"] == nil)
         #expect(doubao["VOLCENGINE_ACCESS_KEY_ID"] == "AKLT-access")
         #expect(doubao["VOLCENGINE_SECRET_ACCESS_KEY"] == "secret")
         #expect(doubao["VOLCENGINE_REGION"] == "cn-beijing")
@@ -205,7 +206,6 @@ struct ProviderCredentialCharacterizationTests {
             (.deepseek, "DEEPSEEK_API_KEY"),
             (.deepinfra, "DEEPINFRA_API_KEY"),
             (.hyper, "HYPER_API_KEY"),
-            (.antigravity, "ANTIGRAVITY_OAUTH_CREDENTIALS_JSON"),
             (.zai, "Z_AI_API_KEY"),
             (.copilot, "COPILOT_API_TOKEN"),
             (.venice, "VENICE_API_KEY"),
@@ -226,7 +226,7 @@ struct ProviderCredentialCharacterizationTests {
         let cookieProviders: [UsageProvider] = [
             .claude, .cursor, .opencode, .opencodego, .factory, .minimax, .manus,
             .augment, .ollama, .abacus, .mistral, .qoder, .stepfun, .replicate, .typesafe, .kimi,
-            .commandcode,
+            .commandcode, .workbuddy,
         ]
 
         for (provider, key) in environmentProviders {
@@ -267,6 +267,7 @@ struct ProviderCredentialCharacterizationTests {
             .typesafe: "account-token",
             .kimi: "kimi-auth=account-token",
             .commandcode: "account-token",
+            .workbuddy: "account-token",
         ]
         for provider in cookieProviders {
             #expect(TokenAccountSupportCatalog.normalizedCookieHeader(
@@ -300,7 +301,7 @@ struct ProviderCredentialCharacterizationTests {
             (.llmproxy, "LLM_PROXY_API_KEY"), (.litellm, "LITELLM_API_KEY"),
             (.bifrost, "BIFROST_API_KEY"),
             (.aixy, "AIXY_API_KEY"),
-            (.sub2api, "SUB2API_API_KEY"), (.antigravity, "ANTIGRAVITY_OAUTH_CREDENTIALS_JSON"),
+            (.sub2api, "SUB2API_API_KEY"),
             (.ibmbob, "BOBSHELL_API_KEY"),
             (.huggingface, "CODEXBAR_HUGGINGFACE_API_KEY"),
             (.clinepass, "CLINE_API_KEY"),
@@ -410,7 +411,7 @@ struct ProviderCredentialCharacterizationTests {
         ]
 
         for fixture in fixtures {
-            let summary = CodexBarCLI._diagnosticAuthSummaryForTesting(
+            let summary = CodexBarCLI.diagnosticAuthSummary(
                 provider: fixture.provider,
                 account: nil,
                 config: nil,

@@ -80,7 +80,6 @@ struct BedrockUsageStatsTests {
             inputTokens: 1_500_000,
             outputTokens: 500_000,
             requestCount: 42,
-            region: "us-east-1",
             updatedAt: Date(timeIntervalSince1970: 1_739_841_600))
 
         let usage = snapshot.toUsageSnapshot()
@@ -103,7 +102,6 @@ struct BedrockUsageStatsTests {
         let snapshot = BedrockUsageSnapshot(
             monthlySpend: 75.5,
             monthlyBudget: nil,
-            region: "us-west-2",
             updatedAt: Date(timeIntervalSince1970: 1_739_841_600))
 
         let usage = snapshot.toUsageSnapshot()
@@ -191,7 +189,6 @@ struct BedrockUsageStatsTests {
 
         #expect(usage.monthlySpend == 42.50)
         #expect(usage.monthlyBudget == 100)
-        #expect(usage.region == "us-east-1")
     }
 
     @Test
@@ -233,6 +230,33 @@ struct BedrockUsageStatsTests {
                 until: Date(timeIntervalSince1970: 1_791_936_000),
                 environment: [BedrockSettingsReader.apiURLKey: "https://bedrock.test"])
         }
+    }
+
+    @Test
+    func `monthly spend includes adjustments and undated costs while daily history excludes both`() async throws {
+        let registered = URLProtocol.registerClass(BedrockStubURLProtocol.self)
+        defer {
+            if registered { URLProtocol.unregisterClass(BedrockStubURLProtocol.self) }
+            BedrockStubURLProtocol.handler = nil
+        }
+        BedrockStubURLProtocol.handler = { request in
+            try Self.makeResponse(url: #require(request.url), body: """
+            {"ResultsByTime":[
+              {"TimePeriod":{"Start":"2026-04-06"},"Groups":[
+                {"Keys":["Amazon Bedrock"],"Metrics":{"UnblendedCost":{"Amount":"8"}}},
+                {"Keys":["Bedrock credit"],"Metrics":{"UnblendedCost":{"Amount":"-3"}}}]},
+              {"Groups":[{"Keys":["Amazon Bedrock"],"Metrics":{"UnblendedCost":{"Amount":"2"}}}]}
+            ]}
+            """)
+        }
+        let environment = [BedrockSettingsReader.apiURLKey: "https://bedrock.test"]
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-04-06T12:00:00Z"))
+        let usage = try await BedrockUsageFetcher.fetchUsage(
+            credentials: Self.testCredentials, region: "us-east-1", budget: nil, environment: environment, now: now)
+        let daily = try await BedrockUsageFetcher.fetchDailyReport(
+            credentials: Self.testCredentials, region: "us-east-1", since: now, until: now, environment: environment)
+        #expect(usage.monthlySpend == 7)
+        #expect(daily.report.data.map(\.costUSD) == [8])
     }
 
     @Test
@@ -465,19 +489,18 @@ struct BedrockUsageStatsTests {
         #expect(responses.remainingCount == 0)
     }
 
-    @Test
-    func `current month range uses UTC calendar`() throws {
-        let originalTimeZone = NSTimeZone.default
-        NSTimeZone.default = try #require(TimeZone(secondsFromGMT: 14 * 60 * 60))
-        defer {
-            NSTimeZone.default = originalTimeZone
-        }
-
-        let now = try #require(ISO8601DateFormatter().date(from: "2026-05-10T12:00:00Z"))
+    @Test(arguments: [
+        ("2026-05-01T00:30:00Z", "2026-05-02"),
+        ("2026-05-31T23:30:00Z", "2026-06-01"),
+    ])
+    func `current month range uses UTC calendar`(instant: String, end: String) throws {
+        // Any other local time zone puts one of these instants in another month. Changing the time zone of the test
+        // process instead makes tests that run at the same time rescan their history.
+        let now = try #require(ISO8601DateFormatter().date(from: instant))
         let range = BedrockUsageFetcher.currentMonthRange(now: now)
 
         #expect(range.start == "2026-05-01")
-        #expect(range.end == "2026-05-11")
+        #expect(range.end == end)
     }
 
     @Test
@@ -812,15 +835,10 @@ extension BedrockUsageStatsTests {
             "AWS_REGION": "us-east-1",
         ]
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        let context = ProviderFetchContext(
+        let context = ProviderFetchTestFixture.make(
             runtime: runtime,
             sourceMode: .api,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: environment,
-            settings: nil,
             fetcher: UsageFetcher(environment: [:]),
             claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection, environment: [:]),
             browserDetection: browserDetection)

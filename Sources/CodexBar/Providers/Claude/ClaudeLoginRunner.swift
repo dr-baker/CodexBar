@@ -1,11 +1,7 @@
 import CodexBarCore
-import Darwin
 import Foundation
 
-struct ClaudeLoginRunner {
-    static let loginArguments = ["auth", "login", "--claudeai"]
-    private static let successMarkers = ["Successfully logged in", "Login successful", "Logged in successfully"]
-
+enum ClaudeLoginRunner {
     enum Phase {
         case requesting
         case waitingBrowser
@@ -22,7 +18,6 @@ struct ClaudeLoginRunner {
 
         let outcome: Outcome
         let output: String
-        let authLink: String?
     }
 
     static func run(
@@ -33,91 +28,35 @@ struct ClaudeLoginRunner {
     {
         await Task(priority: .userInitiated) {
             onPhaseChange(.requesting)
+            var options = TTYCommandRunner.Options(
+                rows: 50,
+                cols: 160,
+                timeout: timeout,
+                extraArgs: ["auth", "login", "--claudeai"],
+                baseEnvironment: environment,
+                sendOnSubstrings: ["press ENTER to open in browser": "\r"],
+                returnOnEmptyProcessExit: true)
+            options.allowGracefulExit = true
             do {
-                let runResult = try self.runPTY(
-                    timeout: timeout,
+                // A success banner can precede the credential write. Only process exit confirms login.
+                let runResult = try TTYCommandRunner().run(
                     binary: binary,
-                    environment: environment,
-                    onPhaseChange: onPhaseChange)
-                let link = self.firstLink(in: runResult.output)
-                switch runResult.completion {
-                case .processExited(status: 0):
-                    return Result(outcome: .success, output: runResult.output, authLink: link)
-                case let .processExited(status):
-                    return Result(outcome: .failed(status: status), output: runResult.output, authLink: link)
-                case .outputCondition where self.successMarkers.contains(where: runResult.output.contains):
-                    return Result(outcome: .success, output: runResult.output, authLink: link)
-                case .outputCondition, .idleTimeout, .deadlineExceeded:
-                    return Result(outcome: .timedOut, output: runResult.output, authLink: link)
+                    send: "",
+                    options: options,
+                    onURLDetected: { onPhaseChange(.waitingBrowser) })
+                let outcome: Result.Outcome = switch runResult.completion {
+                case .processExited(status: 0): .success
+                case let .processExited(status): .failed(status: status)
+                case .outputCondition, .idleTimeout, .deadlineExceeded: .timedOut
                 }
-            } catch LoginError.binaryNotFound {
-                return Result(outcome: .missingBinary, output: "", authLink: nil)
-            } catch let LoginError.timedOut(text) {
-                return Result(outcome: .timedOut, output: text, authLink: self.firstLink(in: text))
+                return Result(outcome: outcome, output: runResult.text)
+            } catch TTYCommandRunner.Error.binaryNotFound {
+                return Result(outcome: .missingBinary, output: "")
+            } catch TTYCommandRunner.Error.timedOut {
+                return Result(outcome: .timedOut, output: "")
             } catch {
-                return Result(outcome: .launchFailed(error.localizedDescription), output: "", authLink: nil)
+                return Result(outcome: .launchFailed(error.localizedDescription), output: "")
             }
         }.value
-    }
-
-    // MARK: - PTY runner
-
-    private enum LoginError: Error {
-        case binaryNotFound
-        case timedOut(text: String)
-        case launchFailed(String)
-    }
-
-    private struct PTYRunResult {
-        let output: String
-        let completion: TTYCommandRunner.Result.Completion
-    }
-
-    private static func runPTY(
-        timeout: TimeInterval,
-        binary: String,
-        environment: [String: String]?,
-        onPhaseChange: @escaping @Sendable (Phase) -> Void) throws -> PTYRunResult
-    {
-        let runner = TTYCommandRunner()
-        var options = TTYCommandRunner.Options(rows: 50, cols: 160, timeout: timeout)
-        options.extraArgs = self.loginArguments
-        options.baseEnvironment = environment
-        options.stopOnURL = false // keep running until CLI confirms
-        options.stopOnSubstrings = self.successMarkers
-        options.sendOnSubstrings = ["press ENTER to open in browser": "\r"]
-        options.settleAfterStop = 0.35
-        options.returnOnEmptyProcessExit = true
-        do {
-            let result = try runner.run(
-                binary: binary,
-                send: "",
-                options: options,
-                onURLDetected: { onPhaseChange(.waitingBrowser) })
-            return PTYRunResult(output: result.text, completion: result.completion)
-        } catch TTYCommandRunner.Error.binaryNotFound {
-            throw LoginError.binaryNotFound
-        } catch TTYCommandRunner.Error.timedOut {
-            throw LoginError.timedOut(text: "")
-        } catch let TTYCommandRunner.Error.launchFailed(msg) {
-            throw LoginError.launchFailed(msg)
-        } catch {
-            throw LoginError.launchFailed(error.localizedDescription)
-        }
-    }
-
-    private static func firstLink(in text: String) -> String? {
-        let pattern = #"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, options: [], range: nsRange),
-              let range = Range(match.range, in: text) else { return nil }
-        var url = String(text[range])
-        while let last = url.unicodeScalars.last,
-              CharacterSet(charactersIn: ".,;:)]}>\"'").contains(last)
-        {
-            url.unicodeScalars.removeLast()
-        }
-        return url
     }
 }

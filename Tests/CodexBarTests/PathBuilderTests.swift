@@ -78,7 +78,7 @@ struct PathBuilderTests {
         done
         printf '__CODEXBAR_DONE__\\n'
         """
-        let data = try #require(ShellCommandLocator.test_runShellCommand(
+        let data = try #require(ShellCommandLocator.runShellCommand(
             shell: "/bin/sh",
             arguments: ["-c", script],
             timeout: 4.0))
@@ -102,7 +102,7 @@ struct PathBuilderTests {
         ) &
         printf '%s\\n' "$!"
         """
-        let data = try #require(ShellCommandLocator.test_runShellCommand(
+        let data = try #require(ShellCommandLocator.runShellCommand(
             shell: "/bin/sh",
             arguments: ["-c", script],
             timeout: 2.0))
@@ -120,6 +120,41 @@ struct PathBuilderTests {
         }
 
         #expect(kill(pid, 0) != 0)
+    }
+
+    @Test
+    func `binary lookup visits candidates in order and stops at the first allowed path`() {
+        let paths = [
+            "/override", "/login/tool", "/env/tool", "/known/tool", "/command/tool", "/alias/tool",
+            "/usr/bin/tool", "/bin/tool", "/usr/sbin/tool", "/sbin/tool",
+        ]
+        for index in 0...paths.count {
+            let expected = paths.dropFirst(index).first
+            let executables = Set(paths.dropFirst(index == 0 ? 0 : 1))
+            var checked: [String] = []
+            var probes: [String] = []
+            let resolved = BinaryLocator.resolve(
+                CLITool(name: "tool", overrideKey: "TOOL_PATH") { _ in ["/known/tool"] },
+                env: ["TOOL_PATH": "/override", "PATH": ":.:/env"],
+                loginPATH: ["relative", "/login/"],
+                commandV: { _, _, _, _ in
+                    probes.append("command")
+                    return "/command/tool"
+                },
+                aliasResolver: { _, _, _, _, _ in
+                    probes.append("alias")
+                    return "/alias/tool"
+                },
+                launchCandidateFilter: { path, _ in
+                    checked.append(path)
+                    return path == expected
+                },
+                fileManager: MockFileManager(executables: executables),
+                home: "/home/test")
+            #expect(resolved == expected)
+            #expect(checked == Array(paths.dropFirst().prefix(index)))
+            #expect(probes == (index < 4 ? [] : index == 4 ? ["command"] : ["command", "alias"]))
+        }
     }
 
     @Test
@@ -157,74 +192,25 @@ struct PathBuilderTests {
         #expect(resolved == "/env/bin/codex")
     }
 
-    @Test
-    func `resolves codex from bundled ChatGPT app`() {
-        let appPath = "/Applications/ChatGPT.app/Contents/Resources/codex"
-        let fm = MockFileManager(executables: [appPath])
-
+    @Test(arguments: [
+        ["/Applications/ChatGPT.app/Contents/Resources/codex"],
+        ["/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"],
+        ["/Applications/ChatGPT.app/Contents/Resources/codex", "/Applications/Codex.app/Contents/Resources/codex"],
+        [
+            "/Users/test/Applications/Codex.app/Contents/Resources/codex",
+            "/Applications/ChatGPT.app/Contents/Resources/codex"
+        ]
+    ])
+    func `bundled codex lookup preserves application and installation precedence`(paths: [String]) {
         let resolved = BinaryLocator.resolveCodexBinary(
             env: ["PATH": "/missing/bin"],
             loginPATH: nil,
             commandV: { _, _, _, _ in nil },
             aliasResolver: { _, _, _, _, _ in nil },
             launchCandidateFilter: { _, _ in true },
-            fileManager: fm,
+            fileManager: MockFileManager(executables: Set(paths)),
             home: "/Users/test")
-
-        #expect(resolved == appPath)
-    }
-
-    @Test
-    func `resolves codex from user bundled ChatGPT app`() {
-        let appPath = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
-        let fm = MockFileManager(executables: [appPath])
-
-        let resolved = BinaryLocator.resolveCodexBinary(
-            env: ["PATH": "/missing/bin"],
-            loginPATH: nil,
-            commandV: { _, _, _, _ in nil },
-            aliasResolver: { _, _, _, _, _ in nil },
-            launchCandidateFilter: { _, _ in true },
-            fileManager: fm,
-            home: "/Users/test")
-
-        #expect(resolved == appPath)
-    }
-
-    @Test
-    func `prefers bundled ChatGPT app over legacy Codex app within one scope`() {
-        let chatGPTPath = "/Applications/ChatGPT.app/Contents/Resources/codex"
-        let codexPath = "/Applications/Codex.app/Contents/Resources/codex"
-        let fm = MockFileManager(executables: [chatGPTPath, codexPath])
-
-        let resolved = BinaryLocator.resolveCodexBinary(
-            env: ["PATH": "/missing/bin"],
-            loginPATH: nil,
-            commandV: { _, _, _, _ in nil },
-            aliasResolver: { _, _, _, _, _ in nil },
-            launchCandidateFilter: { _, _ in true },
-            fileManager: fm,
-            home: "/Users/test")
-
-        #expect(resolved == chatGPTPath)
-    }
-
-    @Test
-    func `preserves user app precedence over system ChatGPT app`() {
-        let userCodexPath = "/Users/test/Applications/Codex.app/Contents/Resources/codex"
-        let systemChatGPTPath = "/Applications/ChatGPT.app/Contents/Resources/codex"
-        let fm = MockFileManager(executables: [userCodexPath, systemChatGPTPath])
-
-        let resolved = BinaryLocator.resolveCodexBinary(
-            env: ["PATH": "/missing/bin"],
-            loginPATH: nil,
-            commandV: { _, _, _, _ in nil },
-            aliasResolver: { _, _, _, _, _ in nil },
-            launchCandidateFilter: { _, _ in true },
-            fileManager: fm,
-            home: "/Users/test")
-
-        #expect(resolved == userCodexPath)
+        #expect(resolved == paths.first)
     }
 
     @Test
@@ -295,11 +281,11 @@ struct PathBuilderTests {
     }
 
     @Test
-    func `Codex CLI strategy availability uses filtered binary resolution`() {
+    func `Codex binary resolution filters unavailable executables`() {
         let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
         let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
 
-        let unavailable = CodexCLIUsageStrategy.resolvedBinary(
+        let unavailable = BinaryLocator.resolveCodexBinary(
             env: ["PATH": "/missing/bin", "SHELL": "/bin/sh"],
             loginPATH: nil,
             commandV: commandV,
@@ -308,7 +294,7 @@ struct PathBuilderTests {
             home: "/home/test")
         #expect(unavailable == nil)
 
-        let available = CodexCLIUsageStrategy.resolvedBinary(
+        let available = BinaryLocator.resolveCodexBinary(
             env: ["PATH": "/tools/bin", "SHELL": "/bin/sh"],
             loginPATH: nil,
             commandV: commandV,
@@ -694,7 +680,8 @@ struct PathBuilderTests {
     @Test
     func `resolves claude from login path`() {
         let fm = MockFileManager(executables: ["/login/bin/claude"])
-        let resolved = BinaryLocator.resolveClaudeBinary(
+        let resolved = BinaryLocator.resolve(
+            .claudeCLI,
             env: ["PATH": "/env/bin"],
             loginPATH: ["/login/bin"],
             fileManager: fm,
@@ -720,7 +707,8 @@ struct PathBuilderTests {
             nil
         }
 
-        let resolved = BinaryLocator.resolveClaudeBinary(
+        let resolved = BinaryLocator.resolve(
+            .claudeCLI,
             env: ["SHELL": "/bin/zsh"],
             loginPATH: nil,
             commandV: commandV,
@@ -762,110 +750,28 @@ struct PathBuilderTests {
         #expect(resolved == aliasPath)
     }
 
-    @Test
-    func `resolves claude from well-known cmux path when shell lookups fail`() {
-        let cmuxPath = "/Applications/cmux.app/Contents/Resources/bin/claude"
-        let fm = MockFileManager(executables: [cmuxPath])
+    @Test(arguments: [
+        ["/Applications/cmux.app/Contents/Resources/bin/claude"],
+        ["/Users/test/.claude/bin/claude"],
+        ["/Users/test/.local/bin/claude"],
+        ["/Users/test/.claude/local/claude", "/Users/test/.claude/bin/claude"],
+        ["/Users/test/.claude/bin/claude", "/Applications/cmux.app/Contents/Resources/bin/claude"],
+        ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
+    ])
+    func `resolves well-known claude paths in priority order`(executables: [String]) {
+        let fm = MockFileManager(executables: Set(executables))
         let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
         let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
 
-        let resolved = BinaryLocator.resolveClaudeBinary(
+        let resolved = BinaryLocator.resolve(
+            .claudeCLI,
             env: ["SHELL": "/bin/zsh"],
             loginPATH: nil,
             commandV: commandV,
             aliasResolver: aliasResolver,
             fileManager: fm,
             home: "/Users/test")
-        #expect(resolved == cmuxPath)
-    }
-
-    @Test
-    func `resolves claude from well-known home dir path`() {
-        let homePath = "/Users/test/.claude/bin/claude"
-        let fm = MockFileManager(executables: [homePath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == homePath)
-    }
-
-    @Test
-    func `resolves claude from native installer path`() {
-        let nativePath = "/Users/test/.local/bin/claude"
-        let fm = MockFileManager(executables: [nativePath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == nativePath)
-    }
-
-    @Test
-    func `prefers migrated local claude path over legacy home dir path`() {
-        let migratedPath = "/Users/test/.claude/local/claude"
-        let legacyPath = "/Users/test/.claude/bin/claude"
-        let fm = MockFileManager(executables: [migratedPath, legacyPath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == migratedPath)
-    }
-
-    @Test
-    func `prefers user managed well-known path over cmux path`() {
-        let homePath = "/Users/test/.claude/bin/claude"
-        let cmuxPath = "/Applications/cmux.app/Contents/Resources/bin/claude"
-        let fm = MockFileManager(executables: [homePath, cmuxPath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == homePath)
-    }
-
-    @Test
-    func `prefers homebrew arm path over usr local fallback`() {
-        let fm = MockFileManager(executables: [
-            "/opt/homebrew/bin/claude",
-            "/usr/local/bin/claude",
-        ])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == "/opt/homebrew/bin/claude")
+        #expect(resolved == executables.first)
     }
 
     @Test
@@ -879,7 +785,8 @@ struct PathBuilderTests {
             return shellPath
         }
 
-        let resolved = BinaryLocator.resolveClaudeBinary(
+        let resolved = BinaryLocator.resolve(
+            .claudeCLI,
             env: ["SHELL": "/bin/zsh"],
             loginPATH: nil,
             commandV: commandV,
@@ -902,7 +809,8 @@ struct PathBuilderTests {
             path
         }
 
-        let resolved = BinaryLocator.resolveClaudeBinary(
+        let resolved = BinaryLocator.resolve(
+            .claudeCLI,
             env: ["SHELL": "/bin/zsh"],
             loginPATH: nil,
             commandV: commandV,

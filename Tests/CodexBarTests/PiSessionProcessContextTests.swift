@@ -3,8 +3,8 @@ import Testing
 @testable import CodexBarCore
 
 struct PiSessionProcessContextTests {
-    @Test
-    func `pi cost cache keeps a live process root after the process exits`() async throws {
+    @Test(arguments: [false, true])
+    func `pi cost cache keeps a live process root after the process exits`(updatesApp: Bool) async throws {
         let env = try CostUsageTestEnvironment()
         defer { env.cleanup() }
 
@@ -69,6 +69,17 @@ struct PiSessionProcessContextTests {
                 workingDirectories: [project],
                 processContexts: [liveContext]))
         #expect(first.sessionTokens == 12)
+        if updatesApp {
+            // Leave only what the scope needs in a file of the released version.
+            let current = PiSessionCostCacheIO.cacheFileURL(cacheRoot: env.cacheRoot)
+            let cache = PiSessionCostCacheIO.load(cacheRoot: env.cacheRoot)
+            try JSONSerialization.data(withJSONObject: [
+                "version": 10,
+                "timeZoneIdentifier": #require(cache.timeZoneIdentifier),
+                "sessionRootsFingerprint": #require(cache.sessionRootsFingerprint),
+            ] as [String: Any]).write(to: PiSessionCostCacheIO.cacheFileURL(cacheRoot: env.cacheRoot, version: 10))
+            try FileManager.default.removeItem(at: current)
+        }
 
         let afterExit = try await CostUsageFetcher.loadTokenSnapshot(
             provider: .pi,
@@ -871,15 +882,12 @@ extension PiSessionProcessContextTests {
         #expect(scope([projects[0], projects[2]]) != forward)
 
         let day = try env.makeLocalNoon(year: 2026, month: 7, day: 1)
-        for (name, input) in [("alpha", 10), ("beta", 20)] {
+        for name in ["alpha", "beta"] {
             let rows = try env.jsonl([[
-                "type": "session", "id": "shared-session", "timestamp": env.isoString(for: day),
-            ], [
-                "id": "shared-message",
                 "type": "message", "timestamp": env.isoString(for: day),
                 "message": [
                     "role": "assistant", "provider": "openai-codex", "model": "gpt-5.4",
-                    "usage": ["input": input, "output": 0],
+                    "usage": ["input": 10, "output": 0],
                 ],
             ]])
             try Data(rows.utf8).write(to: env.root.appendingPathComponent("pi-sessions-\(name)/session.jsonl"))
@@ -890,21 +898,16 @@ extension PiSessionProcessContextTests {
             workingDirectories: [projects[0], projects[1]])
         let initial = PiSessionCostScanner.loadDailyReport(
             provider: .pi, since: day, until: day, now: day, options: options)
-        #expect(initial.summary?.totalTokens == 10)
+        #expect(initial.summary?.totalTokens == 20)
         options.workingDirectories.reverse()
         let cached = PiSessionCostScanner.loadCachedDailyReportResult(
             provider: .pi, since: day, until: day, now: day, cacheRoot: env.cacheRoot, options: options)
-        #expect(cached?.report.summary == initial.summary)
-        var coldOptions = options
-        coldOptions.cacheRoot = env.root.appendingPathComponent("cold-cache")
-        let cold = PiSessionCostScanner.loadDailyReport(
-            provider: .pi, since: day, until: day, now: day, options: coldOptions)
-        #expect(cold.summary == initial.summary)
+        #expect(cached?.report.summary?.totalTokens == 20)
         #expect(cached?.isComplete == true)
 
         var legacy = PiSessionCostCacheIO.load(cacheRoot: env.cacheRoot)
         legacy.sessionRootsFingerprint = legacy.sessionRootsFingerprint?
-            .components(separatedBy: "\u{1E}").dropFirst().reversed().joined(separator: "\u{1E}")
+            .components(separatedBy: "\u{1E}").reversed().joined(separator: "\u{1E}")
         PiSessionCostCacheIO.save(cache: legacy, cacheRoot: env.cacheRoot)
         let upgraded = PiSessionCostScanner.loadDailyReport(
             provider: .pi, since: day, until: day, now: day, options: options)

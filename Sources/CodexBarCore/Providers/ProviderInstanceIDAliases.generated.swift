@@ -118,6 +118,11 @@ extension ProviderInstanceID {
     public static let tripo = UsageProvider.tripo.instanceID
     public static let googledeveloper = UsageProvider.googledeveloper.instanceID
     public static let trustedrouter = UsageProvider.trustedrouter.instanceID
+    public static let morse = UsageProvider.morse.instanceID
+    public static let meshy = UsageProvider.meshy.instanceID
+    public static let higgsfield = UsageProvider.higgsfield.instanceID
+    public static let googleaiultra = UsageProvider.googleaiultra.instanceID
+    public static let lumo = UsageProvider.lumo.instanceID
 }
 
 // swiftformat:enable sortDeclarations

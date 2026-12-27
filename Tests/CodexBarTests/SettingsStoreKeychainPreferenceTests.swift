@@ -55,7 +55,6 @@ struct SettingsStoreKeychainPreferenceTests {
         #expect(resolutions == 0)
         #expect(SettingsStore.sharedDefaults == nil)
         let local = InMemoryUserDefaults()
-        #expect(!SettingsStore.shouldBridgeSharedDefaults(for: local))
         #expect(!SettingsStore.loadDebugDisableKeychainAccess(userDefaults: local))
         #expect(local.dictionaryRepresentation().isEmpty)
     }
@@ -209,9 +208,7 @@ struct SettingsStoreKeychainPreferenceTests {
             augmentCookieStore: InMemoryCookieHeaderStore(),
             ampCookieStore: InMemoryCookieHeaderStore(),
             copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore(fileURL: root.appendingPathComponent("accounts.json")),
-            antigravityOAuthCredentialsStore: AntigravityOAuthCredentialsStore(
-                fileURL: root.appendingPathComponent("antigravity.json")),
+            tokenAccountStore: InMemoryTokenAccountStore(),
             keychainAccessPolicy: keychainAccessPolicy,
             performInitialProviderDetection: false)
         defer { store.configFileWatcher?.stop() }

@@ -21,6 +21,8 @@ struct CostUsageClaudeVertexClassifierTests {
             ["metadata": ["provider": "gcp"]], ["not_provider": "vertex"],
             ["message": ["id": "msg_vrtx_123"]], ["requestId": "req_vrtx_123"],
             ["message": ["id": "msg_VRTX_123"]], ["requestId": "req_vrtx"],
+            ["message": ["id": "msg_v"]], ["message": ["id": "_"]], ["requestId": "_v_vrtx_"], ["requestId": ""],
+            ["message": ["id": "msg_vrtx_\u{301}"]], ["requestId": "日本_vrtx_1"],
             ["message": ["model": "claude-sonnet-4-6@20260217"]],
             ["message": ["model": "Claude-sonnet-4-6@20260217"]],
             ["message": ["model": "other@20260217"]],
@@ -205,7 +207,10 @@ struct CostUsageClaudeVertexClassifierTests {
                 provider: provider, since: since, until: until, now: until, options: options)
             let actualCache = CostUsageClaudeCacheIO.load(provider: provider, cacheRoot: options.cacheRoot).usage
             #expect(actualCache.days.count == 3)
-            #expect(actualCache.files.values.contains { $0.claudeRows == actual.rows })
+            #expect(actualCache.files.values.contains { file in
+                file.claudeRows?.filter { ($0.isVertexAI == true) == (filter == .vertexAIOnly) } == actual.rows
+            })
+            #expect(actualCache.files.values.allSatisfy { $0.claudeRows?.count == entries.count })
             #expect(actualCache.files.count == 2)
             options.claudeProjectsRoots = [expectedFile.deletingLastPathComponent()]
             options.cacheRoot = env.cacheRoot.appendingPathComponent("expected-\(name)")

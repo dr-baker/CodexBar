@@ -11,15 +11,7 @@ struct CodexCreditsContent: View {
                 .font(.body)
                 .fontWeight(.medium)
             if let credits = self.model.creditsText {
-                CreditsBarContent(
-                    creditsText: credits,
-                    showsProgress: self.model.creditsShowProgress,
-                    progressPercent: self.model.creditsProgressPercent,
-                    scaleText: self.model.creditsScaleText,
-                    hintText: self.model.creditsHintText,
-                    hintCopyText: self.model.creditsHintCopyText,
-                    progressColor: self.model.progressColor,
-                    showsTitle: false)
+                CreditsBarContent(creditsText: credits, model: self.model, showsTitle: false)
             }
             if let resetCredits = self.model.limitResetCredits {
                 LimitResetCreditsContent(presentation: resetCredits)

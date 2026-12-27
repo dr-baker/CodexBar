@@ -1,5 +1,4 @@
-import AppKit
-import SwiftUI
+import Foundation
 import Testing
 @testable import CodexBar
 @testable import CodexBarCore
@@ -13,7 +12,7 @@ struct ClaudeRateLimitResetCreditsTests {
         let usage = try await Self.fetchWebUsage(cedarEmber: Self.eligibleBlock([
             Self.grant(id: "grant_secret", resetsLeft: 2, endsIn: 3 * 86400, now: now),
         ]))
-        let snapshot = ClaudeOAuthFetchStrategy._snapshotForTesting(from: usage)
+        let snapshot = ClaudeOAuthFetchStrategy.snapshot(from: usage)
 
         #expect(snapshot.primary?.usedPercent == 11)
         let row = try #require(snapshot.detailRow(label: "Limit Reset Credits"))
@@ -284,31 +283,6 @@ struct ClaudeRateLimitResetCreditsTests {
 
     // MARK: - Fixtures
 
-    @Test
-    func `render synthetic Claude reset credits before and after when requested`() throws {
-        guard let path = ProcessInfo.processInfo.environment["CODEXBAR_CLAUDE_RESET_PROOF_DIR"] else { return }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let now = Self.wholeSecondNow()
-        let grants = [
-            Self.grant(id: "fixture_a", resetsLeft: 1, endsIn: 2 * 86400, now: now),
-            Self.grant(id: "fixture_b", resetsLeft: 1, endsIn: 6 * 86400, now: now),
-        ]
-        try CodexBarLocalizationOverride.$appLanguage.withValue("en") {
-            for (name, values) in [("before", [String]()), ("after", grants)] {
-                let model = try Self.model(now: now, grants: values)
-                let hosting = NSHostingView(rootView: UsageMenuCardView(model: model, width: 360)
-                    .environment(\.locale, Locale(identifier: "en_US_POSIX"))
-                    .environment(\.colorScheme, .light)
-                    .environment(\.displayScale, 2)
-                    .background(Color(nsColor: .windowBackgroundColor)))
-                hosting.appearance = NSAppearance(named: .aqua)
-                try #require(MenuLayoutScreenshotRenderTests.pngDataWithWindow(hosting: hosting))
-                    .write(to: directory.appendingPathComponent("claude-resets-\(name).png"))
-            }
-        }
-    }
-
     private actor UsageRequestLog {
         var values: [String] = []
 
@@ -346,7 +320,7 @@ struct ClaudeRateLimitResetCreditsTests {
 
     private static func parseUsage(_ block: String?) throws -> ClaudeWebAPIFetcher.WebUsageData {
         let field = block.map { #", "cedar_ember": \#($0)"# } ?? ""
-        return try ClaudeWebAPIFetcher._parseUsageResponseForTesting(
+        return try ClaudeWebAPIFetcher.parseUsageResponse(
             Data(#"{"five_hour": {"utilization": 12}\#(field)}"#.utf8))
     }
 
@@ -416,7 +390,7 @@ struct ClaudeRateLimitResetCreditsTests {
         showOptionalCreditsAndExtraUsage: Bool = true) throws -> UsageMenuCardView.Model
     {
         let resetCredits = Self.parse(Self.eligibleBlock(grants))
-        let snapshot = ClaudeOAuthFetchStrategy._snapshotForTesting(from: ClaudeUsageSnapshot(
+        let snapshot = ClaudeOAuthFetchStrategy.snapshot(from: ClaudeUsageSnapshot(
             primary: RateWindow(
                 usedPercent: 12,
                 windowMinutes: 300,

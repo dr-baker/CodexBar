@@ -8,12 +8,13 @@ extension StatusItemController {
         self.menuBarCountdownRefreshTask?.cancel()
         self.menuBarCountdownRefreshTask = nil
 
-        var delays: [TimeInterval] = []
-        let providers = self.menuBarRefreshProviders()
+        var delays = self.codexPinDisplays.values.compactMap { display in
+            display.nextReset.map { max(0, $0.timeIntervalSince(now)) + Self.menuBarCountdownRefreshEpsilon }
+        }
+        let providers = self.menuBarRefreshProviders(mergeIcons: self.shouldMergeIcons)
         let displayMode = self.settings.menuBarDisplayMode
-        let smartExhaustedActive = self.settings.menuBarShowsBrandIconWithPercent
-            && self.settings.menuBarShowsResetTimeWhenExhausted
-            && displayMode != .resetTime
+        let refreshLegacyResets = self.settings.menuBarShowsBrandIconWithPercent
+            && (displayMode == .resetTime || self.settings.menuBarShowsResetTimeWhenExhausted)
 
         var countdownResetDates: [Date] = []
         var absoluteResetDates: [Date] = []
@@ -27,25 +28,28 @@ extension StatusItemController {
                 {
                     continue
                 }
-                countdownResetDates += self.menuBarLayoutResetDates(forInstanceID: provider, now: now, absolute: false)
-                absoluteResetDates += self.menuBarLayoutResetDates(forInstanceID: provider, now: now, absolute: true)
-                delays += self.menuBarConditionalResetDelays(
-                    provider: provider,
-                    resolution: resolution,
-                    now: now)
+                let resets = self.menuBarLayoutResets(layout: resolution.layout, now: now) {
+                    self.menuBarLayoutRenderData(for: provider, now: now)
+                }
+                for (date, absolute) in resets.dates {
+                    if absolute {
+                        absoluteResetDates.append(date)
+                    } else {
+                        countdownResetDates.append(date)
+                    }
+                }
+                delays += resets.delays
                 if let builtIn = provider.firstPartyProvider {
-                    delays += self.menuBarConditionalElapsedDelays(
+                    delays += self.menuBarPaceRefreshDelays(
                         provider: builtIn, resolution: resolution, now: now)
                 }
                 continue
             }
 
-            guard self.settings.menuBarShowsBrandIconWithPercent,
-                  displayMode == .resetTime || smartExhaustedActive,
-                  let builtIn = provider.firstPartyProvider else { continue }
+            guard refreshLegacyResets, let builtIn = provider.firstPartyProvider else { continue }
             let resetDates = self.menuBarDisplayedResetDates(for: builtIn, now: now)
             switch self.settings.resetTimeDisplayStyle {
-            case .countdown:
+            case .countdown, .combined:
                 countdownResetDates.append(contentsOf: resetDates)
             case .absolute:
                 absoluteResetDates.append(contentsOf: resetDates)
@@ -62,7 +66,6 @@ extension StatusItemController {
             // the reset itself, whichever comes first; the next icon update schedules any later boundary.
             delays.append(delay)
         }
-        delays += self.menuBarPaceRefreshDelays(providers: providers.compactMap(\.firstPartyProvider), now: now)
 
         if self.menuBarObservesCodexReset(providers: providers.compactMap(\.firstPartyProvider)) {
             let projection = self.store.codexConsumerProjection(surface: .menuBar, now: now)
@@ -111,7 +114,7 @@ extension StatusItemController {
         calendar: Calendar = .current)
         -> TimeInterval?
     {
-        guard let nextDayStart = calendar.dateInterval(of: .day, for: now)?.end else { return nil }
+        guard !resetDates.isEmpty, let nextDayStart = calendar.dateInterval(of: .day, for: now)?.end else { return nil }
 
         return resetDates.compactMap { resetDate -> TimeInterval? in
             guard resetDate > now else { return nil }
@@ -122,23 +125,33 @@ extension StatusItemController {
         }.min()
     }
 
-    /// Wake when a placed reset predicate crosses its threshold or loses its value at expiration.
-    /// Both can change the branch even when no reset token is visible. Run-out predicates are excluded:
-    /// their estimate drifts with usage rather than crossing a fixed instant, and
-    /// `menuBarPaceRefreshDelays` already covers that lane.
-    private func menuBarConditionalResetDelays(
-        provider: ProviderInstanceID,
-        resolution: MenuBarLayoutResolution,
-        now: Date)
-        -> [TimeInterval]
+    /// Resolve visible clocks and predicate wakeups against one snapshot. Static layouts need neither.
+    func menuBarLayoutResets(
+        layout: MenuBarLayout,
+        now: Date,
+        renderData: () -> MenuBarLayoutRenderData)
+        -> (dates: [(date: Date, absolute: Bool)], delays: [TimeInterval])
     {
-        let predicates = resolution.layout
-            .referencedConditionalPredicates(conditionals: self.settings.menuBarLayoutConditionals)
+        let rules = self.settings.menuBarLayoutConditionals
+        let predicates = layout.referencedConditionalPredicates(conditionals: rules)
             .filter { $0.metric.kind == .hours && $0.metric != .runsOutIn }
-        guard !predicates.isEmpty else { return [] }
+        guard !predicates.isEmpty || layout.flattenedTokens(conditionals: rules).contains(where: {
+            $0.resetWindow != nil || $0.extraResetID != nil
+        }) else { return ([], []) }
 
-        let data = self.menuBarLayoutRenderData(for: provider, now: now)
-        return predicates.compactMap { predicate -> TimeInterval? in
+        let data = renderData()
+        let conditionals = MenuBarLayoutConditional.byID(rules)
+        let outcomes = conditionals.mapValues { $0.evaluatesTrue(data: data, now: now) }
+        let dates = layout.lines.joined().compactMap { token -> (Date, Bool)? in
+            guard let visible = MenuBarLayoutRenderer.resolvedDisplayToken(
+                token, data: data, conditionals: conditionals, outcomes: outcomes),
+                let date = MenuBarLayoutRenderer.resetWindow(for: visible, data: data)?.resetsAt
+            else { return nil }
+            return (date, visible.resetIsAbsolute)
+        }
+
+        // A hidden reset can become visible at a predicate threshold or expiration.
+        let delays = predicates.compactMap { predicate -> TimeInterval? in
             let window: MenuBarLayoutRenderWindow? = switch predicate.metric {
             case .sessionResetsIn: data.session
             case .weeklyResetsIn: data.weekly
@@ -152,16 +165,20 @@ extension StatusItemController {
             let nextChange = flipAt >= now ? min(flipAt, resetsAt) : resetsAt
             return nextChange.timeIntervalSince(now) + Self.menuBarCountdownRefreshEpsilon
         }
+        return (dates, delays)
     }
 
-    private func menuBarRefreshProviders() -> [ProviderInstanceID] {
+    func menuBarRefreshProviders(mergeIcons: Bool) -> [ProviderInstanceID] {
         if let stackedProviders = self.stackedMergeIconProvidersIfActive() {
-            return [stackedProviders.top.instanceID, stackedProviders.bottom.instanceID]
+            return stackedProviders.providers.map(\.instanceID)
         }
-        if self.shouldMergeIcons {
+        if mergeIcons {
             return [self.primaryProviderForUnifiedIcon()]
         }
-        return UsageProvider.allCases.filter(self.isVisible).map(\.instanceID)
+        if self.store.debugForceAnimation { return UsageProvider.allCases.map(\.instanceID) }
+        let visible = Set(self.menuBarEligibleProviders())
+        if visible.isEmpty { return self.fallbackProvider.map { [$0.instanceID] } ?? [] }
+        return UsageProvider.allCases.filter(visible.contains).map(\.instanceID)
     }
 
     private func menuBarObservesCodexReset(providers: [UsageProvider]) -> Bool {
@@ -175,9 +192,7 @@ extension StatusItemController {
             return false
         }
         let activeProviders = self.store.enabledFirstPartyProvidersForDisplay()
-        return self.settings.resolvedMergedOverviewProviders(
-            activeProviders: self.overviewProviderIDs(enabledProviders: activeProviders),
-            maxVisibleProviders: SettingsStore.mergedOverviewProviderLimit).contains(.codex)
+        return self.visibleOverviewProviderIDs(enabledProviders: activeProviders).contains(.codex)
     }
 
     nonisolated static func menuBarPaceRefreshDelay(window: RateWindow, now: Date) -> TimeInterval? {
@@ -192,55 +207,37 @@ extension StatusItemController {
     }
 
     private func menuBarPaceRefreshDelays(
-        providers: [UsageProvider],
-        now: Date)
-        -> [TimeInterval]
-    {
-        providers.flatMap { provider -> [TimeInterval] in
-            guard !self.menuBarUsageSource(for: provider).isFleet else { return [] }
-            let resolution = self.renderedMenuBarLayoutResolution(for: provider)
-            guard !resolution.usesLegacyRendering,
-                  self.settings.menuBarIconStyle == .iconAndPercent
-            else { return [] }
-            let tokens = resolution.layout.flattenedTokens(conditionals: self.settings.menuBarLayoutConditionals)
-            // A predicate reads the same pace value with no token to detect, so it needs the same
-            // eligibility wake-up.
-            let metrics = self.referencedConditionalMetrics(resolution: resolution)
-            let paced: [(PercentWindow, MenuBarConditionalMetric)] = [(.weekly, .weeklyPace), (.spend, .spendPace)]
-                .filter { tokens.contains(.pace(window: $0)) || metrics.contains($1) }
-            guard !paced.isEmpty else { return [] }
-            let snapshot = self.menuBarUsageSource(for: provider).snapshot
-            let windows = self.menuBarLayoutWindows(provider: provider, snapshot: snapshot, now: now)
-            return paced.compactMap { percentWindow, _ in
-                guard let window = percentWindow == .spend ? windows.spend : windows.weekly else { return nil }
-                let elapsedWindow = self.store.paceWindowForElapsedEligibility(provider: provider, window: window)
-                return Self.menuBarPaceRefreshDelay(window: elapsedWindow, now: now)
-            }
-        }
-    }
-
-    /// A pace or run-out predicate compares a clock-derived value, so it needs a tick even when no token
-    /// does. `menuBarPaceRefreshDelays` only wakes on the one-shot pace-eligibility boundary, so a
-    /// predicate-only layout would otherwise keep the branch that was true when the value last moved.
-    ///
-    /// Both numbers are pre-rounded to the granularity the menu bar shows — whole percentage points and
-    /// whole minutes — so a minute tick is exactly enough, and it is the cadence a `.resetCountdown`
-    /// token already costs.
-    private func menuBarConditionalElapsedDelays(
         provider: UsageProvider,
         resolution: MenuBarLayoutResolution,
-        now: Date)
-        -> [TimeInterval]
+        now: Date) -> [TimeInterval]
     {
-        guard !self.menuBarUsageSource(for: provider).isFleet else { return [] }
+        let source = self.menuBarUsageSource(for: provider)
+        guard !source.isFleet else { return [] }
         let metrics = self.referencedConditionalMetrics(resolution: resolution)
         let tokens = resolution.layout.flattenedTokens(conditionals: self.settings.menuBarLayoutConditionals)
-        guard metrics.contains(where: \.isClockDerivedRate)
-            || tokens.contains(.runsOut) || tokens.contains(.runsOutCompact) else { return [] }
-        let secondsIntoMinute = now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
-        return [max(
-            Self.menuBarCountdownRefreshEpsilon,
-            60 - secondsIntoMinute + Self.menuBarCountdownRefreshEpsilon)]
+        var delays: [TimeInterval] = []
+        // Run-out text and clock-derived predicates can change every minute, even without a visible pace token.
+        if metrics.contains(where: \.isClockDerivedRate) || tokens.contains(.runsOut) || tokens
+            .contains(.runsOutCompact)
+        {
+            let secondsIntoMinute = now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+            delays.append(max(
+                Self.menuBarCountdownRefreshEpsilon,
+                60 - secondsIntoMinute + Self.menuBarCountdownRefreshEpsilon))
+        }
+
+        // Placed tokens and predicates share the same one-shot pace eligibility boundary.
+        let weekly = tokens.contains(.pace(window: .weekly)) || metrics.contains(.weeklyPace)
+        let spend = tokens.contains(.pace(window: .spend)) || metrics.contains(.spendPace)
+        guard weekly || spend else { return delays }
+        let windows = self.menuBarLayoutWindows(provider: provider, snapshot: source.snapshot, now: now)
+        for window in [weekly ? windows.weekly : nil, spend ? windows.spend : nil].compactMap(\.self) {
+            let elapsedWindow = self.store.paceWindowForElapsedEligibility(provider: provider, window: window)
+            if let delay = Self.menuBarPaceRefreshDelay(window: elapsedWindow, now: now) {
+                delays.append(delay)
+            }
+        }
+        return delays
     }
 
     /// Metrics every conditional the layout places reads.

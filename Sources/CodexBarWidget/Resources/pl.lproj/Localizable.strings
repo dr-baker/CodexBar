@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Pakiet paliwowy";
 "Gemini Models" = "Modele Gemini";
+"Included API" = "Limit API w planie";
 "Inference" = "Wnioskowanie";
 "Key allowance" = "Limit wykorzystania tego klucza API";
 "Kilo Pass" = "Przepustka Kilo";
@@ -126,7 +127,6 @@
 "Refill" = "Uzupełnij";
 "Remaining budget compared with an ideal steady burn rate." = "Pozostały budżet w porównaniu z idealnym, stałym współczynnikiem spalania.";
 "Requests" = "Żądania";
-"Reset: %@" = "Resetuj: %@";
 "Resets %@" = "Reset %@";
 "Resets in" = "Resetuje się";
 "Resets in %@" = "Reset za %@";
@@ -165,6 +165,7 @@
 "Total" = "Łącznie";
 "Two quota burn-down charts in one tile." = "Dwa wykresy spalania Limit na jednym kafelku.";
 "Unavailable account" = "Konto: Niedostępne";
+"Unlimited" = "Bez limitu";
 "Usage" = "Zużycie";
 "Usage history chart with recent totals." = "Wykres historii użytkowania z ostatnimi sumami.";
 "Usage limit" = "Limit użytkowania";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Tygodniowy (7-dniowy)";
 "Weekly Window" = "Tygodniowe okno";
 "Weekly quota" = "Co tydzień Limit";
-"Weekly tokens" = "Co tydzień tokeny";
 "Window" = "Okno użytkowania";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "po zresetowaniu";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Budżet Limit wyczerpany";
 "conserving" = "konserwacja Limit";

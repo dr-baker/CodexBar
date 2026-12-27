@@ -43,7 +43,8 @@ void stop(QProcess &process) {
 }
 
 DesktopController::DesktopController(const QString &cliOverride, QObject *parent) : QObject(parent) {
-    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, barSegments:barSegments, resetText:resetText");
+    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, barSegments:barSegments, resetText:resetText, "
+        "headlineRows:headlineRows");
     m_noticeModel = module(m_engine, ":/Shared/Notifications.js", "transition:transition, summary:summary");
     m_noticeState = m_engine.newObject();
     loadSettings(cliOverride);
@@ -52,6 +53,11 @@ DesktopController::DesktopController(const QString &cliOverride, QObject *parent
     m_poll.start(m_settings.value("refreshSeconds").toInt() * 1000);
     connect(&m_clock, &QTimer::timeout, this, &DesktopController::changed);
     m_clock.start(30000);
+    // The CLI's ordinary history scan has a 60-second refresh cache.
+    m_costRetry.setInterval(60000);
+    m_costRetry.setTimerType(Qt::PreciseTimer);
+    m_costRetry.setSingleShot(true);
+    connect(&m_costRetry, &QTimer::timeout, this, &DesktopController::scanCosts);
     QTimer::singleShot(0, this, &DesktopController::refresh);
 }
 
@@ -60,8 +66,8 @@ DesktopController::~DesktopController() {
     stop(m_usage); stop(m_cost); stop(m_catalog);
 }
 
-void DesktopController::fitQuickView(QWindow *window, bool compact) {
-    if (!window || !window->screen() || QGuiApplication::platformName() != QStringLiteral("xcb")) return;
+void DesktopController::updateQuickViewMask(QWindow *window, bool compact) {
+    if (!window || QGuiApplication::platformName() != QStringLiteral("xcb")) return;
     QRegion mask;
     if (compact) {
         QPainterPath outline;
@@ -70,6 +76,11 @@ void DesktopController::fitQuickView(QWindow *window, bool compact) {
         mask = QRegion(outline.toFillPolygon().toPolygon());
     }
     window->setMask(mask);
+}
+
+void DesktopController::fitQuickView(QWindow *window, bool compact) {
+    if (!window || !window->screen() || QGuiApplication::platformName() != QStringLiteral("xcb")) return;
+    updateQuickViewMask(window, compact);
     const auto bounds = window->screen()->availableGeometry();
     const auto frame = window->frameGeometry();
     const auto x = std::clamp(frame.x(), bounds.x(), std::max(bounds.x(), bounds.right() - frame.width() + 1));
@@ -175,6 +186,8 @@ bool DesktopController::saveSettings(const QVariantMap &changes) {
     m_settings = next; m_configError.clear();
     if (queryChanged) {
         ++m_generation;
+        m_costRetry.stop();
+        m_costRetriesLeft = 0;
         if (m_usage.state() == QProcess::NotRunning) { m_usageBatch = false; m_pendingProviders.clear(); }
         m_entries.clear(); m_spending.clear(); m_updated = 0; m_costUpdated = 0;
     }
@@ -216,7 +229,13 @@ void DesktopController::nextProvider() {
 }
 
 void DesktopController::refreshCosts() {
-    if (costBusy() || !m_settings.value("showCosts").toBool()) return;
+    if (costBusy() || costRetryPending() || !m_settings.value("showCosts").toBool()) return;
+    m_costRetriesLeft = 3;
+    scanCosts();
+}
+
+void DesktopController::scanCosts() {
+    if (costBusy() || costRetryPending() || !m_settings.value("showCosts").toBool()) return;
     probe(m_cost, {m_settings.value("executable").toString(), "cost", "--provider", "both", "--format", "json", "--days", "30"}, true);
 }
 
@@ -233,7 +252,7 @@ void DesktopController::probe(QProcess &process, const QStringList &command, boo
         *complete = true; deadline->stop(); deadline->deleteLater();
         if (generation != m_generation) {
             if (!cost) { m_usageBatch = false; m_pendingProviders.clear(); }
-            QTimer::singleShot(0, this, cost ? &DesktopController::refreshCosts : &DesktopController::refresh);
+            QTimer::singleShot(0, this, cost ? &DesktopController::scanCosts : &DesktopController::refresh);
             return;
         }
         output->append(process.readAllStandardOutput());
@@ -242,8 +261,23 @@ void DesktopController::probe(QProcess &process, const QStringList &command, boo
         const auto parsed = call(m_usageModel, cost ? "costs" : "rows", arguments);
         const bool invalid = failed || parsed.isError() || !parsed.isArray() || output->size() > 8 * 1024 * 1024;
         if (cost) {
-            if (invalid) m_costError = "Local spending could not be refreshed. Previous data may be stale.";
-            else { m_spending = parsed.toVariant().toList(); m_costError.clear(); m_costUpdated = QDateTime::currentMSecsSinceEpoch(); }
+            if (invalid) {
+                m_costError = "Local spending could not be refreshed. Previous data may be stale.";
+                m_costRetriesLeft = 0;
+            } else {
+                m_spending = parsed.toVariant().toList();
+                m_costError.clear();
+                m_costUpdated = QDateTime::currentMSecsSinceEpoch();
+                const bool partial = std::any_of(m_spending.cbegin(), m_spending.cend(), [](const QVariant &item) {
+                    return item.toMap().value("codexHistoryPending").toBool();
+                });
+                if (partial && m_costRetriesLeft > 0) {
+                    --m_costRetriesLeft;
+                    m_costRetry.start();
+                } else {
+                    m_costRetriesLeft = 0;
+                }
+            }
         } else {
             const bool custom = m_settings.value("provider") == "custom";
             auto rows = invalid ? QVariantList{} : parsed.toVariant().toList();
@@ -315,7 +349,7 @@ void DesktopController::copySummary() {
 }
 
 void DesktopController::showWindow(const QString &page) {
-    if (page == "spending" && QDateTime::currentMSecsSinceEpoch() - m_costUpdated > 300000) refreshCosts();
+    if (page == "spending" && QDateTime::currentMSecsSinceEpoch() - m_costUpdated > 300000) scanCosts();
     if ((page == "usage" || page == "quick-view") && m_settings.value("refreshOnOpen").toBool()) refresh();
     emit windowRequested(page);
 }
@@ -324,6 +358,9 @@ void DesktopController::updateLabels() {
     const auto rows = m_engine.toScriptValue(m_entries);
     const auto mode = m_settings.value("quotaDisplay").toString();
     m_summary = call(m_usageModel, "summary", {rows, mode}).toString();
+    // The tray meter follows the bar text: quota windows, or a monthly limit when there are none.
+    m_trayWindows = m_entries.isEmpty() ? QVariantList{} :
+        call(m_usageModel, "headlineRows", {rows.property(0)}).toVariant().toList();
     // The bar keeps its single leading percentage until these are switched on, so an upgrade
     // changes nothing; the limit is display only and never stops a provider being polled.
     auto options = m_engine.newObject();
@@ -338,6 +375,22 @@ void DesktopController::updateLabels() {
 QJsonObject DesktopController::snapshot() const {
     static const auto extraKeySalt = QUuid::createUuid().toRfc4122();
     QJsonArray compact;
+    // This model contains no identity; display fields keep adapters consistent with native windows.
+    const auto used = m_settings.value("quotaDisplay") == "used";
+    const auto warningColors = m_settings.value("warningColors").toBool();
+    const auto threshold = m_settings.value("notifyThreshold").toInt();
+    const auto resetDisplay = m_settings.value("resetDisplay").toString();
+    const auto now = double(QDateTime::currentMSecsSinceEpoch());
+    const auto display = [&](QVariantMap window) {
+        const auto remaining = window.value("remaining").toDouble();
+        window["displayValue"] = used ? 100 - remaining : remaining;
+        window["displaySuffix"] = used ? "used" : "left";
+        window["warning"] = warningColors && remaining <= threshold;
+        // Empty for a limit without a reported reset, as Usage.resetLine gives the app's own views.
+        window["resetText"] = call(m_usageModel, "resetText", {window.value("resetsAt").toString(), now, resetDisplay,
+            window.value("key") == "limit"}).toString();
+        return QJsonObject::fromVariantMap(window);
+    };
     for (const auto &entry : m_entries) {
         auto row = entry.toMap();
         QJsonArray windows;
@@ -350,19 +403,16 @@ QJsonObject DesktopController::snapshot() const {
                 window["key"] = "extra:" + QString::fromLatin1(
                     QCryptographicHash::hash(extraKeySalt + identity.toUtf8(), QCryptographicHash::Sha256).toHex());
             }
-            const auto remaining = window.value("remaining").toDouble();
-            window["displayValue"] = m_settings.value("quotaDisplay") == "used" ? 100 - remaining : remaining;
-            window["displaySuffix"] = m_settings.value("quotaDisplay") == "used" ? "used" : "left";
-            window["warning"] = m_settings.value("warningColors").toBool() && remaining <= m_settings.value("notifyThreshold").toInt();
-            // This model contains no identity; display fields keep adapters consistent with native windows.
-            window["resetText"] = call(m_usageModel, "resetText",
-                {window.value("resetsAt").toString(), double(QDateTime::currentMSecsSinceEpoch()), m_settings.value("resetDisplay").toString()}).toString();
-            windows.append(QJsonObject::fromVariantMap(window));
+            windows.append(display(window));
         }
+        // A monthly spend or credit limit stays out of `windows`, which hold percentage quotas only.
+        const auto limit = row.value("limit").toMap();
         // Plan, status and balances carry no account identity; accountLabel stays out of IPC.
         compact.append(QJsonObject{{"provider", row.value("provider").toString()},
             {"windows", windows},
-            {"error", row.value("error").toString()},
+            {"limit", limit.isEmpty() ? QJsonValue() : QJsonValue(display(limit))},
+            // Adapters that draw `windows` only, as Omarchy's popup does, keep the message for a limit-only entry.
+            {"error", windows.isEmpty() && !limit.isEmpty() ? "No quota windows reported." : row.value("error").toString()},
             {"plan", row.value("plan").toString()},
             {"status", row.value("status").toString()},
             {"statusLevel", row.value("statusLevel").toString()},
@@ -383,7 +433,8 @@ QJsonObject DesktopController::snapshot() const {
     }
     return {{"schemaVersion", 1}, {"pid", QCoreApplication::applicationPid()}, {"summary", m_summary}, {"barEntries", m_barEntries},
         {"entries", compact}, {"quotaDisplay", m_settings.value("quotaDisplay").toString()}, {"busy", busy()}, {"stale", stale()}, {"error", m_error},
-        {"updated", updated()}, {"costBusy", costBusy()}, {"costProviders", m_spending.size()}, {"costError", m_costError}, {"spending", spending}};
+        {"updated", updated()}, {"costBusy", costBusy()}, {"costRetryPending", costRetryPending()},
+        {"costProviders", m_spending.size()}, {"costError", m_costError}, {"spending", spending}};
 }
 
 bool DesktopController::listen(const QString &socketPath) {
@@ -410,7 +461,7 @@ bool DesktopController::listen(const QString &socketPath) {
                     if (request.value("spending").toBool() && !costBusy() && now - m_costUpdated > 300000 &&
                         (m_costError.isEmpty() || now - m_costRequested > 5000)) {
                         m_costRequested = now;
-                        refreshCosts();
+                        scanCosts();
                     }
                     response = snapshot();
                 }

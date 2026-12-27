@@ -12,14 +12,6 @@ struct MiniMaxProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.minimaxCookieSource
-        _ = settings.minimaxCookieHeader
-        _ = settings.minimaxAPIToken
-        _ = settings.minimaxAPIRegion
-    }
-
-    @MainActor
     func settingsSnapshot(context: ProviderSettingsSnapshotContext) -> ProviderSettingsSnapshotContribution? {
         .minimax(context.settings.minimaxSettingsSnapshot(tokenOverride: context.tokenOverride))
     }
@@ -45,10 +37,6 @@ struct MiniMaxProviderImplementation: ProviderImplementation {
 
     @MainActor
     func settingsPickers(context: ProviderSettingsContext) -> [ProviderSettingsPickerDescriptor] {
-        let authMode: () -> MiniMaxAuthMode = {
-            context.settings.minimaxAuthMode()
-        }
-
         let regionBinding = context.rawValueBinding(\.minimaxAPIRegion, fallback: .global)
         let regionOptions = MiniMaxAPIRegion.allCases.map {
             ProviderSettingsPickerOption(id: $0.rawValue, title: $0.displayName)
@@ -66,7 +54,10 @@ struct MiniMaxProviderImplementation: ProviderImplementation {
                         manual: L("Paste a Cookie header or cURL capture from %@.", "the Token Plan page"),
                         off: L("%@ cookies are disabled.", "MiniMax"))
                 },
-                isVisible: { authMode().allowsCookies },
+                isVisible: {
+                    context.settings.minimaxAuthMode().allowsCookies ||
+                        !context.settings.tokenAccounts(for: context.provider).isEmpty
+                },
                 onChange: nil,
                 trailingText: {
                     ProviderCookieSourceUI.cachedTrailingText(provider: .minimax)
@@ -84,11 +75,7 @@ struct MiniMaxProviderImplementation: ProviderImplementation {
 
     @MainActor
     func settingsFields(context: ProviderSettingsContext) -> [ProviderSettingsFieldDescriptor] {
-        let authMode: () -> MiniMaxAuthMode = {
-            context.settings.minimaxAuthMode()
-        }
-
-        return [
+        [
             ProviderSettingsFieldDescriptor(
                 id: "minimax-api-token",
                 title: "API token",
@@ -117,7 +104,7 @@ struct MiniMaxProviderImplementation: ProviderImplementation {
                         url: context.settings.minimaxAPIRegion.codingPlanURL),
                 ],
                 isVisible: {
-                    authMode().allowsCookies && context.settings.minimaxCookieSource == .manual
+                    context.settings.minimaxAuthMode().allowsCookies && context.settings.minimaxCookieSource == .manual
                 }),
         ]
     }

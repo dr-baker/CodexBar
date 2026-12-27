@@ -5,34 +5,8 @@ import Testing
 
 @Suite(.serialized)
 struct ClaudeDebugDiagnosticsTests {
-    private func makeCredentialsData(
-        accessToken: String,
-        expiresAt: Date,
-        refreshToken: String? = nil) -> Data
-    {
-        let refreshTokenLine = if let refreshToken {
-            """
-                "refreshToken": "\(refreshToken)",
-            """
-        } else {
-            ""
-        }
-        let json = """
-        {
-          "claudeAiOauth": {
-            "accessToken": "\(accessToken)",
-        \(refreshTokenLine)
-            "expiresAt": \(Int(expiresAt.timeIntervalSince1970 * 1000)),
-            "scopes": ["user:profile"]
-          }
-        }
-        """
-        return Data(json.utf8)
-    }
-
     @Test
     func `debug log uses planner derived order and reasons`() async throws {
-        let suite = "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -49,14 +23,8 @@ struct ClaudeDebugDiagnosticsTests {
         """
         try Data(credsJSON.utf8).write(to: credentialsURL)
 
-        let store = try await MainActor.run { () -> UsageStore in
-            let defaults = try #require(UserDefaults(testSuite: suite))
-            defaults.removeTestDomain(forName: suite)
-            let configStore = testConfigStore(suiteName: suite)
-            let settings = SettingsStore(
-                userDefaults: defaults,
-                configStore: configStore,
-                zaiTokenStore: NoopZaiTokenStore())
+        let store = await MainActor.run { () -> UsageStore in
+            let settings = testSettingsStore(suiteName: #function)
             settings.claudeUsageDataSource = .auto
             settings.claudeCookieSource = .manual
             settings.claudeCookieHeader = "sessionKey=sk-ant-session-token"
@@ -92,21 +60,14 @@ struct ClaudeDebugDiagnosticsTests {
 
     @Test
     func `debug log reports no planner selected source when auto has no available sources`() async throws {
-        let suite = "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let missingCredentialsURL = tempDir.appendingPathComponent("missing-credentials.json")
 
-        let store = try await MainActor.run { () -> UsageStore in
-            let defaults = try #require(UserDefaults(testSuite: suite))
-            defaults.removeTestDomain(forName: suite)
-            let configStore = testConfigStore(suiteName: suite)
-            let settings = SettingsStore(
-                userDefaults: defaults,
-                configStore: configStore,
-                zaiTokenStore: NoopZaiTokenStore())
+        let store = await MainActor.run { () -> UsageStore in
+            let settings = testSettingsStore(suiteName: #function)
             settings.claudeUsageDataSource = .auto
             settings.claudeCookieSource = .off
             settings.claudeWebExtrasEnabled = true
@@ -156,10 +117,7 @@ struct ClaudeDebugDiagnosticsTests {
             UsageStore(
                 fetcher: UsageFetcher(),
                 browserDetection: BrowserDetection(cacheTTL: 0),
-                settings: SettingsStore(
-                    userDefaults: UserDefaults(),
-                    configStore: testConfigStore(suiteName: "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"),
-                    zaiTokenStore: NoopZaiTokenStore()))
+                settings: testSettingsStore(suiteName: #function))
         }
         let text = await store.debugClaudeDump()
 
@@ -171,21 +129,14 @@ struct ClaudeDebugDiagnosticsTests {
 
     @Test
     func `debug log uses runtime OAuth availability for token account routing`() async throws {
-        let suite = "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let missingCredentialsURL = tempDir.appendingPathComponent("missing-credentials.json")
 
-        let store = try await MainActor.run { () -> UsageStore in
-            let defaults = try #require(UserDefaults(testSuite: suite))
-            defaults.removeTestDomain(forName: suite)
-            let configStore = testConfigStore(suiteName: suite)
-            let settings = SettingsStore(
-                userDefaults: defaults,
-                configStore: configStore,
-                zaiTokenStore: NoopZaiTokenStore())
+        let store = await MainActor.run { () -> UsageStore in
+            let settings = testSettingsStore(suiteName: #function)
             settings.claudeUsageDataSource = .auto
             settings.claudeCookieSource = .off
             settings.addTokenAccount(
@@ -230,20 +181,13 @@ struct ClaudeDebugDiagnosticsTests {
 
     @Test
     func `debug log preserves CLI probe overrides across detached work`() async throws {
-        let suite = "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let missingCredentialsURL = tempDir.appendingPathComponent("missing-credentials.json")
-        let store = try await MainActor.run { () -> UsageStore in
-            let defaults = try #require(UserDefaults(testSuite: suite))
-            defaults.removeTestDomain(forName: suite)
-            let configStore = testConfigStore(suiteName: suite)
-            let settings = SettingsStore(
-                userDefaults: defaults,
-                configStore: configStore,
-                zaiTokenStore: NoopZaiTokenStore())
+        let store = await MainActor.run { () -> UsageStore in
+            let settings = testSettingsStore(suiteName: #function)
             settings.claudeUsageDataSource = .cli
             settings.claudeCookieSource = .off
 
@@ -299,26 +243,19 @@ struct ClaudeDebugDiagnosticsTests {
 
     @Test
     func `debug log uses user initiated interaction for OAuth prompt gate`() async throws {
-        let suite = "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let missingCredentialsURL = tempDir.appendingPathComponent("missing-credentials.json")
-        let securityData = self.makeCredentialsData(
+        let securityData = ClaudeCredentialTestFixture.data(
             accessToken: "user-initiated-oauth",
             expiresAt: Date(timeIntervalSinceNow: 3600))
         let deniedStore = ClaudeOAuthKeychainAccessGate.DeniedUntilStore()
         deniedStore.deniedUntil = Date(timeIntervalSinceNow: 300)
 
-        let store = try await MainActor.run { () -> UsageStore in
-            let defaults = try #require(UserDefaults(testSuite: suite))
-            defaults.removeTestDomain(forName: suite)
-            let configStore = testConfigStore(suiteName: suite)
-            let settings = SettingsStore(
-                userDefaults: defaults,
-                configStore: configStore,
-                zaiTokenStore: NoopZaiTokenStore())
+        let store = await MainActor.run { () -> UsageStore in
+            let settings = testSettingsStore(suiteName: #function)
             settings.claudeUsageDataSource = .auto
             settings.claudeCookieSource = .off
 
@@ -364,20 +301,13 @@ struct ClaudeDebugDiagnosticsTests {
 
     @Test
     func `debug log invalidates cached planner output when Claude settings change`() async throws {
-        let suite = "ClaudeDebugDiagnosticsTests-\(UUID().uuidString)"
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let missingCredentialsURL = tempDir.appendingPathComponent("missing-credentials.json")
-        let storeAndSettings = try await MainActor.run { () -> (UsageStore, SettingsStore) in
-            let defaults = try #require(UserDefaults(testSuite: suite))
-            defaults.removeTestDomain(forName: suite)
-            let configStore = testConfigStore(suiteName: suite)
-            let settings = SettingsStore(
-                userDefaults: defaults,
-                configStore: configStore,
-                zaiTokenStore: NoopZaiTokenStore())
+        let storeAndSettings = await MainActor.run { () -> (UsageStore, SettingsStore) in
+            let settings = testSettingsStore(suiteName: #function)
             settings.claudeUsageDataSource = .cli
             settings.claudeCookieSource = .off
 

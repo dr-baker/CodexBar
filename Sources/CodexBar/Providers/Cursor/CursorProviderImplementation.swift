@@ -37,7 +37,7 @@ struct CursorProviderImplementation: ProviderImplementation {
                     .init(
                         auto: L("Automatic imports browser cookies or stored sessions."),
                         manual: L("Paste a Cookie header from %@.", "a cursor.com request"),
-                        off: L("%@ cookies are disabled.", "Cursor"))
+                        off: L("%@ cookies are disabled.", "Grok Build"))
                 },
                 trailingText: {
                     ProviderCookieSourceUI.cachedTrailingText(provider: .cursor)
@@ -48,26 +48,5 @@ struct CursorProviderImplementation: ProviderImplementation {
     @MainActor
     func runLoginFlow(context: ProviderLoginContext) async -> Bool {
         await context.controller.runCursorLoginFlow()
-    }
-
-    @MainActor
-    func appendUsageMenuEntries(context: ProviderMenuUsageContext, entries: inout [ProviderMenuEntry]) {
-        guard context.settings.showOptionalCreditsAndExtraUsage,
-              let cost = context.snapshot?.providerCost,
-              cost.currencyCode != "Quota"
-        else { return }
-        let used = UsageFormatter.convertedCostString(
-            cost.used,
-            preferredCurrency: context.settings.preferredCurrencyCode,
-            providerCurrency: cost.currencyCode)
-        if cost.limit > 0 {
-            let limitStr = UsageFormatter.convertedCostString(
-                cost.limit,
-                preferredCurrency: context.settings.preferredCurrencyCode,
-                providerCurrency: cost.currencyCode)
-            entries.append(.text(String(format: L("cursor_on_demand_with_limit"), used, limitStr), .primary))
-        } else {
-            entries.append(.text(String(format: L("cursor_on_demand"), used), .primary))
-        }
     }
 }

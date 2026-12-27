@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Paket Bahan Bakar";
 "Gemini Models" = "Model Gemini";
+"Included API" = "Kuota API yang disertakan";
 "Inference" = "Kesimpulan";
 "Key allowance" = "Tunjangan penggunaan untuk kunci API ini";
 "Kilo Pass" = "Tiket Kilo";
@@ -126,7 +127,6 @@
 "Refill" = "Isi ulang";
 "Remaining budget compared with an ideal steady burn rate." = "Anggaran yang tersisa dibandingkan dengan tingkat pembakaran stabil yang ideal.";
 "Requests" = "Permintaan";
-"Reset: %@" = "Atur Ulang: %@";
 "Resets %@" = "Reset %@";
 "Resets in" = "Menyetel ulang";
 "Resets in %@" = "Reset dalam %@";
@@ -165,6 +165,7 @@
 "Total" = "Jumlah";
 "Two quota burn-down charts in one tile." = "Dua grafik burn-down Kuota dalam satu ubin.";
 "Unavailable account" = "Akun: Tidak tersedia";
+"Unlimited" = "Tanpa batas";
 "Usage" = "Penggunaan";
 "Usage history chart with recent totals." = "Bagan riwayat penggunaan dengan total terkini.";
 "Usage limit" = "Batas penggunaan";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Mingguan (7 hari)";
 "Weekly Window" = "Jendela Mingguan";
 "Weekly quota" = "Kuota mingguan";
-"Weekly tokens" = "token mingguan";
 "Window" = "Jendela penggunaan";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "setelah diatur ulang";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Anggaran Kuota habis";
 "conserving" = "melestarikan Kuota";

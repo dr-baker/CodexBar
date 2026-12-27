@@ -1,4 +1,5 @@
 import Foundation
+import os.lock
 import SwiftUI
 import Testing
 @testable import CodexBar
@@ -9,67 +10,84 @@ import SweetCookieKit
 
 @Suite(.serialized)
 struct MiMoProviderTests {
-    private struct StubClaudeFetcher: ClaudeUsageFetching {
-        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-            throw ClaudeUsageError.parseFailed("stub")
-        }
-
-        func debugRawProbe(model _: String) async -> String {
-            "stub"
-        }
-
-        func detectVersion() -> String? {
-            nil
-        }
-    }
-
     @Test
-    func `cookie header normalizer keeps required mimo cookies`() {
+    func `manual header keeps only current MiMo cookies`() {
+        let cookieValue = [
+            "userId=456",
+            "mimo-mi-st_serviceToken=new-token",
+            "api-platform_serviceToken=old-token",
+            "mimo-mi-st_ph=new-ph",
+            "mimo-mi-st_slh=new-slh",
+            "ignored=value",
+        ].joined(separator: "; ")
         let raw = """
-        curl 'https://platform.xiaomimimo.com/api/v1/balance' \
-          -H 'Cookie: userId=123; api-platform_serviceToken=svc-token; ignored=value; api-platform_ph=ph-token'
+        curl 'https://mimo.mi.com/api/v1/balance' \
+          -H 'Cookie: \(cookieValue)'
         """
 
         let normalized = MiMoCookieHeader.normalizedHeader(from: raw)
 
-        #expect(normalized == "api-platform_ph=ph-token; api-platform_serviceToken=svc-token; userId=123")
+        #expect(normalized ==
+            "mimo-mi-st_ph=new-ph; mimo-mi-st_serviceToken=new-token; mimo-mi-st_slh=new-slh; userId=456")
     }
 
     @Test
-    func `cookie header normalizer rejects missing auth cookies`() {
-        let normalized = MiMoCookieHeader.normalizedHeader(from: "Cookie: userId=123")
-
-        #expect(normalized == nil)
-    }
-
-    @Test
-    func `cookie header builder keeps mimo auth cookies from one scope`() throws {
+    func `MiMo imports only the console session and root user ID`() throws {
         let cookies = try [
             self.makeCookie(
                 name: "userId",
-                value: "root-user",
-                domain: "xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_800_000_000)),
+                value: "legacy-user",
+                domain: "xiaomimimo.com"),
             self.makeCookie(
                 name: "api-platform_serviceToken",
-                value: "platform-token",
-                domain: "platform.xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                value: "legacy-token",
+                domain: "platform.xiaomimimo.com"),
             self.makeCookie(
                 name: "userId",
-                value: "platform-user",
-                domain: "platform.xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                value: "store-user",
+                domain: "store.mi.com"),
             self.makeCookie(
-                name: "api-platform_ph",
-                value: "platform-ph",
-                domain: "platform.xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                name: "userId",
+                value: "mi-user",
+                domain: "mi.com"),
+            self.makeCookie(
+                name: "mimo-mi-st_serviceToken",
+                value: "mi-token",
+                domain: "mimo.mi.com"),
+            self.makeCookie(
+                name: "mimo-mi-st_ph",
+                value: "mi-ph",
+                domain: "mimo.mi.com"),
         ]
 
         let header = MiMoCookieHeader.header(from: cookies)
 
-        #expect(header == "api-platform_ph=platform-ph; api-platform_serviceToken=platform-token; userId=platform-user")
+        #expect(header == "mimo-mi-st_ph=mi-ph; mimo-mi-st_serviceToken=mi-token; userId=mi-user")
+    }
+
+    @Test
+    func `MiMo cannot pair a retired user ID with a current service token`() throws {
+        let cookies = try [
+            self.makeCookie(
+                name: "userId",
+                value: "legacy-user",
+                domain: "xiaomimimo.com"),
+            self.makeCookie(
+                name: "mimo-mi-st_serviceToken",
+                value: "mi-token",
+                domain: "mimo.mi.com"),
+        ]
+
+        #expect(MiMoCookieHeader.header(from: cookies) == nil)
+    }
+
+    @Test
+    func `cookie header rejects incomplete and retired sessions`() {
+        #expect(MiMoCookieHeader.normalizedHeader(from: "Cookie: userId=123") == nil)
+        #expect(MiMoCookieHeader.normalizedHeader(from: "api-platform_serviceToken=old; userId=123") == nil)
+        #expect(MiMoCookieHeader.normalizedHeader(from: "mimo-mi-st_serviceToken=new") == nil)
+        let mixed = "userId=123; mimo-mi-st_serviceToken=new; userId=456"
+        #expect(MiMoCookieHeader.normalizedHeader(from: mixed) == nil)
     }
 
     @Test
@@ -78,29 +96,26 @@ struct MiMoProviderTests {
             self.makeCookie(
                 name: "userId",
                 value: "root-user",
-                domain: "xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: "mi.com"),
             self.makeCookie(
                 name: "userId",
                 value: "api-user",
-                domain: "platform.xiaomimimo.com",
+                domain: "mi.com",
                 path: "/api",
-                expiresAt: Date(timeIntervalSince1970: 1_800_000_000)),
+                expiresAt: Date().addingTimeInterval(3600)),
             self.makeCookie(
-                name: "api-platform_serviceToken",
+                name: "mimo-mi-st_serviceToken",
                 value: "platform-token",
-                domain: ".xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: ".mimo.mi.com"),
             self.makeCookie(
                 name: "irrelevant",
                 value: "ignored",
-                domain: "platform.xiaomimimo.com",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: "mimo.mi.com"),
         ]
 
         let header = MiMoCookieHeader.header(from: cookies)
 
-        #expect(header == "api-platform_serviceToken=platform-token; userId=api-user")
+        #expect(header == "mimo-mi-st_serviceToken=platform-token; userId=api-user")
     }
 
     @Test
@@ -109,32 +124,28 @@ struct MiMoProviderTests {
             self.makeCookie(
                 name: "userId",
                 value: "partial-path-user",
-                domain: "platform.xiaomimimo.com",
-                path: "/api/v1/bal",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: "mi.com",
+                path: "/api/v1/bal"),
             self.makeCookie(
                 name: "userId",
                 value: "valid-user",
-                domain: "platform.xiaomimimo.com",
-                path: "/api",
-                expiresAt: Date(timeIntervalSince1970: 1_800_000_000)),
+                domain: "mi.com",
+                path: "/api"),
             self.makeCookie(
-                name: "api-platform_serviceToken",
+                name: "mimo-mi-st_serviceToken",
                 value: "partial-path-token",
-                domain: "platform.xiaomimimo.com",
-                path: "/api/v1/bal",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: "mimo.mi.com",
+                path: "/api/v1/bal"),
             self.makeCookie(
-                name: "api-platform_serviceToken",
+                name: "mimo-mi-st_serviceToken",
                 value: "valid-token",
-                domain: "platform.xiaomimimo.com",
-                path: "/api",
-                expiresAt: Date(timeIntervalSince1970: 1_800_000_000)),
+                domain: "mimo.mi.com",
+                path: "/api"),
         ]
 
         let header = MiMoCookieHeader.header(from: cookies)
 
-        #expect(header == "api-platform_serviceToken=valid-token; userId=valid-user")
+        #expect(header == "mimo-mi-st_serviceToken=valid-token; userId=valid-user")
     }
 
     @Test
@@ -143,20 +154,18 @@ struct MiMoProviderTests {
             self.makeCookie(
                 name: "userId",
                 value: "slash-user",
-                domain: "platform.xiaomimimo.com",
-                path: "/api/",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: "mi.com",
+                path: "/api/"),
             self.makeCookie(
-                name: "api-platform_serviceToken",
+                name: "mimo-mi-st_serviceToken",
                 value: "slash-token",
-                domain: "platform.xiaomimimo.com",
-                path: "/api/",
-                expiresAt: Date(timeIntervalSince1970: 1_900_000_000)),
+                domain: "mimo.mi.com",
+                path: "/api/"),
         ]
 
         let header = MiMoCookieHeader.header(from: cookies)
 
-        #expect(header == "api-platform_serviceToken=slash-token; userId=slash-user")
+        #expect(header == "mimo-mi-st_serviceToken=slash-token; userId=slash-user")
     }
 
     @Test
@@ -508,25 +517,15 @@ struct MiMoProviderTests {
 
     @Test
     func `fetch usage hits mimo balance endpoint with browser headers`() async throws {
-        let registered = URLProtocol.registerClass(MiMoStubURLProtocol.self)
-        defer {
-            if registered {
-                URLProtocol.unregisterClass(MiMoStubURLProtocol.self)
-            }
-            MiMoStubURLProtocol.handler = nil
-        }
-
-        let lock = NSLock()
-        var requestedPaths: [String] = []
-        MiMoStubURLProtocol.handler = { request in
-            guard let url = request.url else { throw URLError(.badURL) }
-            lock.withLock {
-                requestedPaths.append(url.path)
-            }
-            #expect(request.value(forHTTPHeaderField: "Cookie") == "api-platform_serviceToken=svc-token; userId=123")
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            requests.withLock { $0.append(url.absoluteString) }
+            #expect(request.value(forHTTPHeaderField: "Cookie") == "mimo-mi-st_serviceToken=svc-token; userId=123")
             #expect(request.value(forHTTPHeaderField: "Accept-Language") == "en-US,en;q=0.9")
             #expect(request.value(forHTTPHeaderField: "x-timeZone") == "UTC+01:00")
-            #expect(request.value(forHTTPHeaderField: "Referer") == "https://platform.xiaomimimo.com/#/console/balance")
+            #expect(request.value(forHTTPHeaderField: "Origin") == "https://mimo.mi.com")
+            #expect(request.value(forHTTPHeaderField: "Referer") == "https://mimo.mi.com/platform/console/balance")
             let body = """
             {
               "code": 0,
@@ -537,32 +536,38 @@ struct MiMoProviderTests {
               }
             }
             """
-            return Self.makeResponse(url: url, body: body)
+            let (response, data) = Self.makeResponse(url: url, body: body)
+            return (data, response)
         }
 
         let snapshot = try await MiMoUsageFetcher.fetchUsage(
-            cookieHeader: "Cookie: userId=123; api-platform_serviceToken=svc-token",
-            environment: ["MIMO_API_URL": "https://mimo.test/api/v1"],
-            now: Date(timeIntervalSince1970: 1_742_771_200))
+            cookieHeader: "Cookie: userId=123; mimo-mi-st_serviceToken=svc-token",
+            environment: [:],
+            now: Date(timeIntervalSince1970: 1_742_771_200),
+            session: transport)
 
         #expect(snapshot.balance == 25.51)
         #expect(snapshot.currency == "USD")
-        #expect(requestedPaths.contains("/api/v1/balance"))
+        #expect(requests.withLock { $0.sorted() } == [
+            "https://mimo.mi.com/api/v1/balance",
+            "https://mimo.mi.com/api/v1/tokenPlan/detail",
+            "https://mimo.mi.com/api/v1/tokenPlan/usage",
+        ])
     }
 
     @Test(.timeLimit(.minutes(1)))
     func `required balance failure cancels optional mimo requests`() async throws {
-        let optionalStarted = MiMoOptionalRequestGate()
+        let optionalStarted = TestGate()
         let cancellations = AsyncStream<Void>.makeStream()
         defer { cancellations.continuation.finish() }
         let transport = ProviderHTTPTransportStub { request in
             let path = try #require(request.url?.path)
             if path.hasSuffix("/balance") {
-                await optionalStarted.wait()
+                await optionalStarted.waitForOpen()
                 throw URLError(.userAuthenticationRequired)
             }
 
-            await optionalStarted.open()
+            optionalStarted.open()
             do {
                 try await Task.sleep(for: .seconds(60))
                 Issue.record("Optional request reached its hang guard without cancellation")
@@ -576,7 +581,7 @@ struct MiMoProviderTests {
 
         do {
             _ = try await MiMoUsageFetcher.fetchUsage(
-                cookieHeader: "userId=123; api-platform_serviceToken=svc-token",
+                cookieHeader: "userId=123; mimo-mi-st_serviceToken=svc-token",
                 environment: ["MIMO_API_URL": "https://mimo.test/api/v1"],
                 session: transport)
             Issue.record("Expected required balance request to fail")
@@ -589,43 +594,39 @@ struct MiMoProviderTests {
         #expect(await cancelled.next() != nil)
     }
 
-    @Test
-    func `fetch usage treats auth redirect as login required`() async throws {
+    @Test(arguments: [
+        (302, "application/json", ""),
+        (200, "text/html; charset=utf-8", "Sign in"),
+        (200, "application/json", "\u{FEFF}  <form>Login</form>"),
+    ])
+    func `login responses permit local fallback`(status: Int, type: String, body: String) async throws {
         let transport = ProviderHTTPTransportStub { request in
             let url = try #require(request.url)
-            let (response, data) = Self.makeResponse(url: url, body: "", statusCode: 302)
-            return (data, response)
+            let response = try #require(HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type]))
+            return (Data(body.utf8), response)
         }
 
         do {
             _ = try await MiMoUsageFetcher.fetchUsage(
-                cookieHeader: "userId=123; api-platform_serviceToken=expired-token",
+                cookieHeader: "userId=123; mimo-mi-st_serviceToken=expired-token",
                 environment: ["MIMO_API_URL": "https://mimo.test/api/v1"],
                 session: transport)
-            Issue.record("Expected MiMo auth redirect to require login")
-        } catch MiMoUsageError.loginRequired {
-            // Expected.
-        }
-    }
-}
-
-private actor MiMoOptionalRequestGate {
-    private var isOpen = false
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        guard !self.isOpen else { return }
-        await withCheckedContinuation { continuation in
-            self.continuations.append(continuation)
+            Issue.record("Expected MiMo to require login")
+        } catch let error as MiMoUsageError {
+            guard case .loginRequired = error else { throw error }
+            #expect(MiMoWebFetchStrategy.shouldFallbackToLocal(error: error))
         }
     }
 
-    func open() {
-        self.isOpen = true
-        let continuations = self.continuations
-        self.continuations.removeAll()
-        for continuation in continuations {
-            continuation.resume()
+    @Test
+    func `invalid balance JSON remains a parse failure without local fallback`() throws {
+        do {
+            _ = try MiMoUsageFetcher.parseUsageSnapshot(from: Data("{bad-json".utf8))
+            Issue.record("Expected a parse failure")
+        } catch let error as MiMoUsageError {
+            guard case .parseFailed = error else { throw error }
+            #expect(!MiMoWebFetchStrategy.shouldFallbackToLocal(error: error))
         }
     }
 }
@@ -645,102 +646,13 @@ extension MiMoProviderTests {
         }
     }
 
-    @Test(arguments: [UsageProvider.openrouter, .mimo])
-    @MainActor
-    func `menu descriptor renders balance providers without duplicate prefix`(provider: UsageProvider) throws {
-        let suite = "MiMoProviderTests-menu-balance-\(provider.rawValue)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.statusChecksEnabled = false
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
-        store._setSnapshotForTesting(self.makeBalanceSnapshot(provider: provider), provider: provider)
-
-        let descriptor = MenuDescriptor.build(
-            provider: provider,
-            store: store,
-            settings: settings,
-            account: AccountInfo(email: nil, plan: nil),
-            updateReady: false,
-            includeContextualActions: false)
-
-        let lines = descriptor.sections
-            .flatMap(\.entries)
-            .compactMap { entry -> String? in
-                guard case let .text(text, _) = entry else { return nil }
-                return text
-            }
-
-        #expect(lines.contains("Balance: $25.51"))
-        #expect(!lines.contains("Balance: Balance: $25.51"))
-        if provider == .mimo {
-            #expect(!lines.contains(where: { $0.hasPrefix("Balance: 100%") }))
-        }
-    }
-
-    @Test
-    @MainActor
-    func `menu descriptor renders mimo token detail without reset date`() throws {
-        let suite = "MiMoProviderTests-menu-token-detail"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.statusChecksEnabled = false
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
-        let snapshot = MiMoUsageSnapshot(
-            balance: 25.51,
-            currency: "USD",
-            planCode: "standard",
-            tokenUsed: 10,
-            tokenLimit: 100,
-            tokenPercent: 0.1,
-            updatedAt: Date(timeIntervalSince1970: 1_742_771_200))
-            .toUsageSnapshot()
-        store._setSnapshotForTesting(snapshot, provider: .mimo)
-
-        let descriptor = MenuDescriptor.build(
-            provider: .mimo,
-            store: store,
-            settings: settings,
-            account: AccountInfo(email: nil, plan: nil),
-            updateReady: false,
-            includeContextualActions: false)
-        let lines = descriptor.sections
-            .flatMap(\.entries)
-            .compactMap { entry -> String? in
-                guard case let .text(text, _) = entry else { return nil }
-                return text
-            }
-
-        #expect(lines.contains("10 / 100 Credits"))
-        #expect(!lines.contains("Resets 10 / 100 Credits"))
-    }
-
     @Test
     func `mimo web strategy unavailable when cookie source is off`() async {
         KeychainCacheStore.setTestStoreForTesting(true)
         defer { KeychainCacheStore.setTestStoreForTesting(false) }
         CookieHeaderCache.store(
             provider: .mimo,
-            cookieHeader: "api-platform_serviceToken=svc-token; userId=123",
+            cookieHeader: "mimo-mi-st_serviceToken=svc-token; userId=123",
             sourceLabel: "cached")
         defer { CookieHeaderCache.clear(provider: .mimo) }
 
@@ -858,7 +770,7 @@ extension MiMoProviderTests {
         defer { KeychainCacheStore.setTestStoreForTesting(false) }
         CookieHeaderCache.store(
             provider: .mimo,
-            cookieHeader: "api-platform_serviceToken=svc-token; userId=123",
+            cookieHeader: "mimo-mi-st_serviceToken=svc-token; userId=123",
             sourceLabel: "cached")
         defer { CookieHeaderCache.clear(provider: .mimo) }
 
@@ -879,7 +791,7 @@ extension MiMoProviderTests {
         defer { KeychainCacheStore.setTestStoreForTesting(false) }
         CookieHeaderCache.store(
             provider: .mimo,
-            cookieHeader: "api-platform_serviceToken=svc-token; userId=123",
+            cookieHeader: "mimo-mi-st_serviceToken=svc-token; userId=123",
             sourceLabel: "cached")
         defer { CookieHeaderCache.clear(provider: .mimo) }
 
@@ -917,8 +829,8 @@ extension MiMoProviderTests {
         }
     }
 
-    @Test
-    func `mimo web strategy retries imported sessions after decode failure`() async throws {
+    @Test(arguments: ["{invalid-json", "<html>Sign in</html>"])
+    func `mimo web strategy retries imported sessions after an unusable balance`(failedBody: String) async throws {
         KeychainCacheStore.setTestStoreForTesting(true)
         defer { KeychainCacheStore.setTestStoreForTesting(false) }
         let registered = URLProtocol.registerClass(MiMoStubURLProtocol.self)
@@ -936,10 +848,10 @@ extension MiMoProviderTests {
         try await MiMoCookieImporter.withImportSessionsOverrideForTesting { _, _ in
             [
                 .init(
-                    cookieHeader: "api-platform_serviceToken=expired-token; userId=111",
+                    cookieHeader: "mimo-mi-st_serviceToken=expired-token; userId=111",
                     sourceLabel: "Expired Chrome"),
                 .init(
-                    cookieHeader: "api-platform_serviceToken=valid-token; userId=222",
+                    cookieHeader: "mimo-mi-st_serviceToken=valid-token; userId=222",
                     sourceLabel: "Active Chrome"),
             ]
         } operation: {
@@ -953,12 +865,7 @@ extension MiMoProviderTests {
                 }
 
                 if cookie.contains("expired-token") {
-                    let response = HTTPURLResponse(
-                        url: url,
-                        statusCode: 200,
-                        httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "text/html"])!
-                    return (response, Data("<html>login</html>".utf8))
+                    return Self.makeResponse(url: url, body: failedBody)
                 }
 
                 let body = """
@@ -1002,16 +909,16 @@ extension MiMoProviderTests {
         CookieHeaderCache.clear(provider: .mimo)
         CookieHeaderCache.store(
             provider: .mimo,
-            cookieHeader: "api-platform_serviceToken=stale-chrome-token; userId=111",
+            cookieHeader: "mimo-mi-st_serviceToken=stale-chrome-token; userId=111",
             sourceLabel: "Chrome")
 
         try await MiMoCookieImporter.withImportSessionsOverrideForTesting { _, _ in
             [
                 .init(
-                    cookieHeader: "api-platform_serviceToken=stale-chrome-token; userId=111",
+                    cookieHeader: "mimo-mi-st_serviceToken=stale-chrome-token; userId=111",
                     sourceLabel: "Chrome"),
                 .init(
-                    cookieHeader: "api-platform_serviceToken=valid-safari-token; userId=222",
+                    cookieHeader: "mimo-mi-st_serviceToken=valid-safari-token; userId=222",
                     sourceLabel: "Safari"),
             ]
         } operation: {
@@ -1073,7 +980,7 @@ extension MiMoProviderTests {
         let sessions = MiMoCookieImporter.sessionInfos(from: [
             BrowserCookieStoreRecords(store: primaryStore, records: [
                 BrowserCookieRecord(
-                    domain: "platform.xiaomimimo.com",
+                    domain: ".mi.com",
                     name: "userId",
                     path: "/",
                     value: "123",
@@ -1083,8 +990,16 @@ extension MiMoProviderTests {
             ]),
             BrowserCookieStoreRecords(store: networkStore, records: [
                 BrowserCookieRecord(
-                    domain: "platform.xiaomimimo.com",
-                    name: "api-platform_serviceToken",
+                    domain: "mi.com",
+                    name: "userId",
+                    path: "/api",
+                    value: "host-only",
+                    expires: expires,
+                    isSecure: true,
+                    isHTTPOnly: false),
+                BrowserCookieRecord(
+                    domain: "mimo.mi.com",
+                    name: "mimo-mi-st_serviceToken",
                     path: "/",
                     value: "token",
                     expires: expires,
@@ -1095,7 +1010,7 @@ extension MiMoProviderTests {
 
         #expect(sessions.count == 1)
         #expect(sessions.first?.sourceLabel == "Chrome Default")
-        #expect(sessions.first?.cookieHeader == "api-platform_serviceToken=token; userId=123")
+        #expect(sessions.first?.cookieHeader == "mimo-mi-st_serviceToken=token; userId=123")
     }
 
     @Test
@@ -1107,15 +1022,15 @@ extension MiMoProviderTests {
         {
           "cookies": [
             {
-              "host": ".platform.xiaomimimo.com",
+              "host": ".mimo.mi.com",
               "path": "/",
-              "name": "api-platform_serviceToken",
+              "name": "mimo-mi-st_serviceToken",
               "value": "svc-token",
               "secure": false,
               "httponly": false
             },
             {
-              "host": ".xiaomimimo.com",
+              "host": ".mi.com",
               "path": "/",
               "name": "userId",
               "value": "1863175063",
@@ -1123,9 +1038,9 @@ extension MiMoProviderTests {
               "httponly": false
             },
             {
-              "host": ".platform.xiaomimimo.com",
+              "host": ".mimo.mi.com",
               "path": "/",
-              "name": "api-platform_ph",
+              "name": "mimo-mi-st_ph",
               "value": "ph-token",
               "secure": false,
               "httponly": false
@@ -1135,14 +1050,14 @@ extension MiMoProviderTests {
         """
         try self.mozillaLZ4LiteralFile(json).write(to: backups.appendingPathComponent("recovery.jsonlz4"))
 
-        let records = MiMoFirefoxSessionCookieImporter.records(profileDirectory: profile)
+        let records = self.loadedFirefoxRecords(profileDirectory: profile)
         let store = self.makeFirefoxCookieStore(profileDirectory: profile)
         let sessions = MiMoCookieImporter.sessionInfos(from: [
             BrowserCookieStoreRecords(store: store, records: records),
         ])
 
         #expect(sessions.map(\.cookieHeader) == [
-            "api-platform_ph=ph-token; api-platform_serviceToken=svc-token; userId=1863175063",
+            "mimo-mi-st_ph=ph-token; mimo-mi-st_serviceToken=svc-token; userId=1863175063",
         ])
     }
 
@@ -1153,25 +1068,25 @@ extension MiMoProviderTests {
 
         let partial = """
         {"cookies":[
-          {"host":".platform.xiaomimimo.com","path":"/","name":"api-platform_ph","value":"ph-token"}
+          {"host":".mimo.mi.com","path":"/","name":"mimo-mi-st_ph","value":"ph-token"}
         ]}
         """
         let complete = """
         {"cookies":[
-          {"host":".platform.xiaomimimo.com","path":"/","name":"api-platform_serviceToken","value":"svc-token"},
-          {"host":".xiaomimimo.com","path":"/","name":"userId","value":"1863175063"}
+          {"host":".mimo.mi.com","path":"/","name":"mimo-mi-st_serviceToken","value":"svc-token"},
+          {"host":".mi.com","path":"/","name":"userId","value":"1863175063"}
         ]}
         """
         try self.mozillaLZ4LiteralFile(partial).write(to: backups.appendingPathComponent("recovery.jsonlz4"))
         try self.mozillaLZ4LiteralFile(complete).write(to: backups.appendingPathComponent("recovery.baklz4"))
 
-        let records = MiMoFirefoxSessionCookieImporter.records(profileDirectory: profile)
+        let records = self.loadedFirefoxRecords(profileDirectory: profile)
         let store = self.makeFirefoxCookieStore(profileDirectory: profile)
         let sessions = MiMoCookieImporter.sessionInfos(from: [
             BrowserCookieStoreRecords(store: store, records: records),
         ])
 
-        #expect(records.map(\.name) == ["api-platform_ph"])
+        #expect(records.map(\.name) == ["mimo-mi-st_ph"])
         #expect(sessions.isEmpty)
     }
 
@@ -1183,13 +1098,13 @@ extension MiMoProviderTests {
         try Data("not-jsonlz4".utf8).write(to: backups.appendingPathComponent("recovery.jsonlz4"))
         let complete = """
         {"cookies":[
-          {"host":".platform.xiaomimimo.com","path":"/","name":"api-platform_serviceToken","value":"svc-token"},
-          {"host":".xiaomimimo.com","path":"/","name":"userId","value":"1863175063"}
+          {"host":".mimo.mi.com","path":"/","name":"mimo-mi-st_serviceToken","value":"svc-token"},
+          {"host":".mi.com","path":"/","name":"userId","value":"1863175063"}
         ]}
         """
         try self.mozillaLZ4LiteralFile(complete).write(to: backups.appendingPathComponent("recovery.baklz4"))
 
-        let records = MiMoFirefoxSessionCookieImporter.records(profileDirectory: profile)
+        let records = self.loadedFirefoxRecords(profileDirectory: profile)
 
         #expect(Set(records.map(\.value)) == Set(["svc-token", "1863175063"]))
     }
@@ -1201,13 +1116,13 @@ extension MiMoProviderTests {
 
         let recovery = """
         {"cookies":[
-          {"host":".platform.xiaomimimo.com","path":"/","name":"api-platform_ph","value":"ph-token"}
+          {"host":".mimo.mi.com","path":"/","name":"mimo-mi-st_ph","value":"ph-token"}
         ]}
         """
         let backup = """
         {"cookies":[
-          {"host":".platform.xiaomimimo.com","path":"/","name":"api-platform_serviceToken","value":"old-token"},
-          {"host":".xiaomimimo.com","path":"/","name":"userId","value":"old-user"}
+          {"host":".mimo.mi.com","path":"/","name":"mimo-mi-st_serviceToken","value":"old-token"},
+          {"host":".mi.com","path":"/","name":"userId","value":"old-user"}
         ]}
         """
         try self.mozillaLZ4LiteralFile(recovery).write(to: backups.appendingPathComponent("recovery.jsonlz4"))
@@ -1216,15 +1131,15 @@ extension MiMoProviderTests {
         let store = self.makeFirefoxCookieStore(profileDirectory: profile)
         let persisted = BrowserCookieStoreRecords(store: store, records: [
             BrowserCookieRecord(
-                domain: "platform.xiaomimimo.com",
-                name: "api-platform_serviceToken",
+                domain: "mimo.mi.com",
+                name: "mimo-mi-st_serviceToken",
                 path: "/",
                 value: "current-token",
                 expires: Date(timeIntervalSince1970: 1_912_064_978),
                 isSecure: false,
                 isHTTPOnly: false),
             BrowserCookieRecord(
-                domain: "xiaomimimo.com",
+                domain: ".mi.com",
                 name: "userId",
                 path: "/",
                 value: "current-user",
@@ -1239,7 +1154,7 @@ extension MiMoProviderTests {
 
         #expect(Set(resolved.first?.records.map(\.value) ?? []) == Set(["current-token", "current-user"]))
         #expect(MiMoCookieImporter.sessionInfos(from: resolved).map(\.cookieHeader) == [
-            "api-platform_serviceToken=current-token; userId=current-user",
+            "mimo-mi-st_serviceToken=current-token; userId=current-user",
         ])
     }
 
@@ -1254,8 +1169,8 @@ extension MiMoProviderTests {
         try oversized.write(to: backups.appendingPathComponent("recovery.jsonlz4"))
         let staleBackup = """
         {"cookies":[
-          {"host":".platform.xiaomimimo.com","name":"api-platform_serviceToken","value":"old-token"},
-          {"host":".xiaomimimo.com","name":"userId","value":"old-user"}
+          {"host":".mimo.mi.com","name":"mimo-mi-st_serviceToken","value":"old-token"},
+          {"host":".mi.com","name":"userId","value":"old-user"}
         ]}
         """
         try self.mozillaLZ4LiteralFile(staleBackup)
@@ -1264,15 +1179,15 @@ extension MiMoProviderTests {
         let store = self.makeFirefoxCookieStore(profileDirectory: profile)
         let persisted = BrowserCookieStoreRecords(store: store, records: [
             BrowserCookieRecord(
-                domain: "platform.xiaomimimo.com",
-                name: "api-platform_serviceToken",
+                domain: "mimo.mi.com",
+                name: "mimo-mi-st_serviceToken",
                 path: "/",
                 value: "current-token",
                 expires: nil,
                 isSecure: true,
                 isHTTPOnly: true),
             BrowserCookieRecord(
-                domain: "xiaomimimo.com",
+                domain: ".mi.com",
                 name: "userId",
                 path: "/",
                 value: "current-user",
@@ -1298,12 +1213,12 @@ extension MiMoProviderTests {
         {
           "cookies": [
             {
-              "host": ".platform.xiaomimimo.com",
+              "host": ".mimo.mi.com",
               "path": "/",
-              "name": "api-platform_serviceToken",
+              "name": "mimo-mi-st_serviceToken",
               "value": "svc-token"
             },
-            {"host": ".xiaomimimo.com", "path": "/", "name": "userId", "value": "1863175063"}
+            {"host": ".mi.com", "path": "/", "name": "userId", "value": "1863175063"}
           ]
         }
         """
@@ -1320,7 +1235,7 @@ extension MiMoProviderTests {
         #expect(resolved.count == 1)
         #expect(resolved.first?.store.profile.id == "opaque-firefox-profile")
         #expect(MiMoCookieImporter.sessionInfos(from: resolved).map(\.cookieHeader) == [
-            "api-platform_serviceToken=svc-token; userId=1863175063",
+            "mimo-mi-st_serviceToken=svc-token; userId=1863175063",
         ])
     }
 
@@ -1334,12 +1249,12 @@ extension MiMoProviderTests {
         {
           "cookies": [
             {
-              "host": ".platform.xiaomimimo.com",
+              "host": ".mimo.mi.com",
               "path": "/",
-              "name": "api-platform_serviceToken",
+              "name": "mimo-mi-st_serviceToken",
               "value": "svc-token"
             },
-            {"host": ".xiaomimimo.com", "path": "/", "name": "userId", "value": "1863175063"}
+            {"host": ".mi.com", "path": "/", "name": "userId", "value": "1863175063"}
           ]
         }
         """
@@ -1356,7 +1271,7 @@ extension MiMoProviderTests {
             directoryContents: { path in
                 path == profilesRoot.path ? [profile.lastPathComponent] : nil
             },
-            applicationURLs: { _ in [] },
+            applicationURLs: { [] },
             profileAccessIssue: { _ in nil })
         var queriedFirefoxStores = false
         let sessions = try MiMoCookieImporter.importSessions(
@@ -1370,7 +1285,7 @@ extension MiMoProviderTests {
 
         #expect(queriedFirefoxStores)
         #expect(sessions.map(\.cookieHeader) == [
-            "api-platform_serviceToken=svc-token; userId=1863175063",
+            "mimo-mi-st_serviceToken=svc-token; userId=1863175063",
         ])
     }
 
@@ -1383,12 +1298,12 @@ extension MiMoProviderTests {
         {
           "cookies": [
             {
-              "host": ".platform.xiaomimimo.com",
+              "host": ".mimo.mi.com",
               "path": "/",
-              "name": "api-platform_serviceToken",
+              "name": "mimo-mi-st_serviceToken",
               "value": "svc-token"
             },
-            {"host": ".xiaomimimo.com", "path": "/", "name": "userId", "value": "1863175063"}
+            {"host": ".mi.com", "path": "/", "name": "userId", "value": "1863175063"}
           ]
         }
         """
@@ -1397,7 +1312,7 @@ extension MiMoProviderTests {
         let store = self.makeFirefoxCookieStore(profileDirectory: profile)
         let persisted = BrowserCookieStoreRecords(store: store, records: [
             BrowserCookieRecord(
-                domain: "platform.xiaomimimo.com",
+                domain: "mimo.mi.com",
                 name: "cookie-preferences",
                 path: "/",
                 value: "xxx",
@@ -1405,15 +1320,15 @@ extension MiMoProviderTests {
                 isSecure: false,
                 isHTTPOnly: false),
             BrowserCookieRecord(
-                domain: "platform.xiaomimimo.com",
-                name: "api-platform_serviceToken",
+                domain: "mimo.mi.com",
+                name: "mimo-mi-st_serviceToken",
                 path: "/",
                 value: "stale-token",
                 expires: Date(timeIntervalSince1970: 1_912_064_978),
                 isSecure: false,
                 isHTTPOnly: false),
             BrowserCookieRecord(
-                domain: "xiaomimimo.com",
+                domain: ".mi.com",
                 name: "userId",
                 path: "/",
                 value: "stale-user",
@@ -1429,7 +1344,7 @@ extension MiMoProviderTests {
         let sessions = MiMoCookieImporter.sessionInfos(from: resolved)
 
         #expect(Set(resolved.first?.records.map(\.value) ?? []) == Set(["svc-token", "1863175063"]))
-        #expect(sessions.map(\.cookieHeader) == ["api-platform_serviceToken=svc-token; userId=1863175063"])
+        #expect(sessions.map(\.cookieHeader) == ["mimo-mi-st_serviceToken=svc-token; userId=1863175063"])
     }
 
     @Test
@@ -1493,6 +1408,15 @@ extension MiMoProviderTests {
         return (temp: temp, profile: profile, backups: backups)
     }
 
+    private func loadedFirefoxRecords(profileDirectory: URL) -> [BrowserCookieRecord] {
+        guard case let .loaded(records) = MiMoFirefoxSessionCookieImporter.load(profileDirectory: profileDirectory)
+        else {
+            Issue.record("Expected a readable Firefox session restore file")
+            return []
+        }
+        return records
+    }
+
     private func makeFirefoxCookieStore(
         profileDirectory: URL,
         profileID: String? = nil) -> BrowserCookieStore
@@ -1550,24 +1474,12 @@ extension MiMoProviderTests {
         metadata: ProviderMetadata,
         now: Date) -> UsageMenuCardView.Model
     {
-        UsageMenuCardView.Model.make(.init(
+        ProviderMenuCardTestFixture.make(
             provider: .mimo,
             metadata: metadata,
             snapshot: snapshot,
-            credits: nil,
-            creditsError: nil,
-            dashboardError: nil,
-            tokenSnapshot: nil,
-            tokenError: nil,
-            account: AccountInfo(email: nil, plan: nil),
-            isRefreshing: false,
-            lastError: nil,
-            usageBarsShowUsed: false,
-            resetTimeDisplayStyle: .countdown,
-            tokenCostUsageEnabled: false,
-            showOptionalCreditsAndExtraUsage: true,
             hidePersonalInfo: false,
-            now: now))
+            now: now)
     }
 
     private func makeBalanceSnapshot(provider: UsageProvider) -> UsageSnapshot {
@@ -1604,17 +1516,12 @@ extension MiMoProviderTests {
         environment: [String: String] = [:]) -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .app,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: environment,
             settings: settings,
             fetcher: UsageFetcher(environment: [:]),
-            claudeFetcher: StubClaudeFetcher(),
             browserDetection: browserDetection)
     }
 
@@ -1623,7 +1530,7 @@ extension MiMoProviderTests {
         value: String,
         domain: String,
         path: String = "/",
-        expiresAt: Date) throws -> HTTPCookie
+        expiresAt: Date = .distantFuture) throws -> HTTPCookie
     {
         let properties: [HTTPCookiePropertyKey: Any] = [
             .name: name,

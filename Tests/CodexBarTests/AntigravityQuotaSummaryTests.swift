@@ -3,24 +3,6 @@ import Testing
 @testable import CodexBar
 @testable import CodexBarCore
 
-private final class AntigravityQuotaSummaryPathRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var paths: [String] = []
-
-    func append(_ path: String) {
-        self.lock.lock()
-        self.paths.append(path)
-        self.lock.unlock()
-    }
-
-    func snapshot() -> [String] {
-        self.lock.lock()
-        let snapshot = self.paths
-        self.lock.unlock()
-        return snapshot
-    }
-}
-
 struct AntigravityQuotaSummaryTests {
     @MainActor
     @Test
@@ -82,12 +64,35 @@ struct AntigravityQuotaSummaryTests {
         #expect(rendered.accessibilityLabel == "\(L("%@ %@", L("Session"), "86%")), \(L("%@ %@", L("Weekly"), "55%"))")
     }
 
+    @Test(arguments: ["3p", "third-party"])
+    func `semantic cadences follow Gemini when both families tie`(claudeBucketPrefix: String) throws {
+        let json = antigravityQuotaSummaryJSON(geminiSession: 1, geminiWeekly: 1, claudeSession: 1, claudeWeekly: 1)
+            .replacingOccurrences(of: "\"3p-", with: "\"\(claudeBucketPrefix)-")
+        let usage = try AntigravityStatusProbe.parseQuotaSummaryResponse(Data(json.utf8)).toUsageSnapshot()
+        let rows = try #require(usage.extraRateWindows)
+
+        let windows = MenuBarLayoutSemanticWindowResolver.windows(provider: .antigravity, snapshot: usage)
+
+        #expect(windows.session?.resetsAt == rows[0].window.resetsAt)
+        #expect(windows.weekly?.resetsAt == rows[1].window.resetsAt)
+    }
+
+    @Test
+    func `more consumed third party quotas still own the semantic cadences`() throws {
+        let json = antigravityQuotaSummaryJSON(geminiSession: 1, geminiWeekly: 1, claudeSession: 0.5, claudeWeekly: 0.4)
+        let usage = try AntigravityStatusProbe.parseQuotaSummaryResponse(Data(json.utf8)).toUsageSnapshot()
+        let rows = try #require(usage.extraRateWindows)
+        let windows = MenuBarLayoutSemanticWindowResolver.windows(provider: .antigravity, snapshot: usage)
+
+        #expect(windows.session == rows[2].window)
+        #expect(windows.weekly == rows[3].window)
+    }
+
     @Test
     func `parses quota summary response into two model groups with session before weekly windows`() throws {
         let snapshot = try AntigravityStatusProbe.parseQuotaSummaryResponse(
             Data(antigravityQuotaSummaryJSON().utf8))
 
-        #expect(snapshot.modelQuotas.isEmpty)
         let usage = try snapshot.toUsageSnapshot()
         let windows = try #require(usage.extraRateWindows)
 
@@ -255,190 +260,60 @@ struct AntigravityQuotaSummaryTests {
     }
 
     @Test
-    func `fetch snapshot prefers quota summary endpoint and merges identity`() async throws {
-        let endpoint = AntigravityStatusProbe.AntigravityConnectionEndpoint(
-            scheme: "https",
-            port: 64440,
-            csrfToken: "token",
-            source: .languageServer)
-        let paths = AntigravityQuotaSummaryPathRecorder()
+    func `labels third party group as Claude when group description lists only Claude models`() throws {
+        let json = antigravityQuotaSummaryJSON()
+            .replacingOccurrences(
+                of: "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS",
+                with: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5")
+        let usage = try AntigravityStatusProbe.parseQuotaSummaryResponse(Data(json.utf8)).toUsageSnapshot()
+        let windows = try #require(usage.extraRateWindows)
 
-        let snapshot = try await AntigravityStatusProbe.fetchSnapshot(
-            context: AntigravityStatusProbe.RequestContext(endpoints: [endpoint], timeout: 1),
-            send: { payload, _, _ in
-                paths.append(payload.path)
-                if payload.path.contains("GetUserStatus") {
-                    return Data(antigravityUserStatusJSON().utf8)
-                }
-                return Data(antigravityQuotaSummaryJSON().utf8)
-            })
-        let usage = try snapshot.toUsageSnapshot()
-
-        #expect(paths.snapshot() == [
-            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+        #expect(windows.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-3p-5h",
+            "antigravity-quota-summary-3p-weekly",
         ])
-        #expect(usage.extraRateWindows?.count == 4)
-        #expect(usage.identity?.accountEmail == "test@example.com")
-        #expect(usage.identity?.loginMethod == "Pro")
+        #expect(windows.map(\.title) == [
+            "Gemini 5-hour",
+            "Gemini weekly",
+            "Claude 5-hour",
+            "Claude weekly",
+        ])
+        #expect(AntigravityQuotaFamilyVisibility.knownFamily(
+            windowID: windows[2].id,
+            title: windows[2].title) == .claudeGPT)
+        let descriptor = AntigravityProviderDescriptor.descriptor
+        let labels = descriptor.presentation.rateWindowLabels(metadata: descriptor.metadata, snapshot: usage)
+        #expect(labels.primary == "Gemini Models")
+        #expect(labels.secondary == "Claude")
     }
 
     @Test
-    func `fetch snapshot keeps quota summary when identity endpoint fails`() async throws {
-        let endpoint = AntigravityStatusProbe.AntigravityConnectionEndpoint(
-            scheme: "https",
-            port: 64440,
-            csrfToken: "token",
-            source: .languageServer)
-        let paths = AntigravityQuotaSummaryPathRecorder()
-
-        let snapshot = try await AntigravityStatusProbe.fetchSnapshot(
-            context: AntigravityStatusProbe.RequestContext(endpoints: [endpoint], timeout: 1),
-            send: { payload, _, _ in
-                paths.append(payload.path)
-                if payload.path.contains("GetUserStatus") {
-                    return Data(#"{"code":16}"#.utf8)
-                }
-                return Data(antigravityQuotaSummaryJSON().utf8)
-            })
-        let usage = try snapshot.toUsageSnapshot()
-
-        #expect(paths.snapshot() == [
-            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-        ])
-        #expect(usage.extraRateWindows?.count == 4)
-        #expect(usage.identity?.accountEmail == nil)
+    func `labels third party group from display name when description omits model list`() throws {
+        let json = """
+        {"groups":[{"displayName":"Claude models","buckets":[{"bucketId":"3p-5h","remainingFraction":0.8}]}]}
+        """
+        let usage = try AntigravityStatusProbe.parseCLIUsageReport(Data(json.utf8)).toUsageSnapshot()
+        #expect(usage.extraRateWindows?.first?.title == "Claude 5-hour")
+        #expect(AntigravityStatusSnapshot.singleThirdPartyLabel(in: usage) == "Claude")
     }
 
     @Test
-    func `fetch snapshot falls back to user status when quota summary is unavailable`() async throws {
-        let endpoint = AntigravityStatusProbe.AntigravityConnectionEndpoint(
-            scheme: "https",
-            port: 64440,
-            csrfToken: "token",
-            source: .languageServer)
-        let paths = AntigravityQuotaSummaryPathRecorder()
-
-        let snapshot = try await AntigravityStatusProbe.fetchSnapshot(
-            context: AntigravityStatusProbe.RequestContext(endpoints: [endpoint], timeout: 1),
-            send: { payload, _, _ in
-                paths.append(payload.path)
-                if payload.path.contains("RetrieveUserQuotaSummary") {
-                    return Data(#"{"code":16}"#.utf8)
-                }
-                return Data(antigravityUserStatusJSON().utf8)
-            })
-        let usage = try snapshot.toUsageSnapshot()
-
-        #expect(paths.snapshot() == [
-            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-        ])
-        #expect(usage.primary?.remainingPercent.rounded() == 90)
-    }
-
-    @Test
-    func `fetch snapshot falls back when quota summary has no known usage buckets`() async throws {
-        let endpoint = AntigravityStatusProbe.AntigravityConnectionEndpoint(
-            scheme: "https",
-            port: 64440,
-            csrfToken: "token",
-            source: .languageServer)
-        let paths = AntigravityQuotaSummaryPathRecorder()
-
-        let snapshot = try await AntigravityStatusProbe.fetchSnapshot(
-            context: AntigravityStatusProbe.RequestContext(endpoints: [endpoint], timeout: 1),
-            send: { payload, _, _ in
-                paths.append(payload.path)
-                if payload.path.contains("RetrieveUserQuotaSummary") {
-                    return Data(antigravityQuotaSummaryWithoutKnownUsageJSON().utf8)
-                }
-                return Data(antigravityUserStatusJSON().utf8)
-            })
-        let usage = try snapshot.toUsageSnapshot()
-
-        #expect(paths.snapshot() == [
-            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-        ])
-        #expect(usage.primary?.remainingPercent.rounded() == 90)
-    }
-
-    @Test
-    func `quota summary timeout reserves deadline for legacy fallback`() async throws {
-        let endpoint = AntigravityStatusProbe.AntigravityConnectionEndpoint(
-            scheme: "https",
-            port: 64440,
-            csrfToken: "token",
-            source: .languageServer)
-        let paths = AntigravityQuotaSummaryPathRecorder()
-        let clock = AntigravityDeadlineClock()
-
-        let snapshot = try await AntigravityStatusProbe.$deadlineNow.withValue(clock.now) {
-            try await AntigravityStatusProbe.fetchSnapshot(
-                context: AntigravityStatusProbe.RequestContext(
-                    endpoints: [endpoint],
-                    timeout: 1,
-                    deadline: clock.now().addingTimeInterval(2)),
-                send: { payload, _, timeout in
-                    paths.append(payload.path)
-                    if payload.path.contains("RetrieveUserQuotaSummary") {
-                        #expect(timeout == 1)
-                        clock.advance(by: timeout)
-                        throw AntigravityStatusProbeError.timedOut
-                    }
-                    #expect(timeout == 0.5)
-                    return Data(antigravityUserStatusJSON().utf8)
-                })
+    func `only explicit and unambiguous model lists narrow a shared group`() throws {
+        let descriptor = AntigravityProviderDescriptor.descriptor
+        func labels(_ description: String) throws -> [String] {
+            let json = antigravityQuotaSummaryJSON().replacingOccurrences(
+                of: "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS", with: description)
+            let usage = try AntigravityStatusProbe.parseQuotaSummaryResponse(Data(json.utf8)).toUsageSnapshot()
+            let labels = descriptor.presentation.rateWindowLabels(metadata: descriptor.metadata, snapshot: usage)
+            return try [#require(usage.extraRateWindows?.last?.title), labels.secondary]
         }
-        let usage = try snapshot.toUsageSnapshot()
-
-        #expect(paths.snapshot() == [
-            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-        ])
-        #expect(usage.primary?.remainingPercent.rounded() == 90)
-    }
-
-    @Test
-    func `user status timeout reserves deadline for command model fallback`() async throws {
-        let endpoint = AntigravityStatusProbe.AntigravityConnectionEndpoint(
-            scheme: "https",
-            port: 64440,
-            csrfToken: "token",
-            source: .languageServer)
-        let paths = AntigravityQuotaSummaryPathRecorder()
-        let clock = AntigravityDeadlineClock()
-
-        let snapshot = try await AntigravityStatusProbe.$deadlineNow.withValue(clock.now) {
-            try await AntigravityStatusProbe.fetchSnapshot(
-                context: AntigravityStatusProbe.RequestContext(
-                    endpoints: [endpoint],
-                    timeout: 1,
-                    deadline: clock.now().addingTimeInterval(2)),
-                send: { payload, _, timeout in
-                    paths.append(payload.path)
-                    if payload.path.contains("RetrieveUserQuotaSummary") {
-                        throw AntigravityStatusProbeError.apiError("unsupported")
-                    }
-                    if payload.path.contains("GetUserStatus") {
-                        #expect(timeout == 1)
-                        clock.advance(by: timeout)
-                        throw AntigravityStatusProbeError.timedOut
-                    }
-                    #expect(timeout == 1)
-                    return Data(antigravityCommandModelConfigJSON().utf8)
-                })
-        }
-        let usage = try snapshot.toUsageSnapshot()
-
-        #expect(paths.snapshot() == [
-            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-            "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs",
-        ])
-        #expect(usage.primary?.remainingPercent.rounded() == 90)
+        let mixed = ["Claude/GPT weekly", "Claude and GPT"]
+        #expect(try labels("Usage example: Claude Opus") == mixed)
+        #expect(try labels("Models within this group: Claude Sonnet, Fictional Fable") == mixed)
+        #expect(try labels("Models within this group: Claude Opus, GPT-OSS") == mixed)
+        #expect(try labels("Models within this group: GPT-OSS") == ["GPT weekly", "GPT"])
     }
 }
 
@@ -495,72 +370,6 @@ func antigravityQuotaSummaryJSON(
           }
         ]
       }
-    }
-    """
-}
-
-private func antigravityQuotaSummaryWithoutKnownUsageJSON() -> String {
-    """
-    {
-      "response": {
-        "groups": [
-          {
-            "displayName": "Gemini Models",
-            "buckets": [
-              {
-                "bucketId": "gemini-weekly",
-                "displayName": "Weekly Limit",
-                "description": "Refreshes later."
-              },
-              {
-                "bucketId": "gemini-5h",
-                "displayName": "Five Hour Limit",
-                "disabled": true,
-                "remaining": { "remainingFraction": 0.5 }
-              }
-            ]
-          }
-        ]
-      }
-    }
-    """
-}
-
-private func antigravityUserStatusJSON() -> String {
-    """
-    {
-      "code": 0,
-      "userStatus": {
-        "email": "test@example.com",
-        "planStatus": {
-          "planInfo": {
-            "planName": "Pro"
-          }
-        },
-        "cascadeModelConfigData": {
-          "clientModelConfigs": [
-            {
-              "label": "Gemini 3 Pro Low",
-              "modelOrAlias": { "model": "gemini-3-pro-low" },
-              "quotaInfo": { "remainingFraction": 0.9, "resetTime": "2025-12-24T10:00:00Z" }
-            }
-          ]
-        }
-      }
-    }
-    """
-}
-
-private func antigravityCommandModelConfigJSON() -> String {
-    """
-    {
-      "clientModelConfigs": [
-        {
-          "label": "Gemini 3 Pro Low",
-          "modelOrAlias": { "model": "gemini-3-pro-low" },
-          "quotaInfo": { "remainingFraction": 0.9, "resetTime": "2025-12-24T10:00:00Z" }
-        }
-      ]
     }
     """
 }

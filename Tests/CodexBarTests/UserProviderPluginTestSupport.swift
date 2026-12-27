@@ -1,8 +1,23 @@
 #if canImport(JavaScriptCore)
-import AppKit
 import Foundation
 import Testing
 @testable import CodexBarCore
+
+struct UserPluginRegistryFixtures: TestTrait, SuiteTrait, TestScoping {
+    var isRecursive: Bool {
+        true
+    }
+
+    func provideScope(
+        for test: Test,
+        testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void) async throws
+    {
+        try await UserProviderPluginRegistry.$store.withValue(.init()) {
+            try await function()
+        }
+    }
+}
 
 extension UserProviderPluginTests {
     final class RecordingTransport: ProviderHTTPTransport, @unchecked Sendable {
@@ -73,17 +88,6 @@ extension UserProviderPluginTests {
         }
     }
 
-    @MainActor
-    final class PluginMenuProofCanvas: NSView {
-        override var isFlipped: Bool {
-            true
-        }
-
-        override var fittingSize: NSSize {
-            self.frame.size
-        }
-    }
-
     struct Fixture {
         let root: URL
         let providers: URL
@@ -115,9 +119,6 @@ extension UserProviderPluginTests {
         }
 
         func remove() {
-            UserProviderPluginRegistry.refresh(loader: UserProviderPluginLoader(
-                providersDirectory: self.root.appendingPathComponent("empty"),
-                cacheDirectory: self.cache))
             try? FileManager.default.removeItem(at: self.root)
         }
     }

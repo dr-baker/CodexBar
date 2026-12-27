@@ -1,24 +1,86 @@
 import CodexBarCore
 import Foundation
 
-struct AntigravityProviderImplementation: ProviderImplementation {
-    let id: UsageProvider = .antigravity
-    let supportsLoginFlow: Bool = true
-
-    @MainActor
-    func presentation(context _: ProviderPresentationContext) -> ProviderPresentation {
-        // Process detection is useful to diagnostics, but is not an installed version or a usage-source check.
-        ProviderPresentation(showsVersionInSettings: false) { context in
-            context.store.sourceLabel(for: context.provider)
+extension AntigravityQuotaFamilyVisibility {
+    static func singleFamily(for title: String) -> (name: String, tag: String)? {
+        switch title {
+        case "Claude 5-hour", "Claude weekly": ("Claude", "C")
+        case "GPT 5-hour", "GPT weekly": ("GPT", "GPT")
+        default: nil
         }
     }
 
+    static func localizedTitle(_ title: String) -> String {
+        guard let family = self.singleFamily(for: title) else { return L(title) }
+        // All catalogs keep the model names verbatim. Reuse the localized cadence and word order.
+        let template = title.hasSuffix("weekly") ? L("Claude/GPT weekly") : L("Claude/GPT 5-hour")
+        return template.replacingOccurrences(of: "Claude/GPT", with: family.name)
+    }
+}
+
+struct AntigravityProviderImplementation: ProviderImplementation {
+    let id: UsageProvider = .antigravity
+    let supportsLoginFlow = true
+
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.antigravityAdditionalProfileHomes
-        _ = settings.antigravityUsageDataSource
-        _ = settings.antigravityPrioritizeExhaustedQuotas
-        _ = settings.tokenAccountsData(for: .antigravity)
+    func settingsActions(context: ProviderSettingsContext) -> [ProviderSettingsActionsDescriptor] {
+        guard context.settings.antigravityUsageDataSource == .auto else { return [] }
+        let id = "antigravity-cli-login"
+        return [ProviderSettingsActionsDescriptor(
+            id: id,
+            title: "Login with Google",
+            subtitle: L("antigravity_cli_run_command", "agy login"),
+            actions: [ProviderSettingsActionDescriptor(
+                id: id,
+                title: "Open Terminal",
+                style: .bordered,
+                isVisible: nil,
+                perform: {
+                    guard context.settings.antigravityUsageDataSource == .auto else { return }
+                    await context.runLoginFlow()
+                })],
+            isVisible: nil)]
+    }
+
+    @MainActor
+    func loginMenuAction(context: ProviderMenuLoginContext) -> (label: String, action: MenuDescriptor.MenuAction)? {
+        guard context.settings.antigravityUsageDataSource == .auto else {
+            return (L("Usage source") + "…", .providerSettings(.antigravity))
+        }
+        return (L("Login with Google") + " (agy login)…", .switchAccount(.antigravity))
+    }
+
+    @MainActor
+    func runLoginFlow(context: ProviderLoginContext) async -> Bool {
+        let controller = context.controller
+        defer { controller.loginPhase = .idle }
+        guard controller.settings.antigravityUsageDataSource == .auto else { return false }
+        let command = await Self.loginCommand(environment: controller.store.environmentBase)
+        guard !Task.isCancelled, controller.settings.antigravityUsageDataSource == .auto else { return false }
+        guard let command else {
+            controller.presentLoginAlert(title: "Login failed", message: "antigravity_cli_install")
+            return false
+        }
+        if await TerminalLauncher().launch(controller.settings.terminalApp, command: command) == .failed {
+            controller.presentLoginAlert(title: "Login failed", message: L("antigravity_cli_run_command", "agy login"))
+        }
+        // The terminal owns sign-in. Only a subsequent usage refresh can confirm success.
+        return false
+    }
+
+    @concurrent
+    static func loginCommand(environment: [String: String]) async -> String? {
+        guard let path = BinaryLocator.resolveAntigravityBinary(env: environment),
+              path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        let quoted = path.replacingOccurrences(of: "'", with: "'\\''")
+        return "'\(quoted)' login"
+    }
+
+    @MainActor
+    func presentation(context _: ProviderPresentationContext) -> ProviderPresentation {
+        ProviderPresentation(showsVersionInSettings: false) { context in
+            context.store.sourceLabel(for: context.provider)
+        }
     }
 
     @MainActor
@@ -30,8 +92,7 @@ struct AntigravityProviderImplementation: ProviderImplementation {
     func sourceMode(context: ProviderSourceModeContext) -> ProviderSourceMode {
         switch context.settings.antigravityUsageDataSource {
         case .auto: .auto
-        case .oauth: .oauth
-        case .cli: .cli
+        case .statusline: .statusline
         }
     }
 
@@ -48,7 +109,6 @@ struct AntigravityProviderImplementation: ProviderImplementation {
                 actions: [],
                 isVisible: nil,
                 onChange: nil,
-                onAppDidBecomeActive: nil,
                 onAppearWhenEnabled: nil),
         ]
     }
@@ -59,8 +119,12 @@ struct AntigravityProviderImplementation: ProviderImplementation {
             ProviderSettingsPickerDescriptor(
                 id: "antigravity-usage-source",
                 title: "Usage source",
-                subtitle: "Auto skips agy reports without account identity for selected or injected Google accounts. " +
-                    "Try Local API / agy CLI to use the local app or agy's signed-in account, which may differ.",
+                subtitle: context.settings.antigravityUsageDataSource == .statusline ?
+                    "Set agy’s statusLine command to codexbar antigravity-statusline. " +
+                    "The menu shows the last quota received from the CLI." :
+                    "Auto runs agy usage --json (v1.5.22 or later), then reads a configured statusLine snapshot, " +
+                    "then counts offline conversations. Live quota follows agy’s own login; " +
+                    "saved Google accounts are no longer used.",
                 binding: context.rawValueBinding(\.antigravityUsageDataSource, fallback: .auto),
                 options: AntigravityUsageDataSource.allCases.map {
                     ProviderSettingsPickerOption(id: $0.rawValue, title: $0.displayName)
@@ -80,51 +144,9 @@ struct AntigravityProviderImplementation: ProviderImplementation {
         [ProviderSettingsDirectoryListDescriptor(
             id: "antigravity-profile-homes",
             title: "Additional Gemini profile homes",
-            subtitle: "Optional. Select each profile's .gemini folder to combine local token and cost history. " +
+            subtitle: "Optional. Select each profile's Gemini folder (usually .gemini; for T3 Code, " +
+                "the profile folder containing antigravity-acp) to combine local token and cost history. " +
                 "The primary home is always included. Does not change sign-in or quotas.",
             binding: context.binding(\.antigravityAdditionalProfileHomes))]
-    }
-
-    @MainActor
-    func settingsActions(context: ProviderSettingsContext) -> [ProviderSettingsActionsDescriptor] {
-        let accountCount = context.settings.tokenAccounts(for: .antigravity).count
-        let loginTitle = accountCount > 0 ? "Add Google Account" : "Login with Google"
-        let subtitle = """
-        Stores each signed-in Google account for quick Antigravity switching. \
-        Uses Antigravity.app OAuth when available, \
-        or ANTIGRAVITY_OAUTH_CLIENT_ID and ANTIGRAVITY_OAUTH_CLIENT_SECRET as an override.
-        """
-        return [
-            ProviderSettingsActionsDescriptor(
-                id: "antigravity-oauth",
-                title: "Google OAuth",
-                subtitle: subtitle,
-                actions: [
-                    ProviderSettingsActionDescriptor(
-                        id: "antigravity-oauth-login",
-                        title: loginTitle,
-                        style: .bordered,
-                        isVisible: nil,
-                        perform: {
-                            await context.runLoginFlow()
-                        }),
-                ],
-                isVisible: nil),
-        ]
-    }
-
-    func detectVersion(context _: ProviderVersionContext) async -> String? {
-        await AntigravityStatusProbe.detectVersion()
-    }
-
-    @MainActor
-    func loginMenuAction(context _: ProviderMenuLoginContext) -> (label: String, action: MenuDescriptor.MenuAction)? {
-        ("Add Account...", .switchAccount(.antigravity))
-    }
-
-    @MainActor
-    func runLoginFlow(context: ProviderLoginContext) async -> Bool {
-        await context.controller.runAntigravityLoginFlow()
-        return false
     }
 }

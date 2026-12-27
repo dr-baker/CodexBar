@@ -1,4 +1,5 @@
 import AppKit
+import CFNetwork
 import CodexBarCore
 import Foundation
 import Sparkle
@@ -148,7 +149,7 @@ final class HomebrewUpdaterController: UpdaterProviding {
         self.activeCheck?.cancel()
     }
 
-    func checkForUpdates(_ sender: Any?) {
+    func checkForUpdates(_: Any?) {
         self.startCheck(source: .manual)
     }
 
@@ -176,13 +177,9 @@ final class HomebrewUpdaterController: UpdaterProviding {
             guard let latest = HomebrewCaskVersion.parse(caskSource: caskSource) else {
                 throw HomebrewUpdateError.invalidCaskResponse
             }
-            if HomebrewCaskVersion.isNewer(latest, than: self.dependencies.installedVersion()) {
-                self.updateStatus.availableVersion = latest
-                self.phase = .available(latest)
-            } else {
-                self.updateStatus.availableVersion = nil
-                self.phase = .upToDate
-            }
+            let newer = HomebrewCaskVersion.isNewer(latest, than: self.dependencies.installedVersion())
+            self.updateStatus.availableVersion = newer ? latest : nil
+            self.phase = newer ? .available(latest) : .upToDate
             self.notifier?.update(
                 availableVersion: self.updateStatus.availableVersion,
                 notify: source == .automatic && self.automaticallyChecksForUpdates)
@@ -239,9 +236,9 @@ extension HomebrewUpdaterController.Dependencies {
         return Self(
             installedVersion: { Self.bundleShortVersion(at: bundleURL) ?? AppVersion.shortVersion },
             fetchCaskSource: {
-                var request = try URLRequest(url: cask().sourceURL, timeoutInterval: 20)
-                request.cachePolicy = .reloadIgnoringLocalCacheData
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let request = try URLRequest(
+                    url: cask().sourceURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                let (data, response) = try await URLSession.shared.proxyData(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200,
                       let source = String(data: data, encoding: .utf8)
                 else {
@@ -267,7 +264,9 @@ extension HomebrewUpdaterController.Dependencies {
         let cask = try HomebrewCask.installed(prefix: prefix)
         let brew = prefix.appendingPathComponent("bin/brew").path
         guard FileManager.default.isExecutableFile(atPath: brew) else { throw HomebrewUpdateError.brewNotFound }
-        var environment = Self.brewEnvironment(brewPath: brew)
+        let systemProxy = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
+        var environment = try ProviderNetworkProxy.environment(
+            Self.brewEnvironment(brewPath: brew), forAppSubprocessWith: systemProxy ?? [:])
         var refreshFailure: String?
         do {
             _ = try await SubprocessRunner.runToCompletion(
@@ -323,8 +322,7 @@ extension HomebrewUpdaterController.Dependencies {
 
     static func bundleShortVersion(at bundleURL: URL) -> String? {
         let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
-        guard let info = NSDictionary(contentsOf: plistURL) else { return nil }
-        return info["CFBundleShortVersionString"] as? String
+        return NSDictionary(contentsOf: plistURL)?["CFBundleShortVersionString"] as? String
     }
 
     static func brewEnvironment(
@@ -345,7 +343,18 @@ extension HomebrewUpdaterController.Dependencies {
     private static func relaunch(bundleURL: URL) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "/bin/sleep 1; /usr/bin/open -n \"$0\"", bundleURL.path]
+        // AppKit can defer termination while it saves settings and drains the HTTP server.
+        // Wait in the child so a replacement cannot reach the instance guard too early.
+        let waitForExit = #"""
+        remaining=300
+        while /bin/kill -0 "$1" 2>/dev/null; do
+            [ "$remaining" -gt 0 ] || exit 1
+            remaining=$((remaining - 1))
+            /bin/sleep 0.1
+        done
+        exec /usr/bin/open -n "$0"
+        """#
+        process.arguments = ["-c", waitForExit, bundleURL.path, String(ProcessInfo.processInfo.processIdentifier)]
         do {
             try process.run()
             NSApp.terminate(nil)

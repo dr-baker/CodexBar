@@ -264,6 +264,30 @@ struct QwenCloudUsageParsingTests {
 
 struct QwenCloudCookieHeaderTests {
     @Test
+    func `manual cookies stay authoritative over environment cookies for both strategies`() async throws {
+        let context = ProviderFetchTestFixture.make(
+            runtime: .cli,
+            sourceMode: .auto,
+            env: ["QWEN_CLOUD_COOKIE": "session=environment"],
+            settings: .make(qwenCloud: .init(cookieSource: .manual, manualCookieHeader: "Cookie: session=manual")))
+        let strategies = await QwenCloudProviderDescriptor.descriptor.fetchPlan.pipeline.resolveStrategies(context)
+        #expect(strategies.map(\.id) == ["qwen-cloud.team", "qwen-cloud.web"])
+        for strategy in strategies {
+            #expect(await strategy.isAvailable(context))
+        }
+        let headers = try QwenCloudWebFetchStrategy.resolveCookieHeaders(context: context, allowCached: false).headers
+        #expect(headers.apiCookieHeader == "session=manual")
+        #expect(headers.dashboardCookieHeader == "session=manual")
+    }
+
+    @Test
+    func `legacy cache entries still supply both headers`() throws {
+        let headers = try #require(QwenCloudCookieHeaders(qwenCloudCachedHeader: "Cookie: session=fixture"))
+        #expect(headers.apiCookieHeader == "session=fixture")
+        #expect(headers.dashboardCookieHeader == "session=fixture")
+    }
+
+    @Test
     func `builds URL scoped headers for API and dashboard`() throws {
         let cookies = [
             self.cookie(name: "login_aliyunid_ticket", value: "ticket", domain: ".qwencloud.com"),
@@ -319,6 +343,7 @@ struct QwenCloudFetchTests {
         let usageAPI = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage"
         let subscriptionAPI = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/subscription"
         let quotaConfigAPI = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/quota-config"
+        let addOnAPI = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/addon/summary"
         var requestedAPIs: [String] = []
         QwenCloudStubURLProtocol.handler = { request in
             guard let url = request.url else { throw URLError(.badURL) }
@@ -365,6 +390,9 @@ struct QwenCloudFetchTests {
                 case subscriptionAPI:
                     #expect(data["commodityCode"] as? String == "sfm_tokenplansolo_public_intl")
                     json = #"{"data":{"specCode":"standard","status":"VALID"}}"#
+                case addOnAPI:
+                    #expect(data["commodityCode"] as? String == "sfm_tokenplansoloaddon_public_intl")
+                    json = #"{"data":{"activeCount":1,"totalCredits":200,"remainingCredits":50}}"#
                 case quotaConfigAPI:
                     json = """
                     {
@@ -395,9 +423,10 @@ struct QwenCloudFetchTests {
             apiCookieHeader: apiCookieHeader,
             dashboardCookieHeader: "login_aliyunid_ticket=ticket",
             environment: [QwenCloudSettingsReader.hostKey: "https://qwen-cloud.test"],
-            transport: transport)
+            transport: transport).fetchingAddOn()
 
-        #expect(requestedAPIs == [usageAPI, subscriptionAPI, quotaConfigAPI])
+        #expect(requestedAPIs == [usageAPI, subscriptionAPI, quotaConfigAPI, addOnAPI])
+        #expect(snapshot.toUsageSnapshot().extraRateWindows?.last?.window.usedPercent == 75)
         #expect(snapshot.planName == "Standard")
         #expect(snapshot.toUsageSnapshot().primary?.usedPercent == 3)
         #expect(snapshot.toUsageSnapshot().primary?.resetDescription == "150 / 5,000 credits used")
@@ -406,7 +435,7 @@ struct QwenCloudFetchTests {
     }
 
     @Test
-    func `login page csrf token maps to login required before API requests`() async throws {
+    func `login page csrf token maps to login required before API requests`() async {
         let transport = ProviderHTTPTransportHandler { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path == "/billing/subscription/token-plan-individual" {
@@ -436,7 +465,7 @@ struct QwenCloudFetchTests {
     }
 
     @Test
-    func `dashboard timeout maps to network error when token fallbacks are empty`() async throws {
+    func `dashboard timeout maps to network error when token fallbacks are empty`() async {
         let transport = ProviderHTTPTransportHandler { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path == "/billing/subscription/token-plan-individual" {
@@ -462,7 +491,7 @@ struct QwenCloudFetchTests {
     }
 
     @Test
-    func `dashboard server failure maps to network error when token fallbacks are empty`() async throws {
+    func `dashboard server failure maps to network error when token fallbacks are empty`() async {
         let transport = ProviderHTTPTransportHandler { request in
             guard let url = request.url else { throw URLError(.badURL) }
             if url.path == "/billing/subscription/token-plan-individual" {
@@ -543,6 +572,85 @@ struct QwenCloudFetchTests {
 
         #expect(resolved.value == "preferred-sec-token")
         #expect(resolved.source == .userInfo)
+    }
+
+    @Test(arguments: ["signin.aliyun.com", "login.qwencloud.com", "other.example"])
+    func `only halted redirects to login hosts reject a session`(host: String) async {
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            if request.httpMethod == "GET" {
+                return Self.makeTransportResponse(url: url, body: "{}", statusCode: 200)
+            }
+            return try (Data(), #require(HTTPURLResponse(
+                url: url, statusCode: 307, httpVersion: nil, headerFields: ["Location": "https://\(host)/login"])))
+        }
+        let expected: QwenCloudUsageError = host == "other.example" ? .apiError("HTTP 307") : .loginRequired
+        await #expect(throws: expected) {
+            try await QwenCloudUsageFetcher.fetchUsage(
+                apiCookieHeader: "session=fixture",
+                dashboardCookieHeader: "sec_token=fixture",
+                environment: [:],
+                transport: transport)
+        }
+    }
+
+    @Test(arguments: [1, 2, 3, 4, 6])
+    func `cancellation stops dashboard user info usage and optional requests`(cancelAt: Int) async {
+        let calls = LockIsolated(0)
+        let transport = ProviderHTTPTransportStub { request in
+            calls.setValue(calls.value + 1)
+            if calls.value == cancelAt {
+                if cancelAt.isMultiple(of: 2) { throw URLError(.cancelled) }
+                throw CancellationError()
+            }
+            let url = try #require(request.url)
+            let body = url.path == "/tool/user/info.json" ? #"{"secToken":"fixture"}"# : #"{"per5HourPercentage":0.2}"#
+            return Self.makeTransportResponse(url: url, body: body, statusCode: 200)
+        }
+        await #expect {
+            try await QwenCloudUsageFetcher.fetchUsage(
+                apiCookieHeader: "session=fixture",
+                dashboardCookieHeader: cancelAt == 1 ? "sec_token=fixture" : "session=fixture",
+                environment: [:],
+                transport: transport).fetchingAddOn()
+        } throws: { cancelAt.isMultiple(of: 2) ? ($0 as? URLError)?.code == .cancelled : $0 is CancellationError }
+        #expect(calls.value == cancelAt)
+    }
+
+    @Test(arguments: [false, true])
+    func `optional failure keeps Individual usage and Team skips packs`(team: Bool) async throws {
+        let usageBody = try team
+            ? #require(String(data: qwenCloudFixture("flat_subscription_summary"), encoding: .utf8))
+            : #"{"data":{"per5HourPercentage":0.2}}"#
+        let addOnCalls = LockIsolated(0)
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            if url.path == "/billing/subscription/token-plan-individual" {
+                return Self.makeTransportResponse(
+                    url: url,
+                    body: #"<html><script>sec_token = "qwen-html-token";</script></html>"#,
+                    statusCode: 200)
+            }
+            let api = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "api" })?.value
+            if api == QwenCloudUsageFetcher.usageAPI {
+                return Self.makeTransportResponse(url: url, body: usageBody, statusCode: 200)
+            }
+            if api == OneConsoleAddOn.api {
+                addOnCalls.setValue(addOnCalls.value + 1)
+                return Self.makeTransportResponse(url: url, body: "Forbidden", statusCode: 403)
+            }
+            return Self.makeTransportResponse(url: url, body: "Unavailable", statusCode: 503)
+        }
+
+        let snapshot = try await QwenCloudUsageFetcher.fetchUsage(
+            apiCookieHeader: "login_aliyunid_ticket=ticket",
+            dashboardCookieHeader: "login_aliyunid_ticket=ticket",
+            environment: [QwenCloudSettingsReader.hostKey: "https://qwen-cloud.test"],
+            transport: transport).fetchingAddOn()
+        #expect(snapshot.toUsageSnapshot().primary?.usedPercent == (team ? 25 : 20))
+        #expect(addOnCalls.value == (team ? 0 : 1))
+        #expect(snapshot.toUsageSnapshot().extraRateWindows == nil)
     }
 
     @Test
@@ -710,11 +818,75 @@ struct QwenCloudFetchTests {
 struct QwenCloudCookieImportValidationTests {
     #if os(macOS)
     @Test
-    func `accepts passport ticket sessions`() {
+    func `accepts passport ticket sessions on qwencloud`() {
         let cookies = [
-            self.cookie(name: "login_aliyunid_ticket", value: "ticket", domain: ".alibabacloud.com"),
+            self.cookie(name: "login_aliyunid_ticket", value: "ticket", domain: ".qwencloud.com"),
         ]
         #expect(QwenCloudCookieImport.isAuthenticatedSession(cookies: cookies))
+        #expect(QwenCloudCookieHeader.headers(from: cookies, environment: [:]) != nil)
+    }
+
+    @Test
+    func `rejects aliyun alibabacloud expired and empty tickets that cannot match qwencloud`() {
+        let alibabaCloud = [
+            self.cookie(name: "login_aliyunid_ticket", value: "ticket", domain: ".alibabacloud.com"),
+        ]
+        let aliyun = [
+            self.cookie(name: "login_aliyunid_ticket", value: "ticket", domain: ".aliyun.com"),
+        ]
+        let expired = [
+            self.cookie(
+                name: "login_qwencloud_ticket",
+                value: "ticket",
+                domain: ".qwencloud.com",
+                expires: Date(timeIntervalSinceNow: -60)),
+        ]
+        let empty = [
+            self.cookie(name: "login_qwencloud_ticket", value: "", domain: ".qwencloud.com"),
+        ]
+        let lookalike = [self.cookie(name: "qwen_sso_ticket", value: "ticket", domain: ".notqwencloud.com")]
+        let wrongPath = [self.cookie(
+            name: "qwen_sso_ticket",
+            value: "ticket",
+            domain: ".qwencloud.com",
+            path: "/login")]
+        for cookies in [alibabaCloud, aliyun, expired, empty, lookalike, wrongPath] {
+            #expect(!QwenCloudCookieImport.isAuthenticatedSession(cookies: cookies))
+            #expect(QwenCloudCookieHeader.headers(from: cookies, environment: [:]) == nil)
+        }
+    }
+
+    @Test
+    func `custom endpoints never receive cached Qwen Cloud cookies`() {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        CookieHeaderCache.withLegacyBaseURLOverrideForTesting(base) {
+            KeychainCacheStore.withServiceOverrideForTesting(UUID().uuidString) {
+                KeychainCacheStore.withImplicitTestStoreForTesting {
+                    CookieHeaderCache.store(
+                        provider: .qwencloud,
+                        cookieHeader: "session=cached",
+                        sourceLabel: "Fixture")
+                    let context = ProviderFetchTestFixture.make(
+                        runtime: .cli,
+                        sourceMode: .web,
+                        env: ["QWEN_CLOUD_HOST": "https://fixture.example"],
+                        browserDetection: BrowserDetection(homeDirectory: base.path))
+                    #expect(throws: QwenCloudSettingsError.self) {
+                        try QwenCloudWebFetchStrategy.resolveCookieHeaders(context: context, allowCached: true)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    func `a ticket without cookies for both request hosts cannot stop import`() {
+        let ticket = self.cookie(name: "qwen_sso_ticket", value: "ticket", domain: "home.qwencloud.com")
+        let api = self.cookie(name: "route", value: "api", domain: "cs-data.qwencloud.com")
+        #expect(!QwenCloudCookieImport.isAuthenticatedSession(cookies: [ticket]))
+        #expect(QwenCloudCookieImport.isAuthenticatedSession(cookies: [ticket, api]))
+        #expect(QwenCloudCookieImport.cookieDomains.contains(api.domain))
     }
 
     @Test

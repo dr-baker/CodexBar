@@ -12,7 +12,6 @@ public enum CommandCodeProviderDescriptor {
             injection: .cookieHeader,
             requiresManualCookieSource: true,
             cookieName: nil,
-            selectedAccountRequiresManualCookieSource: true,
             passiveSourceModes: [.api]),
         selectedAccountSourceModeResolver: { base, account, _ in
             account == nil ? base : .web
@@ -38,14 +37,11 @@ public enum CommandCodeProviderDescriptor {
                 cliName: "commandcode",
                 defaultEnabled: false,
                 widgetSelectable: false,
-                isPrimaryProvider: false,
-                usesAccountFallback: false,
                 debugLogUnavailableMessage: "Command Code debug log not yet implemented",
                 browserCookieOrder: ProviderBrowserCookieDefaults.defaultImportOrder,
                 dashboardURL: "https://commandcode.ai/studio",
                 subscriptionDashboardURL: "https://commandcode.ai/settings/billing",
-                statusPageURL: nil,
-                statusLinkURL: nil),
+                statusPageURL: nil),
             branding: ProviderBranding(
                 iconStyle: .init(provider: .commandcode),
                 iconResourceName: "ProviderIcon-commandcode",
@@ -94,7 +90,7 @@ public enum CommandCodeProviderDescriptor {
             }
         case .api: [api]
         case .web: [CommandCodeWebFetchStrategy()]
-        case .cli, .oauth: []
+        case .cli, .oauth, .statusline: []
         }
     }
 }
@@ -120,13 +116,10 @@ struct CommandCodeWebFetchStrategy: ProviderFetchStrategy {
 
     func isAvailable(_ context: ProviderFetchContext) async -> Bool {
         guard context.settings?.commandcode?.cookieSource != .off else { return false }
-        if Self.manualCookieHeader(from: context) != nil {
-            return true
-        }
         #if os(macOS)
         return true
         #else
-        return false
+        return Self.manualCookieHeader(from: context) != nil
         #endif
     }
 
@@ -147,8 +140,6 @@ struct CommandCodeWebFetchStrategy: ProviderFetchStrategy {
                     sourceLabel: cached.sourceLabel)
             } catch CommandCodeUsageError.invalidCredentials {
                 _ = CookieHeaderCache.clearIfCurrent(provider: .commandcode, expected: cached)
-            } catch {
-                throw error
             }
         }
 
@@ -185,10 +176,6 @@ struct CommandCodeWebFetchStrategy: ProviderFetchStrategy {
         let normalized = CookieHeaderNormalizer.normalize(context.settings?.commandcode?.manualCookieHeader)
         guard let header = normalized, !header.contains("="), !header.contains(";") else { return normalized }
         return CommandCodeCookieHeader.override(from: header)?.headerValue
-    }
-
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
     }
 
     private static func loadAutomaticSessions() throws -> any Sequence<CommandCodeResolvedSession> {

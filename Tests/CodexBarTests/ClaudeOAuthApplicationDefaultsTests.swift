@@ -3,53 +3,27 @@ import Testing
 @testable import CodexBarCore
 
 struct ClaudeOAuthApplicationDefaultsTests {
-    @Test
-    func `application domain uses standard defaults without constructing a suite`() {
+    @Test(arguments: [
+        (Optional("com.steipete.codexbar"), false, false),
+        ("com.steipete.codexbar.widget", true, true),
+        (nil, false, true),
+    ])
+    func `application defaults choose standard main suite or child fallback without extra factory calls`(
+        bundleIdentifier: String?,
+        returnsSuite: Bool,
+        expectsFactoryCall: Bool)
+    {
+        let suite: UserDefaults? = returnsSuite ? InMemoryUserDefaults() : nil
         var requestedDomains: [String] = []
-
         let defaults = ClaudeOAuthApplicationDefaults.resolve(
             domain: "com.steipete.codexbar",
-            currentBundleIdentifier: "com.steipete.codexbar",
-            suiteFactory: { domain in
-                requestedDomains.append(domain)
-                return nil
-            })
-
-        #expect(defaults === UserDefaults.standard)
-        #expect(requestedDomains.isEmpty)
-    }
-
-    @Test
-    func `child process keeps using the application suite`() throws {
-        let suiteDomain = "ClaudeOAuthApplicationDefaultsTests.\(UUID().uuidString)"
-        let suite = try #require(UserDefaults(testSuite: suiteDomain))
-        var requestedDomains: [String] = []
-
-        let defaults = ClaudeOAuthApplicationDefaults.resolve(
-            domain: "com.steipete.codexbar",
-            currentBundleIdentifier: "com.steipete.codexbar.widget",
+            currentBundleIdentifier: bundleIdentifier,
             suiteFactory: { domain in
                 requestedDomains.append(domain)
                 return suite
             })
 
-        #expect(defaults === suite)
-        #expect(requestedDomains == ["com.steipete.codexbar"])
-    }
-
-    @Test
-    func `suite creation failure retains the standard fallback`() {
-        var requestedDomains: [String] = []
-
-        let defaults = ClaudeOAuthApplicationDefaults.resolve(
-            domain: "com.steipete.codexbar",
-            currentBundleIdentifier: nil,
-            suiteFactory: { domain in
-                requestedDomains.append(domain)
-                return nil
-            })
-
-        #expect(defaults === UserDefaults.standard)
-        #expect(requestedDomains == ["com.steipete.codexbar"])
+        #expect(defaults === (suite ?? UserDefaults.standard))
+        #expect(requestedDomains == (expectsFactoryCall ? ["com.steipete.codexbar"] : []))
     }
 }

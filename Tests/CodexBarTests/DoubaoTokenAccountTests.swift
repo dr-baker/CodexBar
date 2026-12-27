@@ -156,7 +156,10 @@ struct DoubaoTokenAccountTests {
         #expect(settings.doubaoRegion == "cn-beijing")
         #expect(ProviderRegistry
             .resolvedSourceMode(provider: .doubao, settings: settings, account: nil) == originalSource)
+        #expect(originalSource == .cli)
         #expect(settings.providerConfig(for: .doubao)?.source == .cli)
+        settings.updateProviderConfig(provider: .doubao) { $0.source = .api }
+        #expect(ProviderRegistry.resolvedSourceMode(provider: .doubao, settings: settings, account: nil) == .api)
     }
 
     @Test @MainActor
@@ -204,26 +207,10 @@ struct DoubaoTokenAccountTests {
     }
 
     private func context(environment: [String: String], source: ProviderSourceMode) -> ProviderFetchContext {
-        ProviderFetchContext(
+        ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: source,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: environment,
-            settings: nil,
-            fetcher: UsageFetcher(environment: environment),
-            claudeFetcher: DoubaoAccountClaudeStub(),
-            browserDetection: BrowserDetection(cacheTTL: 0))
+            claudeFetcher: ProviderTestClaudeFetcher(error: DoubaoUsageError.missingCredentials, debug: "fixture"))
     }
-}
-
-private struct DoubaoAccountClaudeStub: ClaudeUsageFetching {
-    func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-        throw DoubaoUsageError.missingCredentials
-    }
-
-    func debugRawProbe(model _: String) async -> String { "fixture" }
-    func detectVersion() -> String? { nil }
 }

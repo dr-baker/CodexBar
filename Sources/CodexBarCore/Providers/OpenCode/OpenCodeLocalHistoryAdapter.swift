@@ -50,14 +50,15 @@ enum OpenCodeLocalHistoryAdapter {
                 sourceID: self.sourceID)
         }
 
-        var aggregate: CostUsageStoreDayAggregate {
+        var reportingDay: String {
+            if let day { return day }
             var legacyCalendar = Calendar(identifier: .gregorian)
             legacyCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
-            var value = CostUsageStoreDayAggregate.zero(
-                day: self.day ?? OpenCodeLocalHistoryAdapter.dayKey(
-                    fromUnixMs: self.createdMs,
-                    calendar: legacyCalendar),
-                model: self.modelID)
+            return OpenCodeLocalHistoryAdapter.dayKey(fromUnixMs: self.createdMs, calendar: legacyCalendar)
+        }
+
+        var aggregate: CostUsageStoreDayAggregate {
+            var value = CostUsageStoreDayAggregate.zero(day: self.reportingDay, model: self.modelID)
             value.inputTokens = Int64(self.inputTokens ?? 0)
             value.cachedTokens = Int64(self.cacheReadTokens ?? 0) + Int64(self.cacheCreationTokens ?? 0)
             value.outputTokens = Int64(self.outputTokens ?? 0)
@@ -229,19 +230,19 @@ extension OpenCodeLocalHistoryAdapter {
         {
             return .skipped(.unchanged)
         }
-        var checkpoint: OpenCodeSourceCheckpoint
-        if let baseline, !replaced, !changedWindow, baseline.hasPendingWork {
-            checkpoint = baseline
-        } else {
-            checkpoint = .fresh(
-                sourcePath: path,
-                fingerprint: before,
-                calendar: calendar)
+        func freshCheckpoint() -> OpenCodeSourceCheckpoint {
+            var checkpoint = OpenCodeSourceCheckpoint.fresh(sourcePath: path, fingerprint: before, calendar: calendar)
             checkpoint.sinceDay = sinceDay
             checkpoint.untilDay = untilDay
+            return checkpoint
+        }
+        var checkpoint = if let baseline, !replaced, !changedWindow, baseline.hasPendingWork {
+            baseline
+        } else {
+            freshCheckpoint()
         }
         checkpoint.rebuilding = checkpoint
-            .rebuilding || (stored != nil && (replaced || changedCalendar || baseline == nil))
+            .rebuilding || (stored != nil && (replaced || changedCalendar))
         let source = try Source(
             databaseURL: databaseURL,
             rowBudget: rowBudget,
@@ -265,12 +266,7 @@ extension OpenCodeLocalHistoryAdapter {
         // A changing source is reconciled again after this bounded sweep; no completed
         // checkpoint can conceal a mutation to a row already visited in this cycle.
         if checkpoint.phase == .done, checkpoint.fingerprint != before {
-            checkpoint = .fresh(
-                sourcePath: path,
-                fingerprint: before,
-                calendar: calendar)
-            checkpoint.sinceDay = sinceDay
-            checkpoint.untilDay = untilDay
+            checkpoint = freshCheckpoint()
             checkpoint.rebuilding = pass.checkpoint.rebuilding
         }
         if checkpoint.phase == .done { checkpoint.rebuilding = false }
@@ -330,7 +326,7 @@ extension OpenCodeLocalHistoryAdapter {
         }
 
         mutating func record(_ turn: Turn) {
-            guard self.contains(day: turn.aggregate.day) else {
+            guard self.contains(day: turn.reportingDay) else {
                 self.remove(Namespace(rawValue: turn.namespace)!, turn.sourceID)
                 return
             }
@@ -541,15 +537,14 @@ extension OpenCodeLocalHistoryAdapter {
             let live = try self.source.row(
                 table: namespace,
                 id: turn.sourceID)
-            var valid = live?.oversized == false && self.contains(day: turn.aggregate.day)
+            var valid = live?.oversized == false && self.contains(day: turn.reportingDay)
             if namespace == .part, let live, valid {
-                guard self.validParents[live.parentID ?? ""] != nil || self.source.budget.canRead else {
-                    self.checkpoint.pendingParentCheck = .init(
-                        rowIndex: identity,
-                        parentID: live.parentID ?? "")
+                let parentID = live.parentID ?? ""
+                guard self.validParents[parentID] != nil || self.source.budget.canRead else {
+                    self.checkpoint.pendingParentCheck = .init(rowIndex: identity, parentID: parentID)
                     return false
                 }
-                valid = try self.validParent(live.parentID ?? "")
+                valid = try self.validParent(parentID)
             }
             if !valid { self.deletions.insert(identity) }
             return true
@@ -564,7 +559,6 @@ extension OpenCodeLocalHistoryAdapter {
     {
         guard let payload = row.payload, let cost = payload.cost, cost.isFinite,
               cost >= 0, cost < Double(Int64.max) / 1e9 - 1,
-              payload.tokens?.isValid != false,
               row.id.utf8.count <= 512,
               (model ?? payload.modelID ?? "unknown").utf8.count <= 1024
         else { return nil }
@@ -601,7 +595,8 @@ extension OpenCodeLocalHistoryAdapter {
         var currentStatementSteps = 0
         var failure: Error?
         let maximumSteps: Int
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        @TaskLocal static var timeLimit: Duration? = .milliseconds(500)
+        let deadline = ReadBudget.timeLimit.map { ContinuousClock.now + $0 }
         let cancellation: CostUsageScanner.CancellationCheck?
 
         init(
@@ -622,7 +617,7 @@ extension OpenCodeLocalHistoryAdapter {
             if let failure { throw failure }
             try Task.checkCancellation()
             try self.cancellation?()
-            guard ContinuousClock.now < self.deadline else { throw Limit.deadline }
+            if let deadline, ContinuousClock.now >= deadline { throw Limit.deadline }
             guard self.steps + self.currentStatementSteps < self.maximumSteps else { throw Limit.instructions }
         }
 
@@ -666,7 +661,8 @@ extension OpenCodeLocalHistoryAdapter {
                         do { try budget.check(); return 0 } catch { budget.failure = error; return 1 }
                     },
                     Unmanaged.passUnretained(self.budget).toOpaque())
-                try self.execute("BEGIN")
+                let begin = sqlite3_exec(database, "BEGIN", nil, nil, nil)
+                guard begin == SQLITE_OK else { throw self.budget.failure ?? OpenCodeAdapterSourceFailure(code: begin) }
                 for table in [Namespace.message, .part, .session_message]
                     where try self
                     .scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '\(table.rawValue)'") != nil
@@ -697,11 +693,6 @@ extension OpenCodeLocalHistoryAdapter {
             sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
             sqlite3_close(database)
             self.database = nil
-        }
-
-        private func execute(_ sql: String) throws {
-            let code = sqlite3_exec(self.database, sql, nil, nil, nil)
-            guard code == SQLITE_OK else { throw self.budget.failure ?? OpenCodeAdapterSourceFailure(code: code) }
         }
 
         private func finalize(_ statement: OpaquePointer) {

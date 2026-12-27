@@ -1,7 +1,7 @@
-import CodexBarCore
 import Foundation
 import Testing
 @testable import CodexBar
+@testable import CodexBarCore
 
 struct AzureOpenAIUsageFetcherTests {
     private func makeContext(environment: [String: String]) -> ProviderFetchContext {
@@ -130,7 +130,7 @@ struct AzureOpenAIUsageFetcherTests {
     @Test
     func `chat completions URL preserves endpoint path and deployment escaping`() throws {
         let endpoint = try #require(URL(string: "https://proxy.example.com/base"))
-        let url = try AzureOpenAIUsageFetcher._chatCompletionsURLForTesting(
+        let url = try AzureOpenAIUsageFetcher.chatCompletionsURL(
             endpoint: endpoint,
             deploymentName: "chat prod",
             apiVersion: "2024-10-21")
@@ -143,7 +143,7 @@ struct AzureOpenAIUsageFetcherTests {
     @Test
     func `chat completions URL does not duplicate openai endpoint suffix`() throws {
         let endpoint = try #require(URL(string: "https://proxy.example.com/base/openai"))
-        let url = try AzureOpenAIUsageFetcher._chatCompletionsURLForTesting(
+        let url = try AzureOpenAIUsageFetcher.chatCompletionsURL(
             endpoint: endpoint,
             deploymentName: "chat-prod",
             apiVersion: "2024-10-21")
@@ -196,7 +196,7 @@ struct AzureOpenAIUsageFetcherTests {
     @Test
     func `v1 API accepts documented openai v1 base URL`() throws {
         let endpoint = try #require(URL(string: "https://example-resource.openai.azure.com/openai/v1"))
-        let url = try AzureOpenAIUsageFetcher._chatCompletionsURLForTesting(
+        let url = try AzureOpenAIUsageFetcher.chatCompletionsURL(
             endpoint: endpoint,
             deploymentName: "chat-prod",
             apiVersion: "v1")
@@ -210,17 +210,8 @@ struct AzureOpenAIUsageFetcherTests {
 @MainActor
 struct AzureOpenAIProviderAvailabilityTests {
     @Test
-    func `configured invalid endpoint remains visible for actionable error`() throws {
-        let suite = "AzureOpenAIProviderAvailabilityTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        defer { defaults.removeTestDomain(forName: suite) }
-
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `configured invalid endpoint remains visible for actionable error`() {
+        let settings = testSettingsStore(suiteName: "AzureOpenAIProviderAvailabilityTests")
         settings.azureOpenAIAPIKey = "AZURE_CANARY_KEY"
         settings.azureOpenAIEndpoint = "http://127.0.0.1:31337"
         settings.azureOpenAIDeploymentName = "canary-deployment"
@@ -237,52 +228,6 @@ struct AzureOpenAIProviderAvailabilityTests {
 
         #expect(AzureOpenAISettingsReader.endpoint(environment: environment) == nil)
         #expect(AzureOpenAIProviderImplementation().isAvailable(context: context))
-    }
-}
-
-@MainActor
-struct AzureOpenAIMenuDescriptorTests {
-    @Test
-    func `azure openai deployment detail appears in menu`() throws {
-        let suite = "AzureOpenAIMenuDescriptorTests-menu"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-        settings.statusChecksEnabled = false
-
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings)
-        let snapshot = AzureOpenAIUsageSnapshot(
-            endpointHost: "example-resource.openai.azure.com",
-            deploymentName: "chat-prod",
-            model: "gpt-4o-mini",
-            apiVersion: "2024-10-21",
-            updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
-        store._setSnapshotForTesting(snapshot.toUsageSnapshot(), provider: .azureopenai)
-
-        let descriptor = MenuDescriptor.build(
-            provider: .azureopenai,
-            store: store,
-            settings: settings,
-            account: AccountInfo(email: nil, plan: nil),
-            updateReady: false,
-            includeContextualActions: false)
-        let lines = descriptor.sections
-            .flatMap(\.entries)
-            .compactMap { entry -> String? in
-                guard case let .text(text, _) = entry else { return nil }
-                return text
-            }
-
-        #expect(lines.contains("Azure OpenAI"))
-        #expect(lines.contains("Deployment: chat-prod · Model: gpt-4o-mini"))
     }
 }
 
@@ -370,10 +315,7 @@ struct AzureOpenAISettingsTests {
             settings: settings,
             store: store,
             statusText: { _ in nil },
-            setStatusText: { _, _ in },
-            lastAppActiveRunAt: { _ in nil },
-            setLastAppActiveRunAt: { _, _ in },
-            requestConfirmation: { _ in })
+            setStatusText: { _, _ in })
         let implementation = AzureOpenAIProviderImplementation()
         let picker = try #require(implementation.settingsPickers(context: context).first)
         #expect(picker.options.map(\.id) == ["", "v1"])

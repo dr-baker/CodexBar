@@ -7,6 +7,19 @@ import Testing
 @Suite(.serialized)
 struct StatusItemAnimationSignatureTests {
     @Test
+    func `image only cache hits require an installed image`() {
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
+        func canSkipRender() -> Bool {
+            StatusItemController.prepareButtonForImageOnlyCacheHit(button, highContrast: false, isDebugApp: false)
+        }
+        #expect(!canSkipRender())
+        button.image = NSImage(size: NSSize(width: 16, height: 16))
+        #expect(canSkipRender())
+        button.image = nil
+        #expect(!canSkipRender())
+    }
+
+    @Test
     func `merged render signature changes when unified icon style changes`() {
         let suite = "StatusItemAnimationSignatureTests-merged-style-signature"
         let settings = testSettingsStore(suiteName: suite)
@@ -140,6 +153,14 @@ struct StatusItemAnimationSignatureTests {
         #expect(signature.contains("style=combined"))
         #expect(signature.contains("primary=98.000"))
         #expect(signature.contains("weekly=1.000"))
+
+        settings.setMenuBarLayout(
+            MenuBarLayout(lines: [[.icon, .extraPercent(id: "antigravity-quota-summary-3p-weekly")]]),
+            for: .antigravity)
+        controller.applyIcon(phase: nil)
+        let pinned = try #require(controller.lastAppliedMergedIconRenderSignature)
+        #expect(pinned.contains("primary=98.000"))
+        #expect(pinned.contains("weekly=84.000"))
     }
 
     @Test
@@ -385,14 +406,14 @@ struct StatusItemAnimationSignatureTests {
         #expect(button.attributedTitle.string == "\u{FFFC}\(expectedTitle)")
         #expect(button.attributedTitle.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
-        #expect(controller.prepareButtonForImageOnlyCacheHit(button))
+        #expect(StatusItemController.prepareButtonForImageOnlyCacheHit(button, highContrast: true, isDebugApp: false))
         #expect(button.image == nil)
         #expect(button.imagePosition == .noImage)
         #expect(button.attributedTitle.string == "\u{FFFC}\(expectedTitle)")
         #expect(button.attributedTitle.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
 
         button.attributedTitle = NSAttributedString()
-        #expect(!controller.prepareButtonForImageOnlyCacheHit(button))
+        #expect(!StatusItemController.prepareButtonForImageOnlyCacheHit(button, highContrast: true, isDebugApp: false))
 
         controller.applyIcon(phase: nil)
         #expect(button.attributedTitle.string == "\u{FFFC}\(expectedTitle)")
@@ -517,9 +538,7 @@ struct StatusItemAnimationSignatureTests {
         controller.menuDidClose(menu)
 
         settings.selectedMenuProvider = .codex
-        for _ in 0..<10 where controller.primaryProviderForUnifiedIcon() != .codex {
-            await Task.yield()
-        }
+        await expectEventually { controller.primaryProviderForUnifiedIcon() == .codex }
 
         controller.menuWillOpen(menu)
         store._setSnapshotForTesting(nil, provider: .codex)

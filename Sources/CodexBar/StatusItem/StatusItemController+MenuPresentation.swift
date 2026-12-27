@@ -20,7 +20,9 @@ extension StatusItemController {
             for: provider,
             snapshot: snapshot,
             showUsed: self.settings.usageBarsShowUsed,
-            preference: self.settings.menuBarMetricPreference(for: provider, snapshot: snapshot))
+            preference: self.settings.menuBarMetricPreference(for: provider, snapshot: snapshot),
+            percentWindowPreference: MenuBarPercentWindowPreference.current(
+                in: self.settings.menuBarLayout(for: provider)))
         {
             return metric
         }
@@ -43,44 +45,31 @@ extension StatusItemController {
             // NSMenuItem.subtitle is only available on macOS 14.4+.
             item.subtitle = subtitle
         } else {
-            item.view = self.makeMenuSubtitleView(title: title, subtitle: subtitle, isEnabled: item.isEnabled)
+            item.view = self.makeMenuSubtitleView(title: title, subtitle: subtitle)
             item.toolTip = "\(title) — \(subtitle)"
         }
     }
 
-    func makeMenuSubtitleView(title: String, subtitle: String, isEnabled: Bool) -> NSView {
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.alphaValue = isEnabled ? 1.0 : 0.7
+    private func makeMenuSubtitleView(title: String, subtitle: String) -> NSView {
+        func label(_ value: String, size: CGFloat, color: NSColor) -> NSTextField {
+            let field = NSTextField(labelWithString: value)
+            field.font = NSFont.menuFont(ofSize: size)
+            field.textColor = color
+            field.lineBreakMode = .byTruncatingTail
+            field.maximumNumberOfLines = 1
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return field
+        }
 
-        let titleField = NSTextField(labelWithString: title)
-        titleField.font = NSFont.menuFont(ofSize: NSFont.systemFontSize)
-        titleField.textColor = NSColor.labelColor
-        titleField.lineBreakMode = .byTruncatingTail
-        titleField.maximumNumberOfLines = 1
-        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let subtitleField = NSTextField(labelWithString: subtitle)
-        subtitleField.font = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
-        subtitleField.textColor = NSColor.secondaryLabelColor
-        subtitleField.lineBreakMode = .byTruncatingTail
-        subtitleField.maximumNumberOfLines = 1
-        subtitleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let stack = NSStackView(views: [titleField, subtitleField])
+        let stack = NSStackView(views: [
+            label(title, size: NSFont.systemFontSize, color: .labelColor),
+            label(subtitle, size: NSFont.smallSystemFontSize, color: .secondaryLabelColor),
+        ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 1
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
-            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
-        ])
-
+        let container = Self.menuTextContainer(stack)
+        container.alphaValue = 0.7
         return container
     }
 }
@@ -178,13 +167,18 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
     let highlightState: MenuCardHighlightState
     let interactiveRegionStore: MenuCardInteractiveRegionStore
     // Forced vibrancy makes white GPU-tinted content disappear on macOS 15.
-    private let hosting: NSHostingView<MenuCardSectionContainerView<AnyView>>
+    private let hosting: NSHostingView<MenuCardSectionContainerView>
     private var measuredSize: NSSize?
     private var selectionView: NSVisualEffectView?
     private var tintFilter: CIFilter?
-    private(set) var allowsMenuHighlight: Bool
-    private var onClick: (() -> Void)?
-    private var containsInteractiveControls: Bool
+    var allowsMenuHighlight: Bool {
+        self.rowPayload.allowsMenuHighlight
+    }
+
+    private var onClick: (() -> Void)? {
+        self.rowPayload.onClick
+    }
+
     private var isRowHighlighted = false
     private var isPressed = false
     private var isForwardingHostedControlPress = false
@@ -234,10 +228,7 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
         self.highlightState = highlightState
         self.interactiveRegionStore = interactiveRegionStore
         self.rowPayload = payload
-        self.allowsMenuHighlight = payload.allowsMenuHighlight
-        self.containsInteractiveControls = payload.containsInteractiveControls
-        self.onClick = payload.onClick
-        self.hosting = NSHostingView(rootView: Self.makeRootView(
+        self.hosting = NSHostingView(rootView: MenuCardSectionContainerView(
             payload: payload,
             highlightState: highlightState,
             refreshMonitor: refreshMonitor,
@@ -247,7 +238,7 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
         self.hosting.wantsLayer = true
         self.hosting.autoresizingMask = [.width, .height]
         self.addSubview(self.hosting)
-        self.configureSelectionMode(animated: false)
+        self.configureSelectionMode()
     }
 
     @available(*, unavailable)
@@ -260,18 +251,15 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
     func replant(_ payload: MenuCardRowPayload, refreshMonitor: MenuCardRefreshMonitor?) {
         self.measuredSize = nil
         self.rowPayload = payload
-        self.allowsMenuHighlight = payload.allowsMenuHighlight
-        self.containsInteractiveControls = payload.containsInteractiveControls
-        self.onClick = payload.onClick
         self.isPressed = false
         self.isForwardingHostedControlPress = false
         self.highlightState.isHighlighted = !payload.usesGPUSelection && self.isRowHighlighted
-        self.hosting.rootView = Self.makeRootView(
+        self.hosting.rootView = MenuCardSectionContainerView(
             payload: payload,
             highlightState: self.highlightState,
             refreshMonitor: refreshMonitor,
             interactiveRegionStore: self.interactiveRegionStore)
-        self.configureSelectionMode(animated: false)
+        self.configureSelectionMode()
         self.invalidateIntrinsicContentSize()
     }
 
@@ -314,7 +302,7 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
         if let descendant {
             var current: NSView? = descendant
             while let view = current, view !== self {
-                if view is NSButton || view is NSControl {
+                if view is NSControl {
                     return descendant
                 }
                 current = view.superview
@@ -421,7 +409,7 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
     }
 
     private func hitsHostedInteractiveControl(at point: NSPoint) -> Bool {
-        guard self.containsInteractiveControls else { return false }
+        guard self.rowPayload.containsInteractiveControls else { return false }
         let hostedPoint = self.hosting.convert(point, from: self)
         return self.interactiveRegionStore.contains(
             hostedPoint,
@@ -441,7 +429,7 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
         self.applyHighlight(animated: true)
     }
 
-    private func configureSelectionMode(animated: Bool) {
+    private func configureSelectionMode() {
         if self.rowPayload.usesGPUSelection {
             _ = self.ensureSelectionView()
             self.refreshTintFilter()
@@ -451,7 +439,7 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
             self.selectionView = nil
             self.tintFilter = nil
         }
-        self.applyHighlight(animated: animated)
+        self.applyHighlight(animated: false)
         self.needsLayout = true
     }
 
@@ -518,24 +506,6 @@ final class MenuRowContainerView: NSView, MenuCardHighlighting, MenuCardMeasurin
         return filter
     }
 
-    private static func makeRootView(
-        payload: MenuCardRowPayload,
-        highlightState: MenuCardHighlightState,
-        refreshMonitor: MenuCardRefreshMonitor?,
-        interactiveRegionStore: MenuCardInteractiveRegionStore) -> MenuCardSectionContainerView<AnyView>
-    {
-        MenuCardSectionContainerView(
-            highlightState: highlightState,
-            showsSubmenuIndicator: payload.showsSubmenuIndicator,
-            submenuIndicatorAlignment: payload.submenuIndicatorAlignment,
-            submenuIndicatorTopPadding: payload.submenuIndicatorTopPadding,
-            refreshMonitor: refreshMonitor,
-            interactiveRegionStore: interactiveRegionStore)
-        {
-            payload.content
-        }
-    }
-
     private func primaryPressDecision(for event: NSEvent) -> Bool? {
         guard event.type == .leftMouseUp else { return nil }
         return self.bounds.contains(self.locationInView(for: event))
@@ -552,16 +522,16 @@ typealias ErasedMenuCardHostingView = MenuRowContainerView
 final class PersistentRefreshMenuView: NSView, MenuCardHighlighting {
     private static let minimumShortcutColumnWidth: CGFloat = 44
     private static let titleShortcutGap: CGFloat = 8
-    private static let shortcutReferenceText = "⌘ R"
+    static let shortcutText = "⌘ R"
 
     private let selectionView = NSVisualEffectView()
-    private let iconView = NSImageView()
+    private let iconView: NSImageView?
     private let titleField: NSTextField
-    private let shortcutField: NSTextField?
+    private let shortcutField: NSTextField
     private var isRowHighlighted = false
     private var isRowEnabled = true
     private var rowHeight = PersistentRefreshRowMetrics.defaults.rowHeight
-    private var onClick: (() -> Void)?
+    private let onClick: (() -> Void)?
 
     override var allowsVibrancy: Bool {
         true
@@ -573,19 +543,31 @@ final class PersistentRefreshMenuView: NSView, MenuCardHighlighting {
 
     init(
         title: String,
-        systemImageName: String?,
-        shortcutText: String?,
+        systemImageName: String? = nil,
+        shortcutText: String = PersistentRefreshMenuView.shortcutText,
         onClick: (() -> Void)? = nil)
     {
         self.titleField = NSTextField(labelWithString: title)
-        self.shortcutField = shortcutText.map(NSTextField.init(labelWithString:))
+        self.shortcutField = NSTextField(labelWithString: shortcutText)
+        self.iconView = systemImageName.flatMap { name in
+            guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+            image.isTemplate = true
+            let view = NSImageView(image: image)
+            let metrics = PersistentRefreshRowMetrics.defaults
+            view.symbolConfiguration = NSImage.SymbolConfiguration(
+                pointSize: metrics.iconSymbolPointSize, weight: metrics.iconSymbolWeight)
+            view.imageScaling = .scaleProportionallyDown
+            return view
+        }
         self.onClick = onClick
         super.init(frame: .zero)
         self.setupSelectionView()
-        self.setupIconView(systemImageName: systemImageName)
+        if let iconView { self.addSubview(iconView) }
         self.setupTextFields()
         if onClick != nil {
-            self.installClickRecognizer()
+            let recognizer = NSClickGestureRecognizer(target: self, action: #selector(self.handlePrimaryClick(_:)))
+            recognizer.buttonMask = 0x1
+            self.addGestureRecognizer(recognizer)
         }
         self.updateColors()
     }
@@ -654,10 +636,9 @@ final class PersistentRefreshMenuView: NSView, MenuCardHighlighting {
         self.selectionView.layer?.cornerRadius = metrics.selectionCornerRadius
 
         var leadingX = metrics.leadingPadding
-        if self.iconView.image != nil {
+        if let iconView {
             let iconSide = metrics.iconWidth
-            self.iconView.symbolConfiguration = Self.iconConfiguration(for: metrics)
-            self.iconView.frame = NSRect(
+            iconView.frame = NSRect(
                 x: leadingX,
                 y: floor((self.bounds.height - iconSide) / 2),
                 width: iconSide,
@@ -665,24 +646,17 @@ final class PersistentRefreshMenuView: NSView, MenuCardHighlighting {
             leadingX += metrics.iconWidth + metrics.iconTitleSpacing
         }
 
-        var titleMaxX = self.bounds.maxX - metrics.trailingPadding
-        if let shortcutField {
-            shortcutField.font = Self.shortcutFont(for: metrics)
-            let shortcutSize = shortcutField.intrinsicContentSize
-            let referenceWidth = Self.shortcutReferenceWidth(for: metrics)
-            let shortcutColumnWidth = max(Self.minimumShortcutColumnWidth, referenceWidth, shortcutSize.width)
-            let shortcutX = self.bounds.maxX
-                - metrics.trailingPadding
-                + metrics.shortcutXOffset
-                - referenceWidth
-            shortcutField.frame = NSRect(
-                x: shortcutX,
-                y: floor((self.bounds.height - shortcutSize.height) / 2) + metrics.shortcutYOffset,
-                width: shortcutColumnWidth,
-                height: shortcutSize.height)
-            titleMaxX = shortcutX - Self.titleShortcutGap
-        }
-
+        let shortcutSize = self.shortcutField.intrinsicContentSize
+        let referenceWidth = (Self.shortcutText as NSString).size(withAttributes: [
+            .font: NSFont.menuFont(ofSize: metrics.shortcutFontSize),
+        ]).width
+        let shortcutX = self.bounds.maxX - metrics.trailingPadding + metrics.shortcutXOffset - referenceWidth
+        self.shortcutField.frame = NSRect(
+            x: shortcutX,
+            y: floor((self.bounds.height - shortcutSize.height) / 2) + metrics.shortcutYOffset,
+            width: max(Self.minimumShortcutColumnWidth, referenceWidth, shortcutSize.width),
+            height: shortcutSize.height)
+        let titleMaxX = shortcutX - Self.titleShortcutGap
         let titleSize = self.titleField.intrinsicContentSize
         self.titleField.frame = NSRect(
             x: leadingX,
@@ -702,93 +676,37 @@ final class PersistentRefreshMenuView: NSView, MenuCardHighlighting {
         self.addSubview(self.selectionView)
     }
 
-    private func setupIconView(systemImageName: String?) {
-        guard let systemImageName,
-              let baseImage = NSImage(systemSymbolName: systemImageName, accessibilityDescription: nil)
-        else {
-            self.iconView.isHidden = true
-            return
-        }
-
-        baseImage.isTemplate = true
-        self.iconView.image = baseImage
-        self.iconView.symbolConfiguration = Self.iconConfiguration(for: PersistentRefreshRowMetrics.defaults)
-        self.iconView.imageScaling = .scaleProportionallyDown
-        self.iconView.contentTintColor = .labelColor
-        self.addSubview(self.iconView)
-    }
-
     private func setupTextFields() {
-        // Title truncates, shortcut clips; configuring them separately keeps the shortcut column stable.
+        // The title truncates, the shortcut clips so its column stays stable.
         self.titleField.font = NSFont.menuFont(ofSize: 0)
-        self.configureTitleField(self.titleField)
-
-        if let shortcutField {
-            shortcutField.font = Self.shortcutFont(for: PersistentRefreshRowMetrics.defaults)
-            self.configureShortcutField(shortcutField)
+        self.titleField.lineBreakMode = .byTruncatingTail
+        self.titleField.allowsDefaultTighteningForTruncation = true
+        self.shortcutField.font = NSFont.menuFont(ofSize: PersistentRefreshRowMetrics.defaults.shortcutFontSize)
+        self.shortcutField.alignment = .left
+        self.shortcutField.lineBreakMode = .byClipping
+        self.shortcutField.allowsDefaultTighteningForTruncation = false
+        for field in [self.titleField, self.shortcutField] {
+            field.maximumNumberOfLines = 1
+            field.backgroundColor = .clear
+            self.addSubview(field)
         }
-    }
-
-    private func configureTitleField(_ field: NSTextField) {
-        field.lineBreakMode = .byTruncatingTail
-        field.maximumNumberOfLines = 1
-        field.allowsDefaultTighteningForTruncation = true
-        field.backgroundColor = .clear
-        self.addSubview(field)
-    }
-
-    private func configureShortcutField(_ field: NSTextField) {
-        field.alignment = .left
-        field.lineBreakMode = .byClipping
-        field.maximumNumberOfLines = 1
-        field.allowsDefaultTighteningForTruncation = false
-        field.backgroundColor = .clear
-        self.addSubview(field)
-    }
-
-    private func installClickRecognizer() {
-        let recognizer = NSClickGestureRecognizer(target: self, action: #selector(self.handlePrimaryClick(_:)))
-        recognizer.buttonMask = 0x1
-        self.addGestureRecognizer(recognizer)
     }
 
     private func updateColors() {
-        guard self.isRowEnabled else {
-            self.titleField.textColor = .disabledControlTextColor
-            self.shortcutField?.textColor = .disabledControlTextColor
-            self.iconView.contentTintColor = .disabledControlTextColor
-            return
+        let color: NSColor = if !self.isRowEnabled {
+            .disabledControlTextColor
+        } else if self.isRowHighlighted {
+            .selectedMenuItemTextColor
+        } else {
+            .labelColor
         }
-
-        if self.isRowHighlighted {
-            self.titleField.textColor = .selectedMenuItemTextColor
-            self.shortcutField?.textColor = .selectedMenuItemTextColor
-            self.iconView.contentTintColor = .selectedMenuItemTextColor
-            return
-        }
-
-        self.titleField.textColor = .labelColor
-        self.shortcutField?.textColor = .tertiaryLabelColor
-        self.iconView.contentTintColor = .labelColor
-    }
-
-    private static func iconConfiguration(for metrics: PersistentRefreshRowMetrics) -> NSImage.SymbolConfiguration {
-        NSImage.SymbolConfiguration(pointSize: metrics.iconSymbolPointSize, weight: metrics.iconSymbolWeight)
-    }
-
-    private static func shortcutFont(for metrics: PersistentRefreshRowMetrics) -> NSFont {
-        NSFont.menuFont(ofSize: metrics.shortcutFontSize)
-    }
-
-    private static func shortcutReferenceWidth(for metrics: PersistentRefreshRowMetrics) -> CGFloat {
-        (self.shortcutReferenceText as NSString).size(withAttributes: [
-            .font: self.shortcutFont(for: metrics),
-        ]).width
+        self.titleField.textColor = color
+        self.shortcutField.textColor = self.isRowEnabled && !self.isRowHighlighted ? .tertiaryLabelColor : color
+        self.iconView?.contentTintColor = color
     }
 
     @objc private func handlePrimaryClick(_ recognizer: NSClickGestureRecognizer) {
-        guard recognizer.state == .ended else { return }
-        guard self.isRowEnabled else { return }
+        guard recognizer.state == .ended, self.isRowEnabled else { return }
         self.onClick?()
     }
 }
@@ -847,40 +765,19 @@ extension MenuRowContainerView {
 }
 #endif
 
-struct MenuCardSectionContainerView<Content: View>: View {
-    @Bindable var highlightState: MenuCardHighlightState
-    let showsSubmenuIndicator: Bool
-    let submenuIndicatorAlignment: Alignment
-    let submenuIndicatorTopPadding: CGFloat
-    var refreshMonitor: MenuCardRefreshMonitor?
-    var interactiveRegionStore: MenuCardInteractiveRegionStore?
-    @ViewBuilder let content: () -> Content
-
-    init(
-        highlightState: MenuCardHighlightState,
-        showsSubmenuIndicator: Bool,
-        submenuIndicatorAlignment: Alignment,
-        submenuIndicatorTopPadding: CGFloat,
-        refreshMonitor: MenuCardRefreshMonitor?,
-        interactiveRegionStore: MenuCardInteractiveRegionStore? = nil,
-        @ViewBuilder content: @escaping () -> Content)
-    {
-        self.highlightState = highlightState
-        self.showsSubmenuIndicator = showsSubmenuIndicator
-        self.submenuIndicatorAlignment = submenuIndicatorAlignment
-        self.submenuIndicatorTopPadding = submenuIndicatorTopPadding
-        self.refreshMonitor = refreshMonitor
-        self.interactiveRegionStore = interactiveRegionStore
-        self.content = content
-    }
+private struct MenuCardSectionContainerView: View {
+    let payload: MenuCardRowPayload
+    let highlightState: MenuCardHighlightState
+    let refreshMonitor: MenuCardRefreshMonitor?
+    let interactiveRegionStore: MenuCardInteractiveRegionStore
 
     var body: some View {
-        self.content()
+        self.payload.content
             .environment(\.menuItemHighlighted, self.highlightState.isHighlighted)
             .environment(\.menuCardRefreshMonitor, self.refreshMonitor)
             .coordinateSpace(name: MenuCardInteractiveRegionPreferenceKey.coordinateSpaceName)
             .onPreferenceChange(MenuCardInteractiveRegionPreferenceKey.self) { regions in
-                self.interactiveRegionStore?.regions = regions
+                self.interactiveRegionStore.regions = regions
             }
             .foregroundStyle(MenuHighlightStyle.primary(self.highlightState.isHighlighted))
             .background(alignment: .topLeading) {
@@ -891,12 +788,12 @@ struct MenuCardSectionContainerView<Content: View>: View {
                         .padding(.vertical, 2)
                 }
             }
-            .overlay(alignment: self.submenuIndicatorAlignment) {
-                if self.showsSubmenuIndicator {
+            .overlay(alignment: self.payload.submenuIndicatorAlignment) {
+                if self.payload.showsSubmenuIndicator {
                     Image(systemName: "chevron.forward")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(MenuHighlightStyle.secondary(self.highlightState.isHighlighted))
-                        .padding(.top, self.submenuIndicatorTopPadding)
+                        .padding(.top, self.payload.submenuIndicatorTopPadding)
                         .padding(.trailing, 10)
                 }
             }
@@ -909,7 +806,9 @@ struct MenuCardSectionContainerView<Content: View>: View {
 final class MenuCardInteractiveRegionStore {
     var regions: [CGRect] = []
 
-    func contains(_ point: CGPoint, hostingBounds: CGRect, fittedSize: CGSize) -> Bool {
+    func contains(_ point: CGPoint, hostingBounds: CGRect, fittedSize: @autoclosure () -> CGSize) -> Bool {
+        guard !self.regions.isEmpty else { return false }
+        let fittedSize = fittedSize()
         // NSHostingView centers intrinsic-height SwiftUI content in the menu item's padded frame.
         // Preference rectangles use the SwiftUI root's coordinates, so remove that AppKit offset.
         let contentOrigin = CGPoint(

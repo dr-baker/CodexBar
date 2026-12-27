@@ -5,12 +5,11 @@ public enum CursorProviderDescriptor {
     public static let descriptor: ProviderDescriptor = Self.makeDescriptor()
     private static let credentials = ProviderCredentialAdapter(tokenAccountSupport: TokenAccountSupport(
         title: "Session tokens",
-        subtitle: "Store multiple Cursor Cookie headers.",
+        subtitle: "Store multiple Grok Build Cookie headers.",
         placeholder: "Cookie: …",
         injection: .cookieHeader,
         requiresManualCookieSource: true,
-        cookieName: nil,
-        selectedAccountRequiresManualCookieSource: true))
+        cookieName: nil))
 
     /// Active Cursor sessions often live only in Safari; Chromium profiles may carry stale tokens.
     private static var browserCookieOrder: BrowserCookieImportOrder? {
@@ -36,18 +35,16 @@ public enum CursorProviderDescriptor {
             credentials: self.credentials,
             metadata: ProviderMetadata(
                 id: .cursor,
-                displayName: "Cursor",
+                displayName: "Grok Build",
                 sessionLabel: "Total",
                 weeklyLabel: "Cursor",
                 opusLabel: "Third Party",
                 supportsOpus: true,
                 supportsCredits: false,
                 creditsHint: "",
-                toggleTitle: "Show Cursor usage",
+                toggleTitle: "Show Grok Build usage",
                 cliName: "cursor",
                 defaultEnabled: false,
-                isPrimaryProvider: false,
-                usesAccountFallback: false,
                 sharePlanLabels: [
                     "free": "Cursor Free", "cursor free": "Cursor Free",
                     "hobby": "Cursor Hobby", "cursor hobby": "Cursor Hobby",
@@ -61,8 +58,7 @@ public enum CursorProviderDescriptor {
                 browserCookieOrder: self.browserCookieOrder
                     ?? ProviderBrowserCookieDefaults.defaultImportOrder,
                 dashboardURL: "https://cursor.com/dashboard?tab=usage",
-                statusPageURL: "https://status.cursor.com",
-                statusLinkURL: nil),
+                statusPageURL: "https://status.cursor.com"),
             branding: ProviderBranding(
                 iconStyle: .init(provider: .cursor),
                 iconResourceName: "ProviderIcon-cursor",
@@ -74,18 +70,21 @@ public enum CursorProviderDescriptor {
                 ]),
             tokenCost: ProviderTokenCostConfig(
                 supportsTokenCost: true,
-                noDataMessage: { "No Cursor cost usage found. Sign in to Cursor in your browser or the Cursor app." },
+                noDataMessage: {
+                    "No Grok Build cost usage found. Sign in to Grok Build in your browser or the Grok Build app."
+                },
                 menuHintLines: [.estimate],
                 supportsTokenSnapshot: self.supportsCostCommand,
                 settingsStatusOrder: 2,
-                estimateDisclaimer: "From Cursor's usage dashboard at vendor token rates; may differ from your " +
+                estimateDisclaimer: "From Grok Build's usage dashboard at vendor token rates; may differ from your " +
                     "invoice."),
             pace: ProviderPaceCapability(resetWindowPace: .windowDurationPresent),
             presentation: ProviderUsagePresentation(
                 rateWindowLabeler: { metadata, snapshot, _ in
-                    ProviderRateWindowLabels(
-                        primary: Self.primaryLabel(snapshot: snapshot) ?? metadata.sessionLabel,
-                        secondary: Self.primaryLabel(snapshot: snapshot) ?? metadata.weeklyLabel,
+                    let label = Self.primaryLabel(snapshot: snapshot)
+                    return ProviderRateWindowLabels(
+                        primary: label ?? metadata.sessionLabel,
+                        secondary: label ?? metadata.weeklyLabel,
                         tertiary: metadata.opusLabel ?? "Sonnet",
                         showsTertiary: metadata.supportsOpus)
                 },
@@ -107,6 +106,7 @@ public enum CursorProviderDescriptor {
                 pipeline: ProviderFetchPipeline(resolveStrategies: { _ in [CursorStatusFetchStrategy()] })),
             cli: ProviderCLIConfig(
                 name: "cursor",
+                aliases: ["grok-build", "grokbuild"],
                 versionDetector: nil,
                 supportsCostCommand: self.supportsCostCommand,
                 browserSupportExemption: { sourceMode, _, settings in
@@ -161,11 +161,10 @@ public enum CursorProviderDescriptor {
     /// (`weeklyLabel` "Cursor"), so it is the semantic weekly window. The default duration matcher
     /// would pick Grok Bot instead and paint that weekly pace onto Cursor Auto after a billing reset.
     private static func semanticWindows(snapshot: UsageSnapshot) -> ProviderSemanticWindows {
-        let weekly = snapshot.secondary.flatMap { window -> RateWindow? in
-            guard !window.isSyntheticPlaceholder else { return nil }
-            return window
-        } ?? Self.sharedWeeklyPool(snapshot: snapshot)
-        return ProviderSemanticWindows(session: Self.sharedWeeklyPool(snapshot: snapshot), weekly: weekly)
+        let shared = Self.sharedWeeklyPool(snapshot: snapshot)
+        let secondary = snapshot.secondary
+        let weekly = secondary?.isSyntheticPlaceholder == false ? secondary : shared
+        return ProviderSemanticWindows(session: shared, weekly: weekly)
     }
 
     private static func menuBarWindow(
@@ -210,9 +209,5 @@ struct CursorStatusFetchStrategy: ProviderFetchStrategy {
         return self.makeResult(
             usage: snap.toUsageSnapshot(),
             sourceLabel: "web")
-    }
-
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
     }
 }

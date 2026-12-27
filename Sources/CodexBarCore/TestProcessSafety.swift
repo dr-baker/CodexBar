@@ -1,6 +1,19 @@
 import Foundation
 
 package enum TestProcessSafety {
+    #if DEBUG
+    static func isolatesUserState(_ environment: [String: String]) -> Bool {
+        environment[ProviderSessionStoreFile.isolationEnvironmentKey] == "1" ||
+            environment[CodexCredentialFileAccess.isolationEnvironmentKey] == "1"
+    }
+
+    package static func requireLiveUserState(_ resource: StaticString) {
+        precondition(
+            !self.isolatesUserState(ProcessInfo.processInfo.environment),
+            "Isolated test attempted to access \(resource). Inject a fixture.")
+    }
+    #endif
+
     package static var isRunning: Bool {
         if self.isRunningUnderTests(
             hasLoadedXCTestCase: NSClassFromString("XCTestCase") != nil,
@@ -38,6 +51,7 @@ package enum TestProcessSafety {
         let name = (path as NSString).lastPathComponent.lowercased()
         return ["xctest", "xctestrunner", "swift-testing", "swiftpm-testing-helper"].contains(name)
             || name.hasSuffix("packagetests")
+            || name.hasSuffix("tests-test-runner") // SwiftPM 6.4 builds a Linux runner per test target.
             || name.hasSuffix(".xctest")
     }
 }

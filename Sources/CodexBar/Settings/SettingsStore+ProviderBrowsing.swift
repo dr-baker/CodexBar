@@ -1,31 +1,31 @@
 import CodexBarCore
 import Foundation
+import SwiftUI
 
 struct ProviderOrderUndo {
     let id = UUID()
     let before: [ProviderInstanceID]
     let after: [ProviderInstanceID]
-    var restoreAlphabetical: Bool?
+    var restoreSort: (alphabetical: Bool, weeklyReset: Bool)?
 }
 
 extension SettingsStore {
-    var providersEnabledOnly: Bool {
-        get { self.defaultsState.providersEnabledOnly }
-        set { self.setDefault(\.providersEnabledOnly, newValue, key: "providersEnabledOnly") }
+    var hasAutomaticProviderSort: Bool {
+        self.providersSortedAlphabetically || self.providersSortedByWeeklyReset
     }
 
     var canUndoProviderOrderChange: Bool {
         guard let undo = self.providerOrderUndo else { return false }
-        return self.configSnapshot.providers.map(\.id) == undo.after
+        return self.configSnapshot.orderedProviders() == undo.after
     }
 
     var canRestoreDefaultProviderOrder: Bool {
         guard let order = self.defaultProviderOrder else { return false }
-        return self.providersSortedAlphabetically || order != self.configSnapshot.providers.map(\.id)
+        return self.hasAutomaticProviderSort || order != self.configSnapshot.orderedProviders()
     }
 
     private var defaultProviderOrder: [ProviderInstanceID]? {
-        let current = self.configSnapshot.providers.map(\.id)
+        let current = self.configSnapshot.orderedProviders()
         let present = Set(current)
         let defaults = UsageProvider.allCases.map(\.instanceID).filter { present.contains($0) }
         return ProviderOrderMutation.merging(visibleOrder: defaults, into: current)
@@ -37,29 +37,33 @@ extension SettingsStore {
         fromOffsets: IndexSet,
         toOffset: Int) -> Bool
     {
-        guard !self.providersSortedAlphabetically, !self.providersEnabledOnly else { return false }
-        let before = self.configSnapshot.providers.map(\.id)
+        guard !self.hasAutomaticProviderSort, !self.providersEnabledOnly else { return false }
+        let before = self.configSnapshot.orderedProviders()
         guard let after = ProviderOrderMutation.moving(
             visibleOrder: visibleOrder, fromOffsets: fromOffsets, toOffset: toOffset, in: before),
             after != before
         else { return false }
         self.setProviderOrder(after)
         self.providerOrderUndo = ProviderOrderUndo(
-            before: before, after: self.configSnapshot.providers.map(\.id), restoreAlphabetical: nil)
+            before: before, after: self.configSnapshot.orderedProviders(), restoreSort: nil)
         return true
     }
 
     @discardableResult
     func restoreDefaultProviderOrder() -> Bool {
-        let before = self.configSnapshot.providers.map(\.id)
+        let before = self.configSnapshot.orderedProviders()
         let alphabetical = self.providersSortedAlphabetically
+        let weeklyReset = self.providersSortedByWeeklyReset
         guard let after = self.defaultProviderOrder,
-              after != before || alphabetical
+              after != before || self.hasAutomaticProviderSort
         else { return false }
         self.setProviderOrder(after)
         self.providersSortedAlphabetically = false
+        self.providersSortedByWeeklyReset = false
         self.providerOrderUndo = ProviderOrderUndo(
-            before: before, after: self.configSnapshot.providers.map(\.id), restoreAlphabetical: alphabetical)
+            before: before,
+            after: self.configSnapshot.orderedProviders(),
+            restoreSort: (alphabetical: alphabetical, weeklyReset: weeklyReset))
         return true
     }
 
@@ -89,7 +93,10 @@ extension SettingsStore {
         else { return false }
         self.clearProviderOrderUndo()
         self.setProviderOrder(undo.before)
-        if let alphabetical = undo.restoreAlphabetical { self.providersSortedAlphabetically = alphabetical }
+        if let sort = undo.restoreSort {
+            self.providersSortedAlphabetically = sort.alphabetical
+            self.providersSortedByWeeklyReset = sort.weeklyReset
+        }
         return true
     }
 }
@@ -101,9 +108,8 @@ enum ProviderOrderMutation {
         into fullOrder: [ProviderInstanceID]) -> [ProviderInstanceID]?
     {
         let visible = Set(visibleOrder)
-        guard visible.count == visibleOrder.count,
-              Set(fullOrder).count == fullOrder.count,
-              fullOrder.filter({ visible.contains($0) }).count == visibleOrder.count
+        let full = Set(fullOrder)
+        guard visible.count == visibleOrder.count, full.count == fullOrder.count, visible.isSubset(of: full)
         else { return nil }
         var index = 0
         return fullOrder.map { id in
@@ -125,10 +131,8 @@ enum ProviderOrderMutation {
               (0...visibleOrder.count).contains(toOffset),
               fullOrder.filter({ visible.contains($0) }) == visibleOrder
         else { return nil }
-        let moved = fromOffsets.map { visibleOrder[$0] }
-        var result = visibleOrder.enumerated().filter { !fromOffsets.contains($0.offset) }.map(\.element)
-        let destination = toOffset - fromOffsets.count(where: { $0 < toOffset })
-        result.insert(contentsOf: moved, at: destination)
+        var result = visibleOrder
+        result.move(fromOffsets: fromOffsets, toOffset: toOffset)
         return self.merging(visibleOrder: result, into: fullOrder)
     }
 }

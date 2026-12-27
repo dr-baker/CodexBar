@@ -14,12 +14,14 @@ struct CostUsageStoreReadWorkMetrics: Codable, Equatable, Sendable {
     var usageRows = 0
     var materializedUsageRows = 0
     var reportBuilds = 0
+    var reportFiles = 0
     var bufferedLines = 0
     var usagePayloadBytes = 0
     var bufferedPayloadBytes = 0
     var cacheConversions = 0
     var usageRowDecodeAttempts = 0
     var fileDetailsDecodeAttempts = 0
+    var requestLedgerRows = 0
     var integrityChecks = 0
     var retryPresenceRows = 0
     var accumulatorRows = 0
@@ -69,6 +71,10 @@ final class CostUsageStoreReadWorkRecorder: @unchecked Sendable {
         }
     }
 
+    func recordReportFile() {
+        self.lock.withLock { self.metrics.reportFiles += 1 }
+    }
+
     func recordReportBuild() {
         self.lock.withLock { self.metrics.reportBuilds += 1 }
     }
@@ -112,6 +118,10 @@ final class CostUsageStoreReadWorkRecorder: @unchecked Sendable {
 
     func recordFileDetailsDecode() {
         self.lock.withLock { self.metrics.fileDetailsDecodeAttempts += 1 }
+    }
+
+    func recordRequestLedger() {
+        self.lock.withLock { self.metrics.requestLedgerRows += 1 }
     }
 
     func recordIntegrityCheck() {

@@ -187,11 +187,7 @@ extension HistoricalUsagePaceTests {
     {
         UsageSnapshot(
             primary: nil,
-            secondary: RateWindow(
-                usedPercent: usedPercent,
-                windowMinutes: 10080,
-                resetsAt: resetsAt,
-                resetDescription: nil),
+            secondary: paceWindow(usedPercent, minutes: 10080, resetsAt: resetsAt),
             tertiary: nil,
             providerCost: nil,
             updatedAt: updatedAt,
@@ -209,9 +205,6 @@ extension HistoricalUsagePaceTests {
         resetsAt: Date,
         accountKey: String?) async
     {
-        let windowMinutes = 10080
-        let duration = TimeInterval(windowMinutes) * 60
-        let windowStart = resetsAt.addingTimeInterval(-duration)
         let samples: [(u: Double, used: Double)] = [
             (0.02, 3),
             (0.10, 10),
@@ -221,54 +214,37 @@ extension HistoricalUsagePaceTests {
             (0.98, 95),
         ]
 
+        await self.recordWeek(into: store, resetsAt: resetsAt, accountKey: accountKey, samples: samples)
+    }
+
+    static func recordWeek(
+        into store: HistoricalUsageHistoryStore,
+        resetsAt: Date,
+        accountKey: String? = nil,
+        samples: [(u: Double, used: Double)]) async
+    {
+        let duration: TimeInterval = 7 * 24 * 60 * 60
+        let windowStart = resetsAt.addingTimeInterval(-duration)
         for sample in samples {
-            _ = await store.recordCodexWeekly(
-                window: RateWindow(
-                    usedPercent: sample.used,
-                    windowMinutes: windowMinutes,
-                    resetsAt: resetsAt,
-                    resetDescription: nil),
+            await store.recordCodexWeekly(
+                window: paceWindow(sample.used, minutes: 10080, resetsAt: resetsAt),
                 sampledAt: windowStart.addingTimeInterval(sample.u * duration),
                 accountKey: accountKey)
         }
-    }
-
-    static func waitForHistoricalRecords(
-        at fileURL: URL,
-        minimumCount: Int,
-        timeoutMilliseconds: UInt64 = 10000) async throws -> [HistoricalUsageRecord]
-    {
-        let deadline = ContinuousClock.now + .milliseconds(timeoutMilliseconds)
-        while ContinuousClock.now < deadline {
-            if let records = try? Self.readHistoricalRecords(from: fileURL), records.count >= minimumCount {
-                return records
-            }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-
-        return try Self.readHistoricalRecords(from: fileURL)
     }
 
     @MainActor
     static func waitForHistoricalWrite(
         store: UsageStore,
         at fileURL: URL,
-        minimumCount: Int,
-        expectedAccountKey: String?,
-        timeoutMilliseconds: UInt64 = 10000) async throws -> [HistoricalUsageRecord]
+        expectedAccountKey: String?) async throws -> [HistoricalUsageRecord]
     {
-        let deadline = ContinuousClock.now + .milliseconds(timeoutMilliseconds)
-        while ContinuousClock.now < deadline {
-            let records = (try? Self.readHistoricalRecords(from: fileURL)) ?? []
-            if records.count >= minimumCount,
-               store.codexHistoricalDatasetAccountKey == expectedAccountKey
-            {
-                return records
-            }
-            try await Task.sleep(for: .milliseconds(25))
+        var records: [HistoricalUsageRecord] = []
+        try await requireEventually {
+            records = (try? Self.readHistoricalRecords(from: fileURL)) ?? []
+            return !records.isEmpty && store.codexHistoricalDatasetAccountKey == expectedAccountKey
         }
-
-        return try Self.readHistoricalRecords(from: fileURL)
+        return records
     }
 
     @MainActor
@@ -276,25 +252,7 @@ extension HistoricalUsagePaceTests {
         suite: String,
         historicalUsageHistoryStore: HistoricalUsageHistoryStore) throws -> UsageStore
     {
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore(),
-            codexCookieStore: InMemoryCookieHeaderStore(),
-            claudeCookieStore: InMemoryCookieHeaderStore(),
-            cursorCookieStore: InMemoryCookieHeaderStore(),
-            opencodeCookieStore: InMemoryCookieHeaderStore(),
-            factoryCookieStore: InMemoryCookieHeaderStore(),
-            minimaxCookieStore: InMemoryMiniMaxCookieStore(),
-            minimaxAPITokenStore: InMemoryMiniMaxAPITokenStore(),
-            kimiTokenStore: InMemoryKimiTokenStore(),
-            augmentCookieStore: InMemoryCookieHeaderStore(),
-            ampCookieStore: InMemoryCookieHeaderStore(),
-            copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore())
+        let settings = testSettingsStore(suiteName: suite)
         settings.historicalTrackingEnabled = true
         let planHistoryStore = testPlanUtilizationHistoryStore(
             suiteName: "HistoricalUsagePaceTests-\(UUID().uuidString)")

@@ -12,8 +12,17 @@ public struct CostUsageSessionDetailSource: Sendable, Equatable, Hashable {
     public let sessionSource: SessionToolActivitySource
     public let parsedBytes: Int64?
 
-    public init(databaseURL: URL, sessionSource: SessionToolActivitySource, parsedBytes: Int64?) {
+    let modelsDevCacheRoot: URL
+
+    public init(
+        databaseURL: URL,
+        sessionSource: SessionToolActivitySource,
+        parsedBytes: Int64?,
+        modelsDevCacheRoot: URL? = nil)
+    {
         self.databaseURL = databaseURL
+        self.modelsDevCacheRoot = modelsDevCacheRoot ?? databaseURL.deletingLastPathComponent()
+            .deletingLastPathComponent()
         self.sessionSource = sessionSource
         self.parsedBytes = parsedBytes
     }
@@ -88,12 +97,11 @@ public enum CostUsageSessionDetailLoader {
             until: range.upperBound.addingTimeInterval(-0.001),
             calendar: calendar)
         var turns = CostUsageScanner.SessionTurns()
-        let cacheRoot = source.databaseURL.deletingLastPathComponent().deletingLastPathComponent()
         let report = CostUsageScanner.buildCodexReportFromCache(
             cache: cache,
             range: days,
             modelsDevCatalog: catalog,
-            modelsDevCacheRoot: cacheRoot,
+            modelsDevCacheRoot: source.modelsDevCacheRoot,
             onPricedRow: { row, cost, complete in turns.add(row, cost: cost, isComplete: complete) })
         try checkCancellation()
         return turns.build(report: report)
@@ -128,14 +136,15 @@ public enum CostUsageSessionDetailLoader {
         guard sqlite3_step(statement) == SQLITE_ROW else { throw CostUsageSessionDetailError.unavailable }
         let file = try CostUsageStore.decodeFile(statement)
         let decoder = JSONDecoder()
+        var strings = CostUsageScanner.CodexUsageRow.Strings()
         var rows: [CostUsageScanner.CodexUsageRow] = []
         var readError: Error?
-        try CostUsageStore.forEachUsageRow(database, path: path) { stored in
+        try CostUsageStore.forEachUsageRow(database, path: path) { _, _, payload in
             // The budget preflight runs in the same read transaction as this bounded stream.
             guard readError == nil else { return }
             do {
                 try checkCancellation()
-                try rows.append(decoder.decode(CostUsageScanner.CodexUsageRow.self, from: stored.payload))
+                try rows.append(CostUsageScanner.CodexUsageRow(payload: payload, decoder: decoder, strings: &strings))
             } catch {
                 readError = error
             }
@@ -158,8 +167,7 @@ public enum CostUsageSessionDetailLoader {
             from: snapshot,
             recorder: nil,
             tokenSnapshotsLoaded: false,
-            decodedUsageRows: [path: rows],
-            includesRequestLedgerState: false)
+            decodedUsageRows: [path: rows])
         cache.codexResolvedPriorityTurns = try self.readPriorityEvidence(
             database,
             fileID: fileID,

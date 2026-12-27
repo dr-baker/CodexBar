@@ -41,25 +41,23 @@ extension SettingsStore {
         guard force || !self.providerDetectionCompleted else { return }
         LoginShellPathCache.shared.captureOnce { [weak self] _ in
             Task { @MainActor in
-                await self?.applyProviderDetection()
+                self?.applyProviderDetection()
             }
         }
     }
 
-    func applyProviderDetection() async {
+    private func applyProviderDetection() {
         guard !self.providerDetectionCompleted else { return }
         // Provider-specific by design: detection reads each provider's installed app, CLI, or credential artifact.
         let codexCLIInstalled = BinaryLocator.resolveCodexBinary() != nil
-        let claudeCLIInstalled = BinaryLocator.resolveClaudeBinary() != nil
+        let claudeCLIInstalled = BinaryLocator.resolve(.claudeCLI) != nil
         let claudeDesktopInstalled = NSWorkspace.shared.urlForApplication(
             withBundleIdentifier: "com.anthropic.claudefordesktop") != nil
         let geminiCLIInstalled = BinaryLocator.resolveGeminiBinary() != nil
         let geminiConfigured = FileManager.default.fileExists(
             atPath: FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".gemini/oauth_creds.json").path)
-        let antigravityRunning = await AntigravityStatusProbe.isRunning()
-        let antigravityLoggedIn = FileManager.default.fileExists(
-            atPath: AntigravityOAuthCredentialsStore().fileURL.path)
+        let antigravityAvailable = BinaryLocator.resolveAntigravityBinary() != nil
         let logger = CodexBarLog.logger(LogCategories.providerDetection)
 
         let enabledProviders = ProviderDetectionPolicy.enabledProviders(signals: .init(
@@ -68,7 +66,7 @@ extension SettingsStore {
             claudeDesktopInstalled: claudeDesktopInstalled,
             geminiCLIInstalled: geminiCLIInstalled,
             geminiConfigured: geminiConfigured,
-            antigravityAvailable: antigravityRunning || antigravityLoggedIn))
+            antigravityAvailable: antigravityAvailable))
 
         logger.info(
             "Provider detection results",
@@ -78,8 +76,7 @@ extension SettingsStore {
                 "claudeDesktopInstalled": claudeDesktopInstalled ? "1" : "0",
                 "geminiCLIInstalled": geminiCLIInstalled ? "1" : "0",
                 "geminiConfigured": geminiConfigured ? "1" : "0",
-                "antigravityRunning": antigravityRunning ? "1" : "0",
-                "antigravityLoggedIn": antigravityLoggedIn ? "1" : "0",
+                "antigravityAvailable": antigravityAvailable ? "1" : "0",
             ])
         logger.info(
             "Provider detection enablement",
@@ -90,17 +87,9 @@ extension SettingsStore {
                 "antigravity": enabledProviders.contains(.antigravity) ? "1" : "0",
             ])
 
-        self.updateProviderConfig(provider: .codex) { entry in
-            entry.enabled = enabledProviders.contains(.codex)
-        }
-        self.updateProviderConfig(provider: .claude) { entry in
-            entry.enabled = enabledProviders.contains(.claude)
-        }
-        self.updateProviderConfig(provider: .gemini) { entry in
-            entry.enabled = enabledProviders.contains(.gemini)
-        }
-        self.updateProviderConfig(provider: .antigravity) { entry in
-            entry.enabled = enabledProviders.contains(.antigravity)
+        // Provider-specific by design: apply the four detection results in their original order.
+        for provider: UsageProvider in [.codex, .claude, .gemini, .antigravity] {
+            self.updateProviderConfig(provider: provider) { $0.enabled = enabledProviders.contains(provider) }
         }
         self.providerDetectionCompleted = true
         logger.info("Provider detection completed")

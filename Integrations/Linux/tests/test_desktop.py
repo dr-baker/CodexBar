@@ -3,6 +3,8 @@ import datetime
 import json
 import os
 from pathlib import Path
+import pwd
+import shutil
 import subprocess
 import tempfile
 import time
@@ -33,13 +35,16 @@ with (root/'calls.jsonl').open('a') as log: log.write(json.dumps({'pid':os.getpi
 time.sleep(state.get('delay',0))
 if state.get('invalid') or state.get('failProvider')==provider: print('broken'); sys.exit(1)
 if args[0]=='cost':
- print(json.dumps([{'provider':'codex','historyCoverageIsEstablished':True,'last30DaysCostUSD':12,
- 'daily':[{'date':datetime.date.today().isoformat(),'totalCost':3}], 'totals':{'inputTokens':100}}]))
+ costs=[{'provider':'codex','historyCoverageIsEstablished':not state.get('partialCost',False),
+ 'last30DaysCostUSD':state.get('costMonth',12),
+ 'daily':[{'date':datetime.date.today().isoformat(),'totalCost':3}], 'totals':{'inputTokens':100}}]
+ if state.get('claudeCostError'): costs.append({'provider':'claude','error':'Synthetic failure'})
+ print(json.dumps(costs)); sys.exit(1 if state.get('claudeCostError') else 0)
 else:
  usage=state.get('usage',{'identity':{'accountEmail':'private@example.com'},
  'primary':{'usedPercent':40,'windowMinutes':300,'resetsAt':'2030-01-01T00:00:00Z'}})
  answered=state.get('answerAs',{}).get(provider,provider)
- print(json.dumps([{'provider':answered,'usage':usage,'rateWindowLabels':state.get('rateWindowLabels'),'pace':state.get('pace'),'resetCredits':state.get('resetCredits'),'status':state.get('status')}]))
+ print(json.dumps([{'provider':answered,'usage':usage,'rateWindowLabels':state.get('rateWindowLabels'),'pace':state.get('pace'),'resetCredits':state.get('resetCredits'),'credits':state.get('credits'),'status':state.get('status')}]))
 ''')
         self.fake.chmod(0o755)
         self.log = (self.root / 'desktop.log').open('w+')
@@ -67,8 +72,8 @@ else:
             self.fail(result.stderr + result.stdout)
         return json.loads(result.stdout) if result.stdout.strip() else {}
 
-    def wait_for(self, predicate):
-        end = time.monotonic() + 12
+    def wait_for(self, predicate, timeout=12):
+        end = time.monotonic() + timeout
         last = {}
         while time.monotonic() < end:
             if self.process.poll() is not None:
@@ -102,6 +107,36 @@ else:
         settings = self.root / 'config/codexbar/linux.json'
         self.assertEqual(json.loads(settings.read_text())['refreshSeconds'], 900)
         self.assertEqual(settings.stat().st_mode & 0o077, 0)
+
+    def test_tmp_runtime_fallback_requires_a_private_directory(self):
+        # Without XDG_RUNTIME_DIR, Qt rejects a non-directory runtime-<user> and the client falls back to TMPDIR.
+        shared = self.root / 'shared-tmp'
+        shared.mkdir()
+        (shared / f'runtime-{pwd.getpwuid(os.getuid()).pw_name}').write_text('')
+        environment = {key: value for key, value in self.environment.items() if key != 'XDG_RUNTIME_DIR'}
+        environment['TMPDIR'] = str(shared)
+        fallback = shared / f'codexbar-{os.getuid()}'
+
+        def snapshot():
+            return subprocess.run([str(APP), '--snapshot'], env=environment, capture_output=True, text=True, timeout=5)
+
+        # Earlier releases created this directory with the default umask; its owner keeps it, now owner-only.
+        fallback.mkdir()
+        fallback.chmod(0o755)
+        result = snapshot()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('CodexBar desktop is not running', result.stderr)
+        self.assertEqual(fallback.stat().st_mode & 0o777, 0o700)
+
+        # Another user could plant the fallback name as a symlink into a directory they control.
+        shutil.rmtree(fallback)
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir(mode=0o700)
+        fallback.symlink_to(elsewhere)
+        result = snapshot()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Cannot create a private runtime directory', result.stderr)
+        self.assertFalse((elsewhere / 'codexbar-linux').exists())
 
     def test_scoped_windows_reach_private_snapshots_without_exporting_identifiers(self):
         usage = {
@@ -201,6 +236,46 @@ else:
         value = self.wait_for(lambda value: bool(value.get('spending')))
         self.assertEqual(value['spending'][0]['month'], 12)
 
+    def test_monthly_limit_without_quota_windows_reaches_snapshot(self):
+        # Enterprise plans report a monthly credit or spend limit and no percentage quota windows.
+        (self.root / 'state.json').write_text(json.dumps({
+            'usage': {'identity': {'loginMethod': 'Synthetic enterprise'},
+                      'providerCost': {'period': 'Monthly credit limit', 'currencyCode': 'Credits',
+                                       'used': 38.15399694442749, 'limit': 1000,
+                                       'resetsAt': '2030-01-01T00:00:00Z'}},
+            # Cap-only responses leave a placeholder balance the CLI marks as unread.
+            'credits': {'remaining': 0, 'balanceReadSucceeded': False}
+        }))
+        # Codex is the default provider, so configuring it again would not refresh.
+        self.client('--refresh')
+        value = self.wait_for(lambda value: value.get('entries') and not value['busy']
+                              and value['entries'][0].get('plan') == 'Synthetic enterprise')
+        entry = value['entries'][0]
+        self.assertEqual(entry['windows'], [])
+        # Adapters that draw `windows` only keep the missing-quota message beside the limit.
+        self.assertEqual(entry['error'], 'No quota windows reported.')
+        self.assertIsNone(entry['credits'])
+        self.assertEqual(entry['extraUsage'], {'period': 'Monthly credit limit', 'currency': 'Credits',
+                                               'used': 38.15399694442749, 'limit': 1000, 'balance': None,
+                                               'resetsAt': '2030-01-01T00:00:00Z'})
+        # Adapters draw the limit from the same display fields as a window.
+        limit = entry['limit']
+        self.assertEqual((limit['label'], limit['amounts'], limit['displayValue'], limit['displaySuffix']),
+                         ('Monthly credit limit', '38.2 of 1,000 credits used', 96, 'left'))
+        self.assertTrue(limit['resetText'].startswith('Resets in '))
+        # Without quota windows the bar text, like the tray meter, leads with the limit.
+        self.assertEqual(value['summary'], 'CX 96%')
+        self.assertEqual(value['barEntries'], [{'provider': 'codex', 'tag': 'CX', 'text': '96%'}])
+        # A limit without a reported reset has no reset text, as in the app's own views.
+        (self.root / 'state.json').write_text(json.dumps({
+            'usage': {'identity': {'loginMethod': 'Synthetic enterprise without reset'},
+                      'providerCost': {'period': 'Monthly credit limit', 'currencyCode': 'Credits',
+                                       'used': 38.15399694442749, 'limit': 1000}}}))
+        self.client('--refresh')
+        value = self.wait_for(lambda value: value.get('entries') and not value['busy']
+                              and value['entries'][0].get('plan') == 'Synthetic enterprise without reset')
+        self.assertEqual(value['entries'][0]['limit']['resetText'], '')
+
     def test_snapshot_redacts_provider_labels_even_when_identity_is_visible(self):
         (self.root / 'state.json').write_text(json.dumps({
             'usage': {'identity': {'loginMethod': 'Max private@example.com'},
@@ -225,6 +300,49 @@ else:
         value = self.wait_for(lambda value: bool(value.get('spending')) and not value['costBusy'])
         self.assertEqual(value['costError'], '')
         self.assertEqual(value['spending'][0]['month'], 12)
+
+    def test_manual_spending_refresh_continues_partial_codex_history(self):
+        state = self.root / 'state.json'
+        state.write_text('{"partialCost":true,"costMonth":4,"claudeCostError":true}')
+        self.client('--snapshot', '--with-spending')
+        initial = self.wait_for(lambda value: value.get('spending') and not value['costBusy'])
+        self.assertFalse(initial.get('costRetryPending'))
+
+        self.client('--refresh')
+        partial = self.wait_for(lambda value: value.get('spending') and value['spending'][0]['month'] == 4
+                                and not value['costBusy'] and value.get('costRetryPending'))
+        self.assertEqual(partial['costError'], '')
+        self.assertEqual(partial['spending'][1]['error'], 'Local cost history unavailable')
+
+        state.write_text('{"costMonth":12}')
+        finished = self.wait_for(lambda value: value.get('spending') and value['spending'][0]['month'] == 12
+                                 and not value['costBusy'], timeout=75)
+        self.assertFalse(finished['costRetryPending'])
+        calls = [json.loads(line)['args'] for line in (self.root / 'calls.jsonl').read_text().splitlines()]
+        self.assertEqual([args for args in calls if args[0] == 'cost'],
+                         [['cost', '--provider', 'both', '--format', 'json', '--days', '30']] * 3)
+
+    def test_spending_continuations_stop_after_three_retries(self):
+        (self.root / 'state.json').write_text('{"partialCost":true,"costMonth":4}')
+        self.client('--refresh')
+        self.wait_for(lambda value: value.get('costRetryPending') and not value['costBusy'])
+        value = self.wait_for(lambda value: not value['costRetryPending'] and not value['costBusy'], timeout=195)
+        self.assertEqual(value['spending'][0]['month'], 4)
+        calls = [json.loads(line)['args'] for line in (self.root / 'calls.jsonl').read_text().splitlines()]
+        self.assertEqual(sum(args[0] == 'cost' for args in calls), 4)
+        self.client('--refresh')
+        self.wait_for(lambda value: value['costRetryPending'] and not value['costBusy'])
+
+    def test_query_changes_cancel_spending_continuations(self):
+        (self.root / 'state.json').write_text('{"partialCost":true,"costMonth":4}')
+        self.client('--refresh')
+        self.wait_for(lambda value: value.get('costRetryPending') and not value['costBusy'])
+        self.assertTrue(self.client('--configure', '{"showCosts":false}')['ok'])
+        self.assertFalse(self.client('--snapshot')['costRetryPending'])
+        self.assertTrue(self.client('--configure', '{"showCosts":true}')['ok'])
+        self.client('--snapshot', '--with-spending')
+        value = self.wait_for(lambda value: value.get('spending') and not value['costBusy'])
+        self.assertFalse(value['costRetryPending'])
 
     def test_bar_detail_caps_and_pace_are_independent_preferences(self):
         usage = {'primary': {'usedPercent': 63, 'windowMinutes': 300, 'resetsAt': '2030-01-01T05:00:00Z'},

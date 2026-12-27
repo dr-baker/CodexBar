@@ -1,15 +1,12 @@
+import CoreFoundation
 import Foundation
 
 enum GrokProductUsageDetails {
     static func sections(for products: [GrokProductUsage]) -> [ProviderDetailSection] {
-        let rows = products.enumerated()
-            .filter { $0.element.usedPercent.isFinite && $0.element.usedPercent > 0 }
-            .sorted {
-                $0.element.usedPercent == $1.element.usedPercent
-                    ? $0.offset < $1.offset
-                    : $0.element.usedPercent > $1.element.usedPercent
-            }
-            .map { _, usage in
+        let rows = products
+            .filter { $0.usedPercent.isFinite && $0.usedPercent > 0 }
+            .sorted { $0.usedPercent > $1.usedPercent }
+            .map { usage in
                 let product = usage.product.trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = switch product {
                 case "GrokBuild": "Grok Build"
@@ -30,33 +27,12 @@ enum GrokProductUsageDetails {
 
 public struct GrokUsageSnapshot: Sendable {
     public let billing: GrokBillingResponse?
-    public let webBilling: GrokWebBillingSnapshot?
+    public internal(set) var webBilling: GrokWebBillingSnapshot?
     public let credentials: GrokCredentials?
     public let localSummary: GrokLocalSessionSummary?
-    public let cliVersion: String?
-    public let diagnostic: String?
     public let updatedAt: Date
-    public let subscriptionTier: String?
-
-    public init(
-        billing: GrokBillingResponse?,
-        webBilling: GrokWebBillingSnapshot? = nil,
-        credentials: GrokCredentials?,
-        localSummary: GrokLocalSessionSummary?,
-        cliVersion: String?,
-        updatedAt: Date,
-        diagnostic: String? = nil,
-        subscriptionTier: String? = nil)
-    {
-        self.billing = billing
-        self.webBilling = webBilling
-        self.credentials = credentials
-        self.localSummary = localSummary
-        self.cliVersion = cliVersion
-        self.diagnostic = diagnostic
-        self.updatedAt = updatedAt
-        self.subscriptionTier = subscriptionTier
-    }
+    public internal(set) var diagnostic: String?
+    public internal(set) var subscriptionTier: String?
 
     public func toUsageSnapshot() -> UsageSnapshot {
         // Primary window: credit usage (against included limit) from the CLI RPC,
@@ -132,13 +108,12 @@ public struct GrokStatusProbe: Sendable {
     public static func detectVersion(env: [String: String] = ProcessInfo.processInfo.environment)
         -> String?
     {
-        guard let binary = BinaryLocator.resolveGrokBinary(env: env) else { return nil }
-        guard
-            let output = ProviderVersionDetector.run(
-                path: binary,
-                args: ["--version"],
-                environment: env,
-                mergeStandardError: true)
+        guard let binary = BinaryLocator.resolve(.grokCLI, env: env),
+              let output = ProviderVersionDetector.run(
+                  path: binary,
+                  args: ["--version"],
+                  environment: env,
+                  mergeStandardError: true)
         else { return nil }
         // Output is like "grok 0.1.210 (8b63e9068c)" — strip the leading "grok " so
         // callers can prefix the CLI name themselves without duplicating it.
@@ -150,8 +125,9 @@ public struct GrokStatusProbe: Sendable {
         return withoutPrefix.isEmpty ? nil : withoutPrefix
     }
 
-    public func fetch(env: [String: String] = ProcessInfo.processInfo.environment) async throws
-        -> GrokUsageSnapshot
+    public func fetch(
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        allowUsageCommandFallback: Bool = true) async throws -> GrokUsageSnapshot
     {
         // Credentials are optional: we still show identity-less state if the user
         // hasn't logged in, with a clear hint via the RPC error.
@@ -174,6 +150,17 @@ public struct GrokStatusProbe: Sendable {
             rpcError = error
         }
 
+        // The unified CLI dropped `_x.ai/billing`. `grok usage` still reports the quota and
+        // owns its authentication; CodexBar does not write auth.json.
+        if allowUsageCommandFallback, billingAttempted, billing == nil, webBilling == nil,
+           credentials?.isTeamPrincipal != true,
+           Self.isBillingMethodUnavailable(rpcError),
+           let commandUsage = try await Self.usageCommandSnapshot(env: env)
+        {
+            webBilling = commandUsage
+            rpcError = nil
+        }
+
         // ACP wallet-only success needs the same bounded quota enrichment as the proxy.
         if let credits = webBilling, let credentials, !credentials.isExpired {
             webBilling = try await GrokOAuthFetchStrategy.resolvingUnknownUsage(
@@ -190,7 +177,6 @@ public struct GrokStatusProbe: Sendable {
         }
 
         let localSummary = try await self.localSummary(env)
-        let cliVersion = Self.detectVersion(env: env)
         // Preserve the original eligibility checkpoint after potentially slow local work.
         if isIdentityOnly, !self.identityOnlyFallback(credentials, billingAttempted, rpcError) {
             throw rpcError ?? GrokRPCError.notAuthenticated
@@ -206,7 +192,6 @@ public struct GrokStatusProbe: Sendable {
                 billing: billing,
                 webBilling: webBilling),
             localSummary: localSummary,
-            cliVersion: cliVersion,
             updatedAt: Date(),
             diagnostic: isIdentityOnly ? Self.teamUsageUnavailableMessage : nil,
             subscriptionTier: subscriptionTier)
@@ -215,7 +200,6 @@ public struct GrokStatusProbe: Sendable {
     static func identityOnlySnapshot(
         credentials: GrokCredentials,
         localSummary: GrokLocalSessionSummary?,
-        cliVersion: String?,
         updatedAt: Date = .init(),
         subscriptionTier: String? = nil) -> GrokUsageSnapshot
     {
@@ -224,7 +208,6 @@ public struct GrokStatusProbe: Sendable {
             webBilling: nil,
             credentials: credentials,
             localSummary: localSummary,
-            cliVersion: cliVersion,
             updatedAt: updatedAt,
             diagnostic: GrokStatusProbe.teamUsageUnavailableMessage,
             subscriptionTier: subscriptionTier)
@@ -260,6 +243,41 @@ public struct GrokStatusProbe: Sendable {
         }
     }
 
+    /// Parses `grok usage --json` after ACP billing returns `-32601`.
+    /// A weekly period is explicit, so the window is 10080 minutes rather than inferred from the reset.
+    /// Unknown periods keep only a reported reset; invalid or partial output preserves the RPC error.
+    static func usageCommandSnapshot(env: [String: String]) async throws -> GrokWebBillingSnapshot? {
+        guard let binary = BinaryLocator.resolve(.grokCLI, env: env) else { return nil }
+        let result = try? await SubprocessRunner.run(
+            binary: binary,
+            arguments: ["usage", "--json"],
+            environment: env,
+            timeout: 15,
+            maxOutputBytes: 128 * 1024,
+            standardInput: FileHandle.nullDevice,
+            label: "grok-usage")
+        try Task.checkCancellation()
+        guard let data = result?.stdout.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        if json["status"] as? String == "modelEndpoint" { throw GrokRPCError.modelEndpoint }
+        guard json["status"] as? String == "ok",
+              let partialFailure = json["partialFailure"], partialFailure is NSNull,
+              let number = json["usedPercent"] as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite,
+              (0...100).contains(number.doubleValue)
+        else { return nil }
+
+        let percent = number.doubleValue
+        let period = (json["period"] as? String)?.lowercased()
+        return GrokWebBillingSnapshot(
+            usedPercent: percent,
+            resetsAt: ISO8601DateParser.parse(json["resetsAt"] as? String),
+            windowMinutes: period == "weekly" ? 7 * 24 * 60 : nil,
+            subscriptionTier: GrokPlan.displayName(from: json["plan"] as? String))
+    }
+
     static func isBillingMethodUnavailable(_ error: Error?) -> Bool {
         guard let error,
               case let GrokRPCError.requestFailed(_, code) = error
@@ -292,17 +310,5 @@ public struct GrokStatusProbe: Sendable {
         // If remote usage succeeded, xAI accepted auth and the local
         // identity is still useful even when the persisted expires_at is stale.
         credentials.flatMap { billing != nil || webBilling != nil || !$0.isExpired ? $0 : nil }
-    }
-
-    static func shouldSurfaceRemoteAuthError(_ error: Error?) -> Bool {
-        guard let error = error as? GrokWebBillingError else { return false }
-        switch error {
-        case let .requestFailed(status, _):
-            return status == 401 || status == 403
-        case let .rpcFailed(status, _):
-            return status == 16
-        case .missingCredentials, .emptyResponse, .invalidResponse, .teamUsageUnsupported, .parseFailed:
-            return false
-        }
     }
 }

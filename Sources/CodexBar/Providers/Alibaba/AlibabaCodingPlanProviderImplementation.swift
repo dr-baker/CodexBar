@@ -12,17 +12,8 @@ struct AlibabaCodingPlanProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.alibabaCodingPlanAPIToken
-        _ = settings.alibabaCodingPlanCookieSource
-        _ = settings.alibabaCodingPlanCookieHeader
-        _ = settings.alibabaCodingPlanAPIRegion
-    }
-
-    @MainActor
     func settingsSnapshot(context: ProviderSettingsSnapshotContext) -> ProviderSettingsSnapshotContribution? {
-        _ = context
-        return .alibaba(context.settings.alibabaCodingPlanSettingsSnapshot())
+        .alibaba(context.settings.alibabaCodingPlanSettingsSnapshot())
     }
 
     @MainActor
@@ -37,7 +28,7 @@ struct AlibabaCodingPlanProviderImplementation: ProviderImplementation {
                 id: "alibaba-coding-plan-cookie-source",
                 context: context,
                 source: \.alibabaCodingPlanCookieSource,
-                allowsOff: false,
+                allowsOff: true,
                 subtitles: {
                     .init(
                         auto: L("Automatic imports browser cookies from Model Studio/Bailian."),
@@ -45,7 +36,9 @@ struct AlibabaCodingPlanProviderImplementation: ProviderImplementation {
                         off: L("%@ cookies are disabled.", "Alibaba"))
                 },
                 trailingText: {
-                    ProviderCookieSourceUI.cachedTrailingText(provider: .alibaba)
+                    ProviderCookieSourceUI.cachedTrailingText(
+                        provider: .alibaba,
+                        scope: context.settings.alibabaCodingPlanAPIRegion.cookieCacheScope)
                 }),
             ProviderSettingsPickerDescriptor(
                 id: "alibaba-coding-plan-region",

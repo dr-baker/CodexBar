@@ -23,14 +23,7 @@ final class StatusMenuSwitcherWarmupTests: XCTestCase {
         settings.mergeIcons = true
         settings.selectedMenuProvider = selectedProvider.instanceID
         settings.mergedMenuLastSelectedWasOverview = false
-        let registry = ProviderRegistry.shared
-        for provider in UsageProvider.allCases {
-            guard let metadata = registry.metadata[provider] else { continue }
-            settings.setProviderEnabled(
-                provider: provider,
-                metadata: metadata,
-                enabled: [.claude, .codex, .grok].contains(provider))
-        }
+        enableTestProviders([.claude, .codex, .grok], settings: settings)
 
         let fetcher = UsageFetcher()
         let store = UsageStore(fetcher: fetcher, browserDetection: BrowserDetection(cacheTTL: 0), settings: settings)
@@ -44,6 +37,23 @@ final class StatusMenuSwitcherWarmupTests: XCTestCase {
         let menu = controller.makeMenu()
         controller.menuWillOpen(menu)
         return (controller, menu)
+    }
+
+    func test_preparedMergedMenuWarmsSiblingsWhenTrackingStarts() {
+        let (controller, initial) = self.makeController()
+        controller.menuDidClose(initial)
+        let menu = controller.makeMenu()
+        controller.mergedMenu = menu
+        controller.menuRefreshEnabledOverrideForTesting = true
+        defer {
+            controller.menuDidClose(menu)
+            controller.releaseStatusItemsForTesting()
+        }
+        controller.menuNeedsUpdate(menu)
+        XCTAssertFalse(controller.menuNeedsRefresh(menu))
+        XCTAssertNil(controller.mergedSwitcherWarmupTimer)
+        controller.menuWillOpen(menu)
+        XCTAssertTrue(controller.mergedSwitcherWarmupTimer?.isValid == true)
     }
 
     func test_warmupCachesSiblingSelections() {
@@ -88,10 +98,13 @@ final class StatusMenuSwitcherWarmupTests: XCTestCase {
         defer { controller.releaseStatusItemsForTesting() }
 
         controller.warmMergedSwitcherSiblingContent(in: menu)
+        // An evicted width entry makes a redundant width pass observable.
+        controller.measuredStandardMenuWidthCache.removeAll()
         let firstItems = controller.mergedSwitcherContentCaches[ObjectIdentifier(menu)]?
             .mapValues { $0.items }
 
         controller.warmMergedSwitcherSiblingContent(in: menu)
+        XCTAssertTrue(controller.measuredStandardMenuWidthCache.isEmpty)
         let secondItems = controller.mergedSwitcherContentCaches[ObjectIdentifier(menu)]?
             .mapValues { $0.items }
 

@@ -94,58 +94,40 @@ struct DarwinProcessEnumeratorTests {
         #expect(DarwinProcessEnumerator.parseProcArgs2Arguments(data) == nil)
     }
 
-    @Test
-    func `antigravity candidate paths cover known executable shapes`() {
-        let paths = [
-            "/Applications/Antigravity.app/Contents/Resources/bin/language_server_macos_arm",
-            "/opt/editor/extensions/antigravity/bin/language_server",
-            "/usr/local/bin/agy",
-            "~/.antigravity/x/antigravity-cli",
-            "language_server",
-        ]
-
-        for path in paths {
-            #expect(DarwinProcessEnumerator.isAntigravityCandidatePath(path))
-        }
-    }
-
-    @Test
-    func `antigravity candidate paths reject unrelated executables`() {
-        let paths = [
-            "/bin/ps",
-            "/Applications/Xcode.app/Contents/MacOS/Xcode",
-            "/opt/gravity/bin/tool",
-        ]
-
-        for path in paths {
-            #expect(!DarwinProcessEnumerator.isAntigravityCandidatePath(path))
-        }
-    }
-
-    @Test
-    func `antigravity candidate prefilter is a superset of classifier fixtures`() {
-        let fixtures = [
-            (
-                "/Applications/Antigravity.app/Contents/Resources/bin/language_server --csrf_token token",
-                "/Applications/Antigravity.app/Contents/Resources/bin/language_server"),
-            (
-                "/Applications/Google Antigravity.app/Contents/Resources/bin/language-server --csrf_token token",
-                "/Applications/Google Antigravity.app/Contents/Resources/bin/language-server"),
-            (
-                "/Users/test/.local/bin/agy -p hello",
-                "/Users/test/.local/bin/agy"),
-            (
-                "node /Users/test/.gemini/antigravity-cli/build/mcp-server.cjs --app_data_dir antigravity",
-                "node"),
-        ]
-
-        for fixture in fixtures {
-            #expect(AntigravityStatusProbe.antigravityProcessKind(fixture.0) != nil)
-            #expect(DarwinProcessEnumerator.isAntigravityCandidatePath(fixture.1))
-        }
-    }
-
     #if canImport(Darwin)
+    @Test
+    func `Pi discovery builds records only for candidates and rereads a changed command`() {
+        var reads = 0
+        var records: [AgentProcessRecord] = []
+        for arguments in [["node", "task"], ["bun", "/opt/omp"], ["pi"], ["node", "task"]] {
+            let record = LocalAgentSessionScanner.darwinProcessRecord(
+                pid: 4242,
+                piOnly: true,
+                bsdInfo: { _ in (ppid: 1, startTime: .distantPast) },
+                processArguments: { _ in
+                    reads += 1
+                    return Self.procArgsData(arguments: arguments, environment: ["OMP_PROFILE=work"])
+                },
+                executablePath: { _ in
+                    Issue.record("Readable argv must not fall back to the executable path")
+                    return nil
+                })
+            if let record { records.append(record) }
+        }
+        #expect(reads == 4)
+        #expect(records.map(\.command) == ["bun /opt/omp", "pi"])
+        #expect(records.allSatisfy { $0.piSelectorEnvironment == ["OMP_PROFILE": "work"] })
+
+        let fallback = LocalAgentSessionScanner.darwinProcessRecord(
+            pid: 4242,
+            piOnly: true,
+            bsdInfo: { _ in (ppid: 1, startTime: .distantPast) },
+            processArguments: { _ in nil },
+            executablePath: { _ in "/opt/pi" })
+        #expect(fallback?.command == "/opt/pi")
+        #expect(fallback?.piSelectorEnvironment == nil)
+    }
+
     @Test
     func `filtered process enumeration includes this user and process group`() {
         #expect(DarwinProcessEnumerator.allPIDs(type: UInt32(PROC_UID_ONLY), typeInfo: getuid()).contains(getpid()))
@@ -163,9 +145,9 @@ struct DarwinProcessEnumeratorTests {
     }
 
     @Test
-    func `self command line contains executable basename`() throws {
+    func `self arguments start with the executable`() throws {
         let path = try #require(DarwinProcessEnumerator.executablePath(pid: getpid()))
-        let command = try #require(DarwinProcessEnumerator.commandLine(pid: getpid()))
+        let command = try #require(DarwinProcessEnumerator.arguments(pid: getpid())?.first)
 
         #expect(command.contains(URL(fileURLWithPath: path).lastPathComponent))
     }
@@ -190,20 +172,12 @@ struct DarwinProcessEnumeratorTests {
     }
 
     @Test
-    func `self listening tcp ports include an open loopback listener`() throws {
-        let listener = try Self.openLoopbackListener()
-        defer { close(listener.fileDescriptor) }
-
-        #expect(DarwinProcessEnumerator.listeningTCPPorts(pid: getpid()).contains(listener.port))
-    }
-
-    @Test
     func `darwin process record keeps agent argv when the executable was deleted`() throws {
         // proc_pidpath returns ENOENT after an updater removes the package directory of a running binary.
         let record = try #require(LocalAgentSessionScanner.darwinProcessRecord(
             pid: 4242,
             bsdInfo: { _ in (ppid: 1, startTime: Date(timeIntervalSince1970: 1_700_000_000)) },
-            processArguments: { _ in (arguments: ["claude"], piSelectorEnvironment: nil) },
+            processArguments: { _ in Self.procArgsData(arguments: ["claude"]) },
             executablePath: { _ in nil }))
 
         #expect(record.command == "claude")

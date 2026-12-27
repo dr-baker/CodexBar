@@ -5,94 +5,50 @@ import FoundationNetworking
 #endif
 
 enum MiMoCookieHeader {
-    static let requiredCookieNames: Set<String> = [
-        "api-platform_serviceToken",
-        "userId",
-    ]
-    static let knownCookieNames: Set<String> = requiredCookieNames.union([
-        "api-platform_ph",
-        "api-platform_slh",
-    ])
+    private static let requiredNames: Set<String> = ["mimo-mi-st_serviceToken", "userId"]
+    private static let knownNames = requiredNames.union(["mimo-mi-st_ph", "mimo-mi-st_slh"])
 
     static func normalizedHeader(from raw: String?) -> String? {
-        guard let normalized = CookieHeaderNormalizer.normalize(raw) else { return nil }
-        let pairs = CookieHeaderNormalizer.pairs(from: normalized)
-        guard !pairs.isEmpty else { return nil }
-
-        var byName: [String: String] = [:]
-        for pair in pairs {
-            let name = pair.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard self.knownCookieNames.contains(name), !value.isEmpty else { continue }
-            byName[name] = value
+        var values: [String: String] = [:]
+        for (name, value) in CookieHeaderNormalizer.pairs(from: raw ?? "") {
+            guard self.knownNames.contains(name), !value.isEmpty else { continue }
+            if let existing = values[name], existing != value { return nil }
+            values[name] = value
         }
+        return self.header(values)
+    }
 
-        guard self.requiredCookieNames.isSubset(of: Set(byName.keys)) else { return nil }
-        return byName.keys.sorted().compactMap { name in
-            guard let value = byName[name] else { return nil }
-            return "\(name)=\(value)"
-        }.joined(separator: "; ")
+    static func matches(name: String, domain: String) -> Bool {
+        guard self.knownNames.contains(name) else { return false }
+        let host = domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return host == (name == "userId" ? "mi.com" : "mimo.mi.com")
     }
 
     static func header(from cookies: [HTTPCookie]) -> String? {
-        let requestURL = URL(string: "https://platform.xiaomimimo.com/api/v1/balance")!
+        let path = "/api/v1/balance"
+        let now = Date()
         var byName: [String: HTTPCookie] = [:]
         for cookie in cookies {
-            guard self.knownCookieNames.contains(cookie.name) else { continue }
-            guard !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            if let expiry = cookie.expiresDate, expiry < Date() { continue }
-            guard Self.matchesRequestURL(cookie: cookie, url: requestURL) else { continue }
-
-            if let existing = byName[cookie.name] {
-                if Self.cookieSortKey(for: cookie) >= Self.cookieSortKey(for: existing) {
-                    byName[cookie.name] = cookie
-                }
-            } else {
-                byName[cookie.name] = cookie
+            guard self.matches(name: cookie.name, domain: cookie.domain),
+                  !cookie.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (cookie.expiresDate ?? .distantFuture) > now else { continue }
+            let prefix = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
+            guard path == cookie.path || path.hasPrefix(prefix) else { continue }
+            if let existing = byName[cookie.name], self.cookieSortKey(for: existing) > self.cookieSortKey(for: cookie) {
+                continue
             }
+            byName[cookie.name] = cookie
         }
-
-        guard self.requiredCookieNames.isSubset(of: Set(byName.keys)) else { return nil }
-        return byName.keys.sorted().compactMap { name in
-            guard let cookie = byName[name] else { return nil }
-            return "\(cookie.name)=\(cookie.value)"
-        }.joined(separator: "; ")
+        return self.header(byName.mapValues(\.value))
     }
 
-    private static func matchesRequestURL(cookie: HTTPCookie, url: URL) -> Bool {
-        guard let host = url.host else { return false }
-        let normalizedDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        guard !normalizedDomain.isEmpty else { return false }
-        guard host == normalizedDomain || host.hasSuffix(".\(normalizedDomain)") else { return false }
-
-        let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
-        let requestPath = url.path.isEmpty ? "/" : url.path
-        if requestPath == cookiePath {
-            return true
-        }
-        guard requestPath.hasPrefix(cookiePath) else { return false }
-        guard cookiePath != "/" else { return true }
-        if cookiePath.hasSuffix("/") {
-            return true
-        }
-        guard
-            let boundaryIndex = requestPath.index(
-                cookiePath.startIndex,
-                offsetBy: cookiePath.count,
-                limitedBy: requestPath.endIndex),
-            boundaryIndex < requestPath.endIndex
-        else {
-            return true
-        }
-        return requestPath[boundaryIndex] == "/"
+    private static func header(_ values: [String: String]) -> String? {
+        guard self.requiredNames.isSubset(of: values.keys) else { return nil }
+        return values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
     }
 
-    private static func cookieSortKey(for cookie: HTTPCookie) -> (Int, Int, Date) {
-        let pathLength = cookie.path.count
-        let normalizedDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        let domainLength = normalizedDomain.count
-        let expiry = cookie.expiresDate ?? .distantPast
-        return (pathLength, domainLength, expiry)
+    private static func cookieSortKey(for cookie: HTTPCookie) -> (Int, Date) {
+        (cookie.path.count, cookie.expiresDate ?? .distantPast)
     }
 }
 
@@ -105,10 +61,9 @@ private let miMoCookieImportOrder: BrowserCookieImportOrder =
 public enum MiMoCookieImporter {
     private static let log = CodexBarLog.logger(LogCategories.provider(.mimo, scope: "cookie"))
     private static let cookieClient = BrowserCookieClient()
-    private static let cookieDomains = [
-        "platform.xiaomimimo.com",
-        "xiaomimimo.com",
-    ]
+    static var cookieQuery: BrowserCookieQuery {
+        BrowserCookieQuery(domains: ["mimo.mi.com", "mi.com"], domainMatch: .exact)
+    }
 
     public struct SessionInfo: Sendable {
         public let cookieHeader: String
@@ -133,15 +88,6 @@ public enum MiMoCookieImporter {
 
     static func withImportSessionsOverrideForTesting<T>(
         _ override: ((BrowserDetection, ((String) -> Void)?) throws -> [SessionInfo])?,
-        operation: () throws -> T) rethrows -> T
-    {
-        try self.$taskImportSessionsOverrideStore.withValue(override.map(ImportSessionsOverrideStore.init)) {
-            try operation()
-        }
-    }
-
-    static func withImportSessionsOverrideForTesting<T>(
-        _ override: ((BrowserDetection, ((String) -> Void)?) throws -> [SessionInfo])?,
         operation: () async throws -> T) async rethrows -> T
     {
         try await self.$taskImportSessionsOverrideStore.withValue(override.map(ImportSessionsOverrideStore.init)) {
@@ -149,13 +95,6 @@ public enum MiMoCookieImporter {
         }
     }
     #endif
-
-    public static func importSessions(
-        browserDetection: BrowserDetection,
-        logger: ((String) -> Void)? = nil) throws -> [SessionInfo]
-    {
-        try Array(self.sessionCandidates(browserDetection: browserDetection, logger: logger))
-    }
 
     static func sessionCandidates(
         browserDetection: BrowserDetection,
@@ -185,7 +124,7 @@ public enum MiMoCookieImporter {
             Self.log.debug("\(msg)")
         }
         var accessDeniedHints: [String] = []
-        let query = BrowserCookieQuery(domains: self.cookieDomains)
+        let query = self.cookieQuery
         let installed = miMoCookieImportOrder.lazyCookieImportCandidates(using: browserDetection)
         log("Cookie import order: \(miMoCookieImportOrder.map(\.displayName).joined(separator: ", "))")
         return try BrowserCookieImportSupport.collectSessions(
@@ -231,53 +170,29 @@ public enum MiMoCookieImporter {
         var orderedProfileIDs = sources.map(\.store.profile.id)
 
         for store in stores where store.browser == browser {
+            // Persisted cookies stay as they are unless session restore holds a complete login.
+            guard let profileDirectory = store.databaseURL?.deletingLastPathComponent(),
+                  case let .loaded(sessionRecords) = MiMoFirefoxSessionCookieImporter.load(
+                      profileDirectory: profileDirectory,
+                      logger: logger),
+                  MiMoCookieHeader.header(from: BrowserCookieClient.makeHTTPCookies(
+                      sessionRecords,
+                      origin: .domainBased)) != nil
+            else { continue }
+
             let profileID = store.profile.id
-            let source = resolvedByProfileID[profileID] ?? BrowserCookieStoreRecords(store: store, records: [])
-            guard let profileDirectory = store.databaseURL?.deletingLastPathComponent() else { continue }
-            let loadOutcome = MiMoFirefoxSessionCookieImporter.load(
-                profileDirectory: profileDirectory,
-                logger: logger)
-            let sessionRecords: [BrowserCookieRecord]
-            switch loadOutcome {
-            case let .loaded(records):
-                sessionRecords = records
-            case .unavailable, .resourceLimited:
-                if resolvedByProfileID[profileID] == nil {
-                    continue
-                }
-                resolvedByProfileID[profileID] = source
-                continue
-            }
-            let sessionCookies = BrowserCookieClient.makeHTTPCookies(sessionRecords, origin: .domainBased)
-            guard MiMoCookieHeader.header(from: sessionCookies) != nil else {
-                if resolvedByProfileID[profileID] == nil {
-                    continue
-                }
-                resolvedByProfileID[profileID] = source
-                continue
-            }
-
-            logger?(
-                "\(source.label): recovered \(sessionRecords.count) MiMo session cookie(s) " +
-                    "from Firefox session restore")
-            resolvedByProfileID[profileID] = BrowserCookieStoreRecords(
-                store: source.store,
+            let recovered = BrowserCookieStoreRecords(
+                store: resolvedByProfileID[profileID]?.store ?? store,
                 records: sessionRecords)
-
-            if !orderedProfileIDs.contains(profileID) {
+            logger?(
+                "\(recovered.label): recovered \(sessionRecords.count) MiMo session cookie(s) " +
+                    "from Firefox session restore")
+            if resolvedByProfileID.updateValue(recovered, forKey: profileID) == nil {
                 orderedProfileIDs.append(profileID)
             }
         }
 
         return orderedProfileIDs.compactMap { resolvedByProfileID[$0] }
-    }
-
-    public static func hasSession(
-        browserDetection: BrowserDetection,
-        logger: ((String) -> Void)? = nil) -> Bool
-    {
-        (try? self.sessionCandidates(browserDetection: browserDetection, logger: logger).contains(where: { _ in true }))
-            ?? false
     }
 
     static func sessionInfos(
@@ -287,13 +202,15 @@ public enum MiMoCookieImporter {
         var sessions: [SessionInfo] = []
         for profile in BrowserCookieProfiles.merge(sources) {
             let label = profile.label
-            let mergedRecords = profile.records
+            // HTTPCookie conversion loses host-only scope. Only a domain cookie can reach MiMo from mi.com.
+            let mergedRecords = profile.records.filter { $0.name != "userId" || $0.scope == .domain }
             guard !mergedRecords.isEmpty else { continue }
             let cookies = BrowserCookieClient.makeHTTPCookies(mergedRecords, origin: origin)
             guard let cookieHeader = MiMoCookieHeader.header(from: cookies) else {
                 let cookieNames = mergedRecords.map(\.name).joined(separator: ", ")
                 let message = "\(label): \(mergedRecords.count) cookie(s) (\(cookieNames))"
-                Self.log.debug("\(message) - missing required [api-platform_serviceToken, userId]")
+                Self.log.debug(
+                    "\(message) - missing required [mimo-mi-st_serviceToken, userId]")
                 continue
             }
             sessions.append(SessionInfo(cookieHeader: cookieHeader, sourceLabel: label))
@@ -354,17 +271,6 @@ enum MiMoFirefoxSessionCookieImporter {
     ]
     private static let mozillaLZ4Magic = Data([0x6D, 0x6F, 0x7A, 0x4C, 0x7A, 0x34, 0x30, 0x00])
 
-    static func records(
-        profileDirectory: URL,
-        now: Date = Date(),
-        logger: ((String) -> Void)? = nil) -> [BrowserCookieRecord]
-    {
-        switch self.load(profileDirectory: profileDirectory, now: now, logger: logger) {
-        case let .loaded(records): records
-        case .unavailable, .resourceLimited: []
-        }
-    }
-
     static func load(
         profileDirectory: URL,
         now: Date = Date(),
@@ -421,12 +327,7 @@ enum MiMoFirefoxSessionCookieImporter {
             profileDirectory: profileDirectory,
             upgradeFiles: upgradeFiles)
 
-        var seen = Set<String>()
-        return files.filter { file in
-            guard FileManager.default.fileExists(atPath: file.path), !seen.contains(file.path) else { return false }
-            seen.insert(file.path)
-            return true
-        }
+        return files.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     static func orderedSessionRestoreFileCandidates(
@@ -496,35 +397,38 @@ enum MiMoFirefoxSessionCookieImporter {
 
     private static func cookieRecord(from dictionary: [String: Any], now: Date) -> BrowserCookieRecord? {
         guard let name = dictionary["name"] as? String,
-              MiMoCookieHeader.knownCookieNames.contains(name),
+              let host = (dictionary["host"] as? String) ?? (dictionary["domain"] as? String),
+              MiMoCookieHeader.matches(name: name, domain: host),
+              name != "userId" || host.hasPrefix("."),
               let value = dictionary["value"] as? String,
-              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let host = (dictionary["host"] as? String) ?? (dictionary["domain"] as? String)
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             return nil
         }
         guard self.hasDefaultOriginAttributes(dictionary) else { return nil }
 
         let domain = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        guard self.domainMatchesMiMo(domain) else { return nil }
 
         let expiry = self.expiryDate(from: dictionary["expires"] ?? dictionary["expiry"])
         if let expiry, expiry < now { return nil }
 
-        let path = self.cookiePath(from: dictionary)
+        let path = dictionary["path"] as? String ?? ""
         return BrowserCookieRecord(
             domain: domain,
             name: name,
-            path: path,
+            path: path.isEmpty ? "/" : path,
             value: value,
             expires: expiry,
             isSecure: dictionary["secure"] as? Bool ?? false,
-            isHTTPOnly: (dictionary["httponly"] as? Bool) ?? (dictionary["httpOnly"] as? Bool) ?? false)
+            isHTTPOnly: (dictionary["httponly"] as? Bool) ?? (dictionary["httpOnly"] as? Bool) ?? false,
+            scope: host.hasPrefix(".") ? .domain : .hostOnly)
     }
 
     private static func hasDefaultOriginAttributes(_ dictionary: [String: Any]) -> Bool {
         if let isPartitioned = dictionary["isPartitioned"] {
-            guard self.isBoolean(isPartitioned, equalTo: false) else { return false }
+            guard let number = isPartitioned as? NSNumber,
+                  CFGetTypeID(number) == CFBooleanGetTypeID(), !number.boolValue
+            else { return false }
         }
         guard let rawAttributes = dictionary["originAttributes"] else { return true }
         if let attributes = rawAttributes as? String {
@@ -552,41 +456,9 @@ enum MiMoFirefoxSessionCookieImporter {
         return number.int64Value == 0
     }
 
-    private static func isBoolean(_ value: Any, equalTo expected: Bool) -> Bool {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number) == CFBooleanGetTypeID()
-        else { return false }
-        return number.boolValue == expected
-    }
-
-    private static func cookiePath(from dictionary: [String: Any]) -> String {
-        guard let path = dictionary["path"] as? String, !path.isEmpty else {
-            return "/"
-        }
-        return path
-    }
-
-    private static func domainMatchesMiMo(_ domain: String) -> Bool {
-        let lowercased = domain.lowercased()
-        return lowercased == "xiaomimimo.com"
-            || lowercased == "platform.xiaomimimo.com"
-            || lowercased.hasSuffix(".xiaomimimo.com")
-    }
-
     private static func expiryDate(from value: Any?) -> Date? {
-        switch value {
-        case let int as Int:
-            guard int > 0 else { return nil }
-            return Date(timeIntervalSince1970: TimeInterval(int))
-        case let int64 as Int64:
-            guard int64 > 0 else { return nil }
-            return Date(timeIntervalSince1970: TimeInterval(int64))
-        case let double as Double:
-            guard double > 0 else { return nil }
-            return Date(timeIntervalSince1970: double)
-        default:
-            return nil
-        }
+        guard let seconds = value as? Double, seconds > 0 else { return nil }
+        return Date(timeIntervalSince1970: seconds)
     }
 
     private static func decodeLZ4Block(_ input: Data, maxOutputBytes: Int) throws -> Data {

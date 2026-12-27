@@ -1,7 +1,7 @@
-import CodexBarCore
 import Foundation
 import Testing
 @testable import CodexBar
+@testable import CodexBarCore
 
 @MainActor
 @Suite(.serialized)
@@ -45,9 +45,7 @@ struct ClaudeWebRecoveryMenuTests {
             augmentCookieStore: InMemoryCookieHeaderStore(),
             ampCookieStore: InMemoryCookieHeaderStore(),
             copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore(fileURL: root.appendingPathComponent("accounts.json")),
-            antigravityOAuthCredentialsStore: AntigravityOAuthCredentialsStore(
-                fileURL: root.appendingPathComponent("antigravity.json")),
+            tokenAccountStore: InMemoryTokenAccountStore(),
             keychainAccessPolicy: SettingsStoreKeychainAccessPolicy(
                 setDisabled: { _ in }, isExplicitlyDisabled: { false }),
             performInitialProviderDetection: false)
@@ -97,10 +95,11 @@ struct ClaudeWebRecoveryMenuTests {
         }
         settings.claudeUsageDataSource = source
         settings.claudeSwapShowSingleAccount = showSingleSwapAccount
+        settings.claudeCookieSource = cookieSource
+        // Selecting an account switches Automatic to Manual, so it has to come last.
         if selectedSessionKey {
             settings.addTokenAccount(provider: .claude, label: "Session", token: "sk-ant-session-token")
         }
-        settings.claudeCookieSource = cookieSource
         settings.claudeDesktopCookiesEnabled = desktopCookies
         let fetcher = UsageFetcher()
         let store = UsageStore(
@@ -136,7 +135,6 @@ struct ClaudeWebRecoveryMenuTests {
         return MenuDescriptor.build(
             provider: .claude,
             store: store,
-            settings: settings,
             account: AccountInfo(email: nil, plan: nil),
             updateReady: false)
             .sections
@@ -339,6 +337,27 @@ struct ClaudeWebRecoveryMenuTests {
         })
     }
 
+    @Test(arguments: [ClaudeUsageDataSource.auto, .oauth])
+    func `changed Claude Code credentials without read consent open Claude settings`(source: ClaudeUsageDataSource) {
+        let error = ClaudeOAuthUnreadableCredentialsError.credentialsChangedWithoutConsent(
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)).localizedDescription
+        let actions = self.actions(error: error, source: source)
+
+        #expect(actions.contains {
+            $0.0 == "Allow reading Claude Code's credentials in Settings…" &&
+                $0.1 == .providerSettings(.claude)
+        })
+    }
+
+    @Test
+    func `readable changed Claude Code credentials do not offer the consent setting`() {
+        let error = ClaudeOAuthCredentialsError.credentialsChanged(
+            Date(timeIntervalSince1970: 1_700_000_000)).localizedDescription
+        let actions = self.actions(error: error, source: .oauth)
+
+        #expect(!actions.contains { $0.0 == "Allow reading Claude Code's credentials in Settings…" })
+    }
+
     @Test
     func `auto source Cloudflare challenge opens Claude settings`() {
         let actions = self.actions(error: Self.cloudflareChallengeMessage, source: .auto)
@@ -392,9 +411,25 @@ struct ClaudeWebRecoveryMenuTests {
     }
 
     @Test
+    func `an unavailable web attempt does not hide an OAuth failure`() {
+        let actions = self.actions(
+            error: "OAuth refresh failed",
+            source: .auto,
+            attempts: [
+                ProviderFetchAttempt(
+                    strategyID: "claude.oauth",
+                    kind: .oauth,
+                    wasAvailable: true,
+                    errorDescription: "OAuth refresh failed"),
+                ProviderFetchAttempt(strategyID: "claude.web", kind: .web, wasAvailable: false, errorDescription: nil),
+            ])
+        #expect(!actions.contains { $0.0 == "Re-login at claude.ai" })
+    }
+
+    @Test
     func `unavailable web strategy shows relogin action`() {
         let actions = self.actions(
-            error: ProviderFetchError.noAvailableStrategy(.claude).localizedDescription,
+            error: "Localized unavailable source",
             source: .web,
             attempts: [
                 ProviderFetchAttempt(

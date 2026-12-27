@@ -5,13 +5,13 @@ import Testing
 struct CLICacheTests {
     @Test
     func `cache clear parses cookies provider flags`() throws {
-        let parser = CommandParser(signature: CodexBarCLI._cacheSignatureForTesting())
+        let parser = CommandParser(signature: CommandSignature.describe(CacheOptions()).flattened())
         let parsed = try parser.parse(arguments: ["--cookies", "--provider", "claude", "--json"])
 
         #expect(parsed.flags.contains("cookies"))
         #expect(parsed.flags.contains("jsonShortcut"))
         #expect(parsed.options["provider"] == ["claude"])
-        #expect(CodexBarCLI._decodeFormatForTesting(from: parsed) == .json)
+        #expect(CLIOutputPreferences.from(values: parsed).format == .json)
     }
 
     @Test
@@ -26,6 +26,7 @@ struct CLICacheTests {
     func `cache help documents provider as cookie scoped`() {
         let help = CodexBarCLI.cacheHelp(version: "0.0.0")
 
+        #expect(help.contains("Only readable Codex sessions can be reindexed, including compressed rollouts."))
         #expect(help.contains("--provider with --cookies"))
         #expect(help.contains("codexbar cache clear --cookies --provider claude"))
     }

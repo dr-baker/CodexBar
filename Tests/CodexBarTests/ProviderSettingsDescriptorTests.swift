@@ -489,34 +489,48 @@ struct ProviderSettingsDescriptorTests {
     }
 
     @Test
-    func `antigravity usage source picker clarifies local ide and agy`() throws {
+    func `antigravity offers CLI sign-in only for automatic usage`() async throws {
         let fixture = try self.makeSettingsFixture(suite: "ProviderSettingsDescriptorTests-antigravity-source")
-        let context = fixture.settingsContext(provider: .antigravity)
+        var logins = 0
+        let context = fixture.settingsContext(provider: .antigravity) { logins += 1 }
 
-        let pickers = AntigravityProviderImplementation().settingsPickers(context: context)
-        let usagePicker = try #require(pickers.first(where: { $0.id == "antigravity-usage-source" }))
+        let provider = AntigravityProviderImplementation()
+        let usagePicker = try #require(provider.settingsPickers(context: context).first)
 
-        #expect(usagePicker.options.map(\.title) == ["Auto", "Google OAuth", "Local API / agy CLI"])
-        #expect(usagePicker.subtitle ==
-            "Auto skips agy reports without account identity for selected or injected Google accounts. " +
-            "Try Local API / agy CLI to use the local app or agy's signed-in account, which may differ.")
+        #expect(usagePicker.options.map(\.title) == [
+            "Auto", "CLI statusLine (local snapshot)",
+        ])
+        #expect(usagePicker.id == "antigravity-usage-source")
+        #expect(usagePicker.subtitle.contains("agy usage --json"))
+        #expect(provider.supportsLoginFlow)
+        let row = try #require(provider.settingsActions(context: context).first)
+        let action = try #require(row.actions.first)
+        #expect(action.title == "Open Terminal")
+        #expect(row.subtitle.contains("agy login"))
+        let menu = ProviderMenuLoginContext(
+            provider: .antigravity,
+            store: fixture.store,
+            settings: fixture.settings,
+            hasAccount: false)
+        #expect(provider.loginMenuAction(context: menu)?.action == .switchAccount(.antigravity))
+        #expect(logins == 0)
+        await action.perform()
+        #expect(logins == 1)
+        fixture.settings.antigravityUsageDataSource = .statusline
+        #expect(provider.settingsActions(context: context).isEmpty)
+        #expect(provider.loginMenuAction(context: menu)?.action == .providerSettings(.antigravity))
+        await action.perform()
+        #expect(logins == 1)
+        fixture.settings.antigravityUsageDataSource = .auto
         if let directory = ProcessInfo.processInfo.environment["CODEXBAR_ANTIGRAVITY_GUIDANCE_PROOF_DIR"] {
-            let previous = ProviderSettingsPickerDescriptor(
-                id: usagePicker.id,
-                title: usagePicker.title,
-                subtitle: "Auto tries Antigravity app, agy CLI, then IDE; " +
-                    "OAuth follows for selected or signed-in accounts.",
-                binding: usagePicker.binding,
-                options: usagePicker.options,
-                isVisible: nil,
-                onChange: nil)
-            try self.captureAntigravitySourcePicker(previous, directory: directory + "/before")
-            try self.captureAntigravitySourcePicker(usagePicker, directory: directory + "/after")
+            try self.captureAntigravitySourcePicker(usagePicker, directory: directory + "/before")
+            try self.captureAntigravitySourcePicker(usagePicker, account: row, directory: directory + "/after")
         }
     }
 
     private func captureAntigravitySourcePicker(
         _ picker: ProviderSettingsPickerDescriptor,
+        account: ProviderSettingsActionsDescriptor? = nil,
         directory: String) throws
     {
         let environment = ProcessInfo.processInfo.environment
@@ -526,13 +540,13 @@ struct ProviderSettingsDescriptorTests {
         precondition(environment["CODEXBAR_ALLOW_TEST_KEYCHAIN_ACCESS"] != "1")
         let output = URL(fileURLWithPath: directory, isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let view = NSHostingView(rootView:
-            Form {
-                Section("Antigravity · synthetic settings") {
-                    ProviderSettingsPickerRowView(picker: picker)
-                }
-            }.formStyle(.grouped).frame(width: 740, height: 210))
-        view.frame = NSRect(x: 0, y: 0, width: 740, height: 210)
+        let view = NSHostingView(rootView: Form {
+            Section("Antigravity · synthetic settings") {
+                ProviderSettingsPickerRowView(picker: picker)
+                if let account { ProviderSettingsActionsRowView(descriptor: account) }
+            }
+        }.formStyle(.grouped).frame(width: 740, height: 270))
+        view.frame = NSRect(x: 0, y: 0, width: 740, height: 270)
         view.layoutSubtreeIfNeeded()
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -759,7 +773,7 @@ struct ProviderSettingsDescriptorTests {
         #expect(header.title == "Cookie header")
 
         let pane = ProvidersPane(settings: fixture.settings, store: fixture.store)
-        #expect(pane._test_tokenAccountDescriptor(for: .raycast) == nil)
+        #expect(pane.tokenAccountDescriptor(for: .raycast) == nil)
     }
 
     @Test
@@ -1161,7 +1175,7 @@ extension ProviderSettingsDescriptorTests {
         fixture.store.refreshingProviders.insert(.deepseek)
 
         let model = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .deepseek)
+            .store.menuCardModel(for: .deepseek, context: .settings)
 
         let balance = try #require(model.metrics.first)
         #expect(balance.title == "Balance")
@@ -1205,12 +1219,12 @@ extension ProviderSettingsDescriptorTests {
         #expect(fixture.store.snapshots[.deepseek] == nil)
         #expect(fixture.store.lastKnownResetSnapshots[.deepseek] == nil)
         let model = ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_menuCardModel(for: .deepseek)
+            .store.menuCardModel(for: .deepseek, context: .settings)
         #expect(model.metrics.first?.statusText == "$8.06 (Paid: $8.06 / Granted: $0.00)")
         #expect(model.inlineUsageDashboard == nil)
         #expect(model.usageNotes.isEmpty)
         #expect(!ProvidersPane(settings: fixture.settings, store: fixture.store)
-            ._test_providerSubtitle(.deepseek).contains("usage not fetched yet"))
+            .providerSubtitle(.deepseek).contains("usage not fetched yet"))
         let transitionPicker = try #require(DeepSeekProviderImplementation().settingsPickers(context: context).first)
         #expect(transitionPicker.options.map(\.id) == ["chrome:Default", "chrome:Profile 2"])
         #expect(!(transitionPicker.isEnabled?() ?? true))
@@ -1600,7 +1614,8 @@ extension ProviderSettingsDescriptorTests {
     func makeSettingsFixture(
         suite: String,
         resetConfig: Bool = true,
-        environmentBase: [String: String] = [:]) throws -> ProviderSettingsFixture
+        environmentBase: [String: String] = [:],
+        browserDetection: BrowserDetection = BrowserDetection(cacheTTL: 0)) throws -> ProviderSettingsFixture
     {
         let defaults = InMemoryUserDefaults()
         let settings = SettingsStore(
@@ -1623,7 +1638,7 @@ extension ProviderSettingsDescriptorTests {
             keychainAccessPolicy: .init(setDisabled: { _ in }, isExplicitlyDisabled: { false }))
         let store = UsageStore(
             fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
+            browserDetection: browserDetection,
             settings: settings,
             environmentBase: environmentBase)
         return ProviderSettingsFixture(settings: settings, store: store)
@@ -1654,15 +1669,6 @@ extension ProviderSettingsDescriptorTests {
                         state.statusByID.removeValue(forKey: id)
                     }
                 },
-                lastAppActiveRunAt: { id in state.lastRunAtByID[id] },
-                setLastAppActiveRunAt: { id, date in
-                    if let date {
-                        state.lastRunAtByID[id] = date
-                    } else {
-                        state.lastRunAtByID.removeValue(forKey: id)
-                    }
-                },
-                requestConfirmation: { _ in },
                 runLoginFlow: runLoginFlow)
         }
 
@@ -1678,6 +1684,5 @@ extension ProviderSettingsDescriptorTests {
 
     private final class ProviderSettingsContextState {
         var statusByID: [String: String] = [:]
-        var lastRunAtByID: [String: Date] = [:]
     }
 }

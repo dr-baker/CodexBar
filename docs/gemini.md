@@ -18,23 +18,35 @@ quota display. Antigravity remains a separate provider.
   path; they never fall back to a browser account. API-key and Vertex AI auth types are unsupported here.
 - **Gemini app** is an explicit `web` source for the 5-hour and weekly limits shown at
   [gemini.google.com/usage](https://gemini.google.com/usage). Select Automatic cookies to use the shared browser
-  order, or Manual to paste a Cookie header. Login opens that usage page. The app source does not require Gemini CLI.
+  order or [choose a single browser](configuration.md#automatic-cookies), such as Brave. Manual accepts a Cookie
+  header. Login opens that usage page. The app source does not require Gemini CLI.
+  With `--source web`, a zero `--web-timeout` uses the default plugin timeout of 20 seconds.
 - **Legacy CLI parsing** remains available to parser callers through `GeminiStatusProbe.parse(text:)`; the fetch
   pipeline does not scrape `/stats`.
 
 ## Gemini app request and account selection
 
+If your browser has several Google accounts, choose **Account** under the Gemini app source and match the
+`/u/N` in your Gemini URL. For example, `/u/6` requests only slot 6 in each candidate browser profile, never
+another slot. Slot numbers are local to each profile, not stable account identities. The CLI reads the same
+`"accountIndex": "6"` setting on the Gemini provider. Choose **Automatic** (or omit the setting) to restore
+the default search described below. This selection does not affect Gemini CLI quotas.
+
 The bundled `gemini-web` plugin sends a cookie-authenticated GET to
 `https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery`.
 The public `UsagePageSurface` JavaScript bundle identifies the persisted `UsagePageQuery` signature as
-`2/dWbCvkVB0X16r9NPnxifeOAAqdCqMf0xeWvau9yPy7g=` and its variables as:
+`2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=` and its variables as:
 
 ```json
-{"g1Request":{"entrypoints":["GEMINI_USAGE_SETTINGS_UPGRADE_BANNER"]},"workspaceRequest":{"recommendationsForSurfaceRequests":[]}}
+{"g1Request":{"entrypoints":["GEMINI_USAGE_SETTINGS_UPGRADE_BANNER"]},"workspaceRequest":{"recommendationsForSurfaceRequests":[]},"includeUsageLimits":true}
 ```
 
-The response's `data.viewer.rpcs.getUsageInfo.pools` contains `GXU_FIVE_HOURLY` and `GXU_WEEKLY` entries.
-`percentageUsed` is a fraction; `gxu.windowRefreshesAt` supplies the reset time. Missing or invalid values remain
+The response's `data.viewer.if_can_see_usage_limits.rpcs.getUsageInfo.pools` contains `GXU_FIVE_HOURLY` and
+`GXU_WEEKLY` entries; the plugin keeps reading `data.viewer.rpcs.getUsageInfo.pools` as a fallback for older shapes,
+and never takes windows from the credits-only `if_extra_usage_enabled` sibling. Deferred response chunks are searched
+for the one carrying `getUsageInfo`, then for a recognized denied null container, before falling back to the first
+chunk; errors are read only from the selected chunk. `percentageUsed` is a fraction;
+`gxu.windowRefreshesAt` supplies the reset time. Missing or invalid values remain
 unavailable, while a reported zero stays zero. The app's subscription tier comes from this response; CLI account
 identity and plan data are never copied into the app result.
 
@@ -42,8 +54,20 @@ Cookie values stay opaque to the plugin and are scoped to the Gemini request URL
 written to a cookie cache; a manually entered Cookie header follows the existing local settings storage policy.
 The shared browser gate forbids prompts during background or settings refreshes, checks matching cookie rows before
 Safe Storage access, and applies the manual-action prompt budget and denial cooldown. Signed-out candidates can be
-skipped; the first validated account ends traversal, even when it reports no supported quota windows. Query drift
-fails visibly instead of silently switching accounts or reusing CLI quotas.
+skipped. A null usage result with gRPC status 7 or 16 on the usage path that produced it is ambiguous: Google
+returns it for both signed-out cookies and a profile whose default Google account cannot supply Gemini quotas.
+An explicitly null `if_can_see_usage_limits` container with 7/16 errors under that path is treated the same way.
+In Automatic mode CodexBar tries `/u/1` through `/u/3` with the same cookie session before rejecting that candidate and trying
+another browser profile. A non-null `viewer.status` alone does not establish authentication. The first account that
+returns a valid usage object ends traversal, even when that object reports no supported quota windows. Null usage
+without a matching permission error, empty or credits-only containers, other usage errors, and malformed responses
+remain visible parse failures.
+
+HTTPS redirects to `accounts.google.com` follow the same session-rejection flow. A Google `/sorry` verification
+challenge stops traversal without rejecting the session: open the usage page in the signed-in browser, complete
+Google's verification, then refresh CodexBar. Unknown redirects remain HTTP errors, including on secondary accounts.
+The plugin does not follow cross-origin redirects or expose their query values. Fractional percentage scaling is
+unchanged; app failures never fall back to CLI quotas.
 
 ```sh
 codexbar usage --provider gemini --source web --json
@@ -155,6 +179,8 @@ codexbar usage --provider gemini --source web --json
   capture Terminal `gemini` OAuth output, so Terminal-only failures cannot activate the migration action.
 - Workspace and education Google accounts are outside the June 2026 consumer shutdown; keep using the
   Gemini provider. Antigravity remains the consumer replacement path for individual, AI Pro, and Ultra.
+- Antigravity quota now needs agy v1.5.22 or later with its own login, or a configured CLI statusLine snapshot;
+  the desktop app alone no longer supplies quota. See [Antigravity setup](antigravity.md).
 
 ## Key files
 - `Sources/CodexBarCore/Providers/Gemini/GeminiStatusProbe.swift`

@@ -32,20 +32,6 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
         }
     }
 
-    private func makeCredentialsData(accessToken: String, expiresAt: Date) -> Data {
-        let millis = Int(expiresAt.timeIntervalSince1970 * 1000)
-        let json = """
-        {
-          "claudeAiOauth": {
-            "accessToken": "\(accessToken)",
-            "expiresAt": \(millis),
-            "scopes": ["user:profile"]
-          }
-        }
-        """
-        return Data(json.utf8)
-    }
-
     private func withCoordinatorOverrides<T>(
         isolateState: Bool = true,
         cliAvailable: Bool? = nil,
@@ -343,41 +329,6 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
         ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
         defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
 
-        actor Gate {
-            private var startedContinuations: [CheckedContinuation<Void, Never>] = []
-            private var releaseContinuations: [CheckedContinuation<Void, Never>] = []
-            private var hasStarted = false
-            private var isReleased = false
-
-            func markStarted() {
-                self.hasStarted = true
-                let continuations = self.startedContinuations
-                self.startedContinuations.removeAll()
-                continuations.forEach { $0.resume() }
-            }
-
-            func waitStarted() async {
-                if self.hasStarted { return }
-                await withCheckedContinuation { cont in
-                    self.startedContinuations.append(cont)
-                }
-            }
-
-            func release() {
-                self.isReleased = true
-                let continuations = self.releaseContinuations
-                self.releaseContinuations.removeAll()
-                continuations.forEach { $0.resume() }
-            }
-
-            func waitRelease() async {
-                if self.isReleased { return }
-                await withCheckedContinuation { cont in
-                    self.releaseContinuations.append(cont)
-                }
-            }
-        }
-
         final class FingerprintBox: @unchecked Sendable {
             var fingerprint: ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint?
             init(_ fingerprint: ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint?) {
@@ -396,7 +347,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
         }
 
         let counter = CounterBox()
-        let gate = Gate()
+        let gate = TestGate()
         let box = FingerprintBox(ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint(
             modifiedAt: 1,
             createdAt: 1,
@@ -409,8 +360,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     cliAvailable: true,
                     touchAuthPath: { _, _ in
                         counter.increment()
-                        await gate.markStarted()
-                        await gate.waitRelease()
+                        await gate.wait()
                         box.fingerprint = ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint(
                             modifiedAt: 2,
                             createdAt: 2,
@@ -422,14 +372,14 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                         let first = Task {
                             await ClaudeOAuthDelegatedRefreshCoordinator.attempt(now: now, timeout: 2)
                         }
-                        await gate.waitStarted()
+                        await gate.waitForArrival()
                         let second = Task {
                             await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
                                 now: now.addingTimeInterval(30),
                                 timeout: 2)
                         }
 
-                        await gate.release()
+                        gate.open()
                         return await [first.value, second.value]
                     })
             }
@@ -481,7 +431,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     }
                 }
                 let fingerprintCounter = CounterBox()
-                let securityData = self.makeCredentialsData(
+                let securityData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-a",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let outcome = await self.withCoordinatorOverrides(
@@ -548,10 +498,10 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     }
                 }
                 let fingerprintCounter = CounterBox()
-                let beforeData = self.makeCredentialsData(
+                let beforeData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-before",
                     expiresAt: Date(timeIntervalSinceNow: -60))
-                let afterData = self.makeCredentialsData(
+                let afterData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-after",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let dataBox = DataBox(data: beforeData)
@@ -623,7 +573,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     }
                 }
                 let fingerprintCounter = CounterBox()
-                let afterData = self.makeCredentialsData(
+                let afterData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-after-baseline-miss",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let dataBox = DataBox(data: nil)
@@ -676,7 +626,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
             }
 
             let securityReadCounter = CounterBox()
-            let securityData = self.makeCredentialsData(
+            let securityData = ClaudeCredentialTestFixture.data(
                 accessToken: "security-should-not-be-read",
                 expiresAt: Date(timeIntervalSinceNow: 3600))
             let outcome = await self.withCoordinatorOverrides(
@@ -735,7 +685,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                   }
                 }
                 """.utf8)
-                let refreshedCredentials = self.makeCredentialsData(
+                let refreshedCredentials = ClaudeCredentialTestFixture.data(
                     accessToken: "refreshed-after-user-action",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let outcomes = await self.withCoordinatorOverrides(

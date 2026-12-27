@@ -11,16 +11,6 @@ struct DefaultCodexAmbientLoginRunner: CodexAmbientLoginRunning {
     }
 }
 
-struct CodexAccountsSectionNotice: Equatable {
-    enum Tone: Equatable {
-        case secondary
-        case warning
-    }
-
-    let text: String
-    let tone: Tone
-}
-
 struct CodexAccountsSectionState: Equatable {
     let visibleAccounts: [CodexVisibleAccount]
     let activeVisibleAccountID: String?
@@ -31,7 +21,7 @@ struct CodexAccountsSectionState: Equatable {
     let isRemovingManagedAccount: Bool
     let isAuthenticatingLiveAccount: Bool
     let isPromotingSystemAccount: Bool
-    let notice: CodexAccountsSectionNotice?
+    let notice: String?
     var hidePersonalInfo = false
 
     var showsActivePicker: Bool {
@@ -67,7 +57,7 @@ struct CodexAccountsSectionState: Equatable {
         !self.hasUnreadableManagedAccountStore && !self.hasAccountOperationInFlight
     }
 
-    private var hasAccountOperationInFlight: Bool {
+    var hasAccountOperationInFlight: Bool {
         self.isAuthenticatingManagedAccount || self.isRemovingManagedAccount ||
             self.isAuthenticatingLiveAccount || self.isPromotingSystemAccount
     }
@@ -142,15 +132,7 @@ struct CodexAccountsSectionView: View {
                             .font(.subheadline.weight(.semibold))
                             .frame(width: ProviderSettingsMetrics.pickerLabelWidth, alignment: .leading)
 
-                        Picker("", selection: selection) {
-                            ForEach(self.state.visibleAccounts) { account in
-                                Text(self.state.displayName(for: account)).tag(account.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .controlSize(.small)
-
+                        self.accountPicker(selection: selection)
                         Spacer(minLength: 0)
                     }
 
@@ -160,11 +142,7 @@ struct CodexAccountsSectionView: View {
 
                     self.systemRow(selection: self.systemSelectionBinding)
                 }
-                .disabled(
-                    self.state.isAuthenticatingManagedAccount ||
-                        self.state.isRemovingManagedAccount ||
-                        self.state.isAuthenticatingLiveAccount ||
-                        self.state.isPromotingSystemAccount)
+                .disabled(self.state.hasAccountOperationInFlight)
             } else if let account = self.state.singleVisibleAccount {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -205,9 +183,9 @@ struct CodexAccountsSectionView: View {
             }
 
             if let notice = self.state.notice {
-                Text(notice.text)
+                Text(notice)
                     .font(.footnote)
-                    .foregroundStyle(notice.tone == .warning ? .red : .secondary)
+                    .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -222,21 +200,30 @@ struct CodexAccountsSectionView: View {
         }
     }
 
+    private func accountPicker(selection: Binding<String>) -> some View {
+        Picker("", selection: selection) {
+            ForEach(self.state.visibleAccounts) { account in
+                Text(self.state.displayName(for: account)).tag(account.id)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .controlSize(.small)
+    }
+
     private var activeSelectionBinding: Binding<String>? {
         guard self.state.showsActivePicker else { return nil }
         let fallbackID = self.state.activeVisibleAccountID ?? self.state.visibleAccounts.first?.id
         guard let fallbackID else { return nil }
         return Binding(
-            get: { self.state.activeVisibleAccountID ?? fallbackID },
-            set: { self.setActiveVisibleAccount($0) })
+            get: { fallbackID }, set: { self.setActiveVisibleAccount($0) })
     }
 
     private var systemSelectionBinding: Binding<String>? {
         guard self.state.showsSystemPicker else { return nil }
         guard let liveVisibleAccountID = self.state.liveVisibleAccountID else { return nil }
         return Binding(
-            get: { self.state.liveVisibleAccountID ?? liveVisibleAccountID },
-            set: { self.requestSystemVisibleAccount($0) })
+            get: { liveVisibleAccountID }, set: { self.requestSystemVisibleAccount($0) })
     }
 
     @ViewBuilder
@@ -247,16 +234,8 @@ struct CodexAccountsSectionView: View {
                 .frame(width: ProviderSettingsMetrics.pickerLabelWidth, alignment: .leading)
 
             if let selection {
-                Picker("", selection: selection) {
-                    ForEach(self.state.visibleAccounts) { account in
-                        Text(self.state.displayName(for: account))
-                            .tag(account.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .disabled(self.state.isSystemSelectionDisabled)
+                self.accountPicker(selection: selection)
+                    .disabled(self.state.isSystemSelectionDisabled)
             } else if self.state.showsSystemPicker {
                 Menu {
                     ForEach(self.state.visibleAccounts) { account in

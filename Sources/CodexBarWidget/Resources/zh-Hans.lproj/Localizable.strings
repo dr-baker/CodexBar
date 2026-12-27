@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "燃料包";
 "Gemini Models" = "Gemini 模型";
+"Included API" = "套餐内 API 额度";
 "Inference" = "推理";
 "Key allowance" = "密钥额度";
 "Kilo Pass" = "Kilo Pass";
@@ -126,7 +127,6 @@
 "Refill" = "补充额度";
 "Remaining budget compared with an ideal steady burn rate." = "比较剩余额度与理想的均匀使用速度。";
 "Requests" = "请求";
-"Reset: %@" = "重置：%@";
 "Resets %@" = "重置于 %@";
 "Resets in" = "距离重置";
 "Resets in %@" = "%@后重置";
@@ -165,6 +165,7 @@
 "Total" = "总计";
 "Two quota burn-down charts in one tile." = "一张图块中包含两个 配额 燃尽图。";
 "Unavailable account" = "账户: 不可用";
+"Unlimited" = "无限制";
 "Usage" = "用量";
 "Usage history chart with recent totals." = "使用历史记录图表以及最近的总计。";
 "Usage limit" = "使用限制";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "每周（7 天）";
 "Weekly Window" = "每周窗口";
 "Weekly quota" = "每周额度";
-"Weekly tokens" = "每周 token";
 "Window" = "使用周期";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "重置之后";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "额度已耗尽";
 "conserving" = "节省额度";

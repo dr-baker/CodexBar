@@ -30,7 +30,7 @@ struct DeepSeekModelCostTests {
             return try DeepSeekUsageCostParser.parseByAPIKey(
                 amountData: amount, costData: cost, now: self.now, calendar: calendar)
         }
-        return try DeepSeekUsageFetcher._parseUsageSummaryForTesting(
+        return try DeepSeekUsageCostParser.parse(
             amountData: amount, costData: cost, now: self.now, calendar: calendar)
     }
 
@@ -80,9 +80,11 @@ struct DeepSeekModelCostTests {
         {"code":0,"data":{"biz_data":{"data":[
           {"currency":"CNY","series":[{"model":"example-foreign",
             "buckets":[{"time":\(time),"cost":"100"}]}]},
-          {"currency":"USD","series":[{"model":"example-selected","buckets":[
+          {"currency":"USD","series":[
+            {"model":"unavailable","buckets":[{"time":\(time),"cost":"NaN"}]},
+            {"model":"example-selected","buckets":[
             {"time":\(time - 1),"cost":"100"},
-            {"time":\(time),"cost":"1"},
+            {"time":\(time),"cost":" 1 "},
             {"time":\(time + 60),"cost":"2"},
             {"time":\(time + 120),"cost":"100"}]}]}
         ]}}}
@@ -99,6 +101,61 @@ struct DeepSeekModelCostTests {
     }
 
     @Test
+    func `by-API-key refunds and zero-net adjustments keep CNY over empty USD`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let time = Int(self.now.timeIntervalSince1970)
+        let amount = Data(#"{"code":0,"data":{"biz_data":{"series":[]}}}"#.utf8)
+        let cost = Data("""
+        {"code":0,"data":{"biz_data":{"data":[
+          {"currency":"USD","series":[{"model":"example-usd","buckets":[
+            {"time":\(time),"cost":"0"}]}]},
+          {"currency":"CNY","series":[{"model":"example-cny","buckets":[
+            {"time":\(time - 86400),"cost":"3"},
+            {"time":\(time),"cost":"-3"}]}]}
+        ]}}}
+        """.utf8)
+        let summary = try DeepSeekUsageCostParser.parseByAPIKey(
+            amountData: amount,
+            costData: cost,
+            now: self.now,
+            calendar: calendar,
+            rangeStart: self.now.addingTimeInterval(-86400),
+            rangeEnd: self.now.addingTimeInterval(3600))
+        #expect(summary.currency == "CNY")
+        #expect(summary.todayCost == -3)
+        #expect(summary.currentMonthCost == 0)
+    }
+
+    @Test
+    func `stale out-of-range USD buckets do not hijack by-API-key currency selection`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let time = Int(self.now.timeIntervalSince1970)
+        let amount = Data(#"{"code":0,"data":{"biz_data":{"series":[]}}}"#.utf8)
+        let cost = Data("""
+        {"code":0,"data":{"biz_data":{"data":[
+          {"currency":"USD","series":[{"model":"example-stale","buckets":[
+            {"time":\(time - 1),"cost":"50"},
+            {"time":\(time + 120),"cost":"50"}]}]},
+          {"currency":"CNY","series":[{"model":"example-cny","buckets":[
+            {"time":\(time),"cost":"12.5"}]}]}
+        ]}}}
+        """.utf8)
+        let summary = try DeepSeekUsageCostParser.parseByAPIKey(
+            amountData: amount,
+            costData: cost,
+            now: self.now,
+            calendar: calendar,
+            rangeStart: self.now,
+            rangeEnd: self.now.addingTimeInterval(120))
+        #expect(summary.currency == "CNY")
+        #expect(summary.todayCost == 12.5)
+        #expect(summary.currentMonthCost == 12.5)
+        #expect(summary.modelCosts == [DeepSeekModelCost(model: "example-cny", cost: 12.5)])
+    }
+
+    @Test
     func `unknown monthly cost types withhold only their model total`() throws {
         let amount = Data(#"{"code":0,"data":{"biz_data":{"total":[],"days":[]}}}"#.utf8)
         let cost = Data(#"""
@@ -111,7 +168,7 @@ struct DeepSeekModelCostTests {
             {"type":"RESPONSE_TOKEN","amount":"3"},{"type":"REQUEST","amount":"100"}]}
         ]}]}}
         """#.utf8)
-        let summary = try DeepSeekUsageFetcher._parseUsageSummaryForTesting(
+        let summary = try DeepSeekUsageCostParser.parse(
             amountData: amount, costData: cost, now: self.now)
         #expect(summary.modelCosts == [DeepSeekModelCost(model: "example-known", cost: 3)])
     }

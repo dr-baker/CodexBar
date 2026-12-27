@@ -8,26 +8,20 @@ struct MenuPane: View {
 
     var body: some View {
         Form {
-            Section {
-                SettingsMenuPicker(
-                    selection: self.$settings.usageBarsFillOption,
-                    options: MenuSettingsMenuOptions.usageBarsFill,
-                    label: { Text(L("usage_bars_fill_title")) },
-                    optionLabel: { option in
-                        Text(option.label)
-                    })
-
-                Toggle(isOn: self.$settings.quotaWarningMarkersVisible) {
-                    SettingsRowLabel(
-                        L("show_quota_warning_markers_title"),
-                        subtitle: L("show_quota_warning_markers_subtitle"))
+            Section(L("section_usage")) {
+                SettingsMenuPicker(selection: self.$settings.usageBarsFillOption, optionTitle: \.label) {
+                    Text(L("usage_bars_fill_title"))
                 }
 
-                Toggle(isOn: self.$settings.paceVisible) {
-                    SettingsRowLabel(
-                        L("show_pace_title"),
-                        subtitle: L("show_pace_subtitle"))
-                }
+                Toggle(
+                    L("show_quota_warning_markers_title"),
+                    subtitle: L("show_quota_warning_markers_subtitle"),
+                    isOn: self.$settings.quotaWarningMarkersVisible)
+
+                Toggle(
+                    L("show_pace_title"),
+                    subtitle: L("show_pace_subtitle"),
+                    isOn: self.$settings.paceVisible)
 
                 SettingsMenuPicker(
                     selection: self.$settings.weeklyProgressWorkDays,
@@ -39,83 +33,55 @@ struct MenuPane: View {
                         Text(MenuSettingsMenuOptions.weeklyProgressWorkDaysLabel(workDays))
                     })
 
-                SettingsMenuPicker(
-                    selection: self.$settings.workdayTickAppearance,
-                    options: MenuSettingsMenuOptions.workdayTickAppearances,
-                    label: {
-                        SettingsRowLabel(
-                            L("workday_tick_appearance_title"),
-                            subtitle: L("workday_tick_appearance_subtitle"))
-                    },
-                    optionLabel: { appearance in
-                        Text(appearance.label)
-                    })
-                    .disabled(self.settings.weeklyProgressWorkDays == nil)
+                SettingsMenuPicker(selection: self.$settings.workdayTickAppearance, optionTitle: \.label) {
+                    SettingsRowLabel(
+                        L("workday_tick_appearance_title"),
+                        subtitle: L("workday_tick_appearance_subtitle"))
+                }
+                .disabled(self.settings.weeklyProgressWorkDays == nil)
 
-                SettingsMenuPicker(
-                    selection: self.$settings.resetTimesOption,
-                    options: MenuSettingsMenuOptions.resetTimes,
-                    label: { Text(L("reset_times_title")) },
-                    optionLabel: { option in
-                        Text(option.label)
-                    })
-            } header: {
-                Text(L("section_usage"))
+                SettingsMenuPicker(selection: self.$settings.menuResetTimeDisplayStyle, optionTitle: \.label) {
+                    Text(L("reset_times_title"))
+                }
             }
 
-            Section {
+            Section(L("section_content")) {
                 Toggle(L("show_provider_changelog_links_title"), isOn: self.$settings.providerChangelogLinksEnabled)
                 Toggle(L("highlight_menu_cards_on_hover_title"), isOn: self.$settings.highlightMenuCardsOnHover)
 
-                SettingsMenuPicker(
-                    selection: self.$settings.mergedOverviewLayout,
-                    options: MenuSettingsMenuOptions.mergedOverviewLayouts,
-                    label: {
-                        SettingsRowLabel(L("overview_layout_title"), subtitle: L("overview_layout_subtitle"))
-                    },
-                    optionLabel: { Text($0.label) })
-                    .disabled(!self.settings.mergeIcons)
-
-                Toggle(isOn: self.$settings.showOptionalCreditsAndExtraUsage) {
-                    SettingsRowLabel(
-                        L("show_credits_extra_usage_title"),
-                        subtitle: L("show_credits_extra_usage_subtitle"))
+                SettingsMenuPicker(selection: self.$settings.mergedOverviewLayout, optionTitle: \.label) {
+                    SettingsRowLabel(L("overview_layout_title"), subtitle: L("overview_layout_subtitle"))
                 }
+                .disabled(!self.settings.mergeIcons)
 
-                SettingsMenuPicker(
-                    selection: self.$settings.multiAccountMenuLayout,
-                    options: MenuSettingsMenuOptions.multiAccountLayouts,
-                    label: {
-                        Text(L("multi_account_layout_title"))
-                    },
-                    optionLabel: { layout in
-                        Text(layout.label)
-                    })
-            } header: {
-                Text(L("section_content"))
+                Toggle(
+                    L("show_credits_extra_usage_title"),
+                    subtitle: L("show_credits_extra_usage_subtitle"),
+                    isOn: self.$settings.showOptionalCreditsAndExtraUsage)
+
+                SettingsMenuPicker(selection: self.$settings.multiAccountMenuLayout, optionTitle: \.label) {
+                    Text(L("multi_account_layout_title"))
+                }
             }
 
             Section(L("section_widgets")) {
-                Toggle(isOn: self.$settings.accountWidgetsEnabled) {
-                    SettingsRowLabel(
-                        L("account_widgets_title"),
-                        subtitle: L("account_widgets_description"))
-                }
-                .onChange(of: self.settings.accountWidgetsEnabled) { _, enabled in
-                    self.store.persistWidgetSnapshot(reason: "account-widgets-setting")
-                    if enabled {
-                        Task { await self.store.refresh() }
+                Toggle(
+                    L("account_widgets_title"),
+                    subtitle: L("account_widgets_description"),
+                    isOn: self.$settings.accountWidgetsEnabled)
+                    .onChange(of: self.settings.accountWidgetsEnabled) { _, enabled in
+                        self.store.persistWidgetSnapshot(reason: "account-widgets-setting")
+                        if enabled {
+                            Task { await self.store.refresh() }
+                        }
                     }
-                }
             }
 
             CostSummarySettingsSection(settings: self.settings, store: self.store)
 
             AgentSessionsSettingsSection(settings: self.settings)
         }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-        .scrollContentBackground(.hidden)
+        .settingsFormStyle()
         .background(FocusResigningBackground())
     }
 }
@@ -125,48 +91,38 @@ struct AgentSessionsSettingsSection: View {
     @Bindable var settings: SettingsStore
 
     var body: some View {
-        Section {
-            Toggle(isOn: self.$settings.stayAwakeEnabled) {
+        Section(L("section_agent_sessions")) {
+            Toggle(
+                L("Stay Awake"),
+                subtitle: L("Prevent idle system sleep while a local agent process is running, even when idle. " +
+                    "Uses battery power; does not prevent lid-close or display sleep."),
+                isOn: self.$settings.stayAwakeEnabled)
+
+            Toggle(
+                L("agent_sessions_title"),
+                subtitle: L("agent_sessions_subtitle"),
+                isOn: self.$settings.agentSessionsEnabled)
+
+            SettingsMenuPicker(selection: self.$settings.agentSessionLabelStyle, optionTitle: \.label) {
                 SettingsRowLabel(
-                    L("Stay Awake"),
-                    subtitle: L("Prevent idle system sleep while a local agent process is running, even when idle. " +
-                        "Uses battery power; does not prevent lid-close or display sleep."))
-            }
-
-            Toggle(isOn: self.$settings.agentSessionsEnabled) {
-                SettingsRowLabel(
-                    L("agent_sessions_title"),
-                    subtitle: L("agent_sessions_subtitle"))
-            }
-
-            SettingsMenuPicker(
-                selection: self.$settings.agentSessionLabelStyle,
-                options: MenuSettingsMenuOptions.agentSessionLabelStyles,
-                label: {
-                    SettingsRowLabel(
-                        L("agent_session_labels_title"),
-                        subtitle: L("agent_session_labels_subtitle"))
-                },
-                optionLabel: { style in
-                    Text(style.label)
-                })
-                .disabled(!self.settings.agentSessionsEnabled)
-
-            Toggle(isOn: self.$settings.agentSessionsRemoteEnabled) {
-                SettingsRowLabel(L("agent_sessions_remote_title"), subtitle: L("agent_sessions_remote_subtitle"))
+                    L("agent_session_labels_title"),
+                    subtitle: L("agent_session_labels_subtitle"))
             }
             .disabled(!self.settings.agentSessionsEnabled)
 
-            Toggle(isOn: self.$settings.agentSessionsHideUnreachableHosts) {
-                SettingsRowLabel(
-                    L("agent_sessions_hide_unreachable_title"),
-                    subtitle: L("agent_sessions_hide_unreachable_subtitle"))
-            }
-            .disabled(!self.settings.agentSessionsEnabled || !self.settings.agentSessionsRemoteEnabled)
+            Toggle(
+                L("agent_sessions_remote_title"),
+                subtitle: L("agent_sessions_remote_subtitle"),
+                isOn: self.$settings.agentSessionsRemoteEnabled)
+                .disabled(!self.settings.agentSessionsEnabled)
+
+            Toggle(
+                L("agent_sessions_hide_unreachable_title"),
+                subtitle: L("agent_sessions_hide_unreachable_subtitle"),
+                isOn: self.$settings.agentSessionsHideUnreachableHosts)
+                .disabled(!self.settings.agentSessionsEnabled || !self.settings.agentSessionsRemoteEnabled)
 
             AgentSessionHostsEditor(settings: self.settings)
-        } header: {
-            Text(L("section_agent_sessions"))
         }
     }
 }
@@ -201,24 +157,17 @@ struct CostSummarySettingsSection: View {
 
     var body: some View {
         Section {
-            SettingsMenuPicker(
-                selection: self.$settings.costSummaryOption,
-                options: MenuSettingsMenuOptions.costSummaries,
-                label: {
-                    SettingsRowLabel(L("cost_summary_title"), subtitle: L("show_cost_summary_subtitle"))
-                },
-                optionLabel: { option in
-                    Text(option.label)
-                })
+            SettingsMenuPicker(selection: self.$settings.costSummaryOption, optionTitle: \.label) {
+                SettingsRowLabel(L("cost_summary_title"), subtitle: L("show_cost_summary_subtitle"))
+            }
 
             if self.settings.costUsageEnabled {
                 CostHistoryDaysEditor(settings: self.settings)
 
-                Toggle(isOn: self.$settings.costComparisonPeriodsEnabled) {
-                    SettingsRowLabel(
-                        L("cost_comparison_periods_title"),
-                        subtitle: L("cost_comparison_periods_subtitle"))
-                }
+                Toggle(
+                    L("cost_comparison_periods_title"),
+                    subtitle: L("cost_comparison_periods_subtitle"),
+                    isOn: self.$settings.costComparisonPeriodsEnabled)
             }
         } header: {
             Text(L("section_cost_summary"))
@@ -228,7 +177,7 @@ struct CostSummarySettingsSection: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L("cost_auto_refresh_info"))
                         ForEach(Self.costStatusProviders, id: \.self) { provider in
-                            self.costStatusLine(provider: provider)
+                            Text(self.costStatusLine(provider: provider))
                         }
                         Text(Self.costDataExplanation())
                     }
@@ -250,11 +199,11 @@ struct CostSummarySettingsSection: View {
         .map(\.0)
     }
 
-    private func costStatusLine(provider: UsageProvider) -> Text {
-        let name = ProviderDescriptorRegistry.descriptor(for: provider).metadata.displayName
-
-        guard ProviderDescriptorRegistry.descriptor(for: provider).tokenCost.supportsTokenCost else {
-            return Text(String(format: L("cost_status_unsupported"), name))
+    func costStatusLine(provider: UsageProvider) -> String {
+        let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
+        let name = descriptor.metadata.displayName
+        guard descriptor.tokenCost.supportsTokenCost else {
+            return L("cost_status_unsupported", name)
         }
 
         if self.store.isTokenRefreshInFlight(for: provider) {
@@ -266,27 +215,24 @@ struct CostSummarySettingsSection: View {
                 formatter.unitsStyle = .abbreviated
                 return formatter.string(from: seconds).map { " (\($0))" } ?? ""
             }()
-            return Text(String(format: L("cost_status_fetching"), name, elapsed))
+            return L("cost_status_fetching", name, elapsed)
         }
         if let snapshot = self.store.tokenSnapshot(for: provider) {
             let updated = UsageFormatter.updatedString(from: snapshot.updatedAt)
             let cost = snapshot.last30DaysCostUSD
                 .map { UsageFormatter.currencyString($0, currencyCode: snapshot.currencyCode) } ?? "—"
-            let window = snapshot.historyLabel ?? (snapshot.historyDays == 1 ? "today" : "\(snapshot.historyDays)d")
-            return Text(String(format: L("cost_status_snapshot"), name, updated, window, cost))
+            let window = snapshot.historyLabel.map { L($0) }
+                ?? (snapshot.historyDays == 1 ? L("today") : L("%dd", snapshot.historyDays))
+            return L("cost_status_snapshot", name, updated, window, cost)
         }
         if let error = self.store.tokenError(for: provider), !error.isEmpty {
             let truncated = UsageFormatter.truncatedSingleLine(error, max: 120)
-            return Text(String(format: L("cost_status_error"), name, truncated))
+            return L("cost_status_error", name, truncated)
         }
         if let lastAttempt = self.store.tokenLastAttemptAt(for: provider) {
-            let rel = RelativeDateTimeFormatter()
-            rel.locale = Locale(identifier: "en_US")
-            rel.unitsStyle = .abbreviated
-            let when = rel.localizedString(for: lastAttempt, relativeTo: Date())
-            return Text(String(format: L("cost_status_last_attempt"), name, when))
+            return L("cost_status_last_attempt", name, lastAttempt.relativeDescription())
         }
-        return Text(String(format: L("cost_status_no_data"), name))
+        return L("cost_status_no_data", name)
     }
 }
 
@@ -299,13 +245,14 @@ struct CostHistoryDaysEditor: View {
     }
 
     var body: some View {
+        let presets = [1, 7, 30, 90, 365]
         Picker(L("cost_history_window_title"), selection: self.$settings.costReportingPeriod) {
             Text(L("Month to date")).tag(CostReportingPeriod.monthToDate)
             Text(L("All")).tag(CostReportingPeriod.allTime)
-            ForEach([1, 7, 30, 90, 365], id: \.self) { days in
+            ForEach(presets, id: \.self) { days in
                 Text(Self.title(days: days)).tag(CostReportingPeriod.rolling(days: days))
             }
-            if case let .rolling(days) = self.settings.costReportingPeriod, ![1, 7, 30, 90, 365].contains(days) {
+            if case let .rolling(days) = self.settings.costReportingPeriod, !presets.contains(days) {
                 Text(Self.title(days: days)).tag(self.settings.costReportingPeriod)
             }
         }

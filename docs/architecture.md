@@ -21,6 +21,8 @@ read_when:
 - Status items are created on the main actor from `applicationDidFinishLaunching`; see
   [status-item startup diagnostics](status-item-diagnostics.md) for opt-in lifecycle and Control Center traces.
 
+Ordinary GUI launches admit one process per user and bundle identifier. Release and debug bundle identifiers remain independent. `--allow-multiple-instances` bypasses the guard for isolated validation; packaging uses it only for the AppKit smoke phase. Homebrew relaunches wait for the outgoing process, including the first upgrade from an older version that did not acquire the lock.
+
 ## Data flow
 - Background refresh → `UsageFetcher`/provider probes → `UsageStore` → menu/icon/widgets.
 - Settings toggles feed `SettingsStore` → `UsageStore` refresh cadence + feature flags.
@@ -60,6 +62,8 @@ read_when:
   separate. Cookie-source writes share config persistence and logging, with provider-specific side effects retained.
 - Core's public descriptor registry keeps one ordered descriptor collection with an index for lookup. Its storage owns
   synchronization, and replacing a descriptor updates metadata and CLI names without changing provider order.
+- Settings derives the enabled display order when provider configuration or plugin discovery changes. Icon observation
+  reuses that order while the usage store still checks availability for background work.
 - `UsageStore.presentationSnapshot` owns subscription metadata selection. Live cards use that projection once; explicit
   account cards use only their supplied snapshots, identity, and credits. Compact and stacked Codex account layouts share
   the same account-card builder. Reordering visible providers preserves loaded config records for unavailable plugins;
@@ -74,6 +78,9 @@ read_when:
 - Token-cost publications own their snapshots, revisions, and source scope in one store. Raw and current-config readers
   select from that same state while retaining confirmed-empty and unpublished distinctions. Provider settings and
   plugin edits reuse Core's config upsert; their defaults and notification policies remain explicit.
+- Snapshots from the same immutable daily report share its quota projection for one time zone. A new report or
+  a different time zone rebuilds the projection. Each read still uses the current reset boundaries.
+- Two-line menu bar images normalize text and attachment baselines before centering the complete block on a 22-point canvas. The vertical adjustment is applied once; rich rows keep their colors on a non-template image.
 - The native status-item controller owns menu composition. Persistent refresh-row metrics are independent of menu
   rendering, and screenshot fixtures exercise the active card views. Legacy menu-layout resolution retains its
   rendering mode and projected layout without copying unused settings into a second state object.
@@ -105,8 +112,6 @@ read_when:
   `OneConsoleTokenPlanSnapshot` projection while retaining distinct public snapshot types and provider identities.
 - `StreamScanBuffer` supplies bounded overlap for Codex and Claude terminal-marker matching; command handling and
   session lifecycle remain provider-specific.
-- Codex's persistent and one-shot PTY readers share `CodexStatusMarkers`, including the marker lengths used for
-  bounded overlap. Cursor-query handling remains part of each terminal loop.
 - `TTYCommandRunner` reports the captured POSIX error number and description when PTY allocation fails, so
   descriptor exhaustion can be distinguished from other terminal allocation failures.
 - `UsageSnapshot.withAccountLabel` applies token-account fallback labels for the app and CLI while preserving the

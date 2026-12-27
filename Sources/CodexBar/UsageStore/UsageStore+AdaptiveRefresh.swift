@@ -4,23 +4,6 @@ import Foundation
 /// logging the resulting decision, and applying the DEBUG-only sleep-duration override used by
 /// tests. Split out of UsageStore.swift to keep that file's class body under the lint line limit.
 extension UsageStore {
-    nonisolated static func effectiveAutomaticRefreshInterval(
-        _ requested: TimeInterval?,
-        lowPowerModeEnabled: Bool) -> TimeInterval?
-    {
-        BackgroundWorkPowerPolicy.automaticInterval(
-            requested,
-            lowPowerModeEnabled: lowPowerModeEnabled)
-    }
-
-    func effectiveTimerSleepDuration(_ computed: Duration) -> Duration {
-        #if DEBUG
-        self.refreshTimerSleepOverrideForTesting ?? computed
-        #else
-        computed
-        #endif
-    }
-
     /// Pure wiring helper: builds the `AdaptiveRefreshPolicy.Input` from explicit values and
     /// returns the resulting decision. `startTimer()` supplies live `ProcessInfo` state and
     /// `lastMenuOpenAt` at call time; this stays a plain, testable function of its arguments.
@@ -29,10 +12,9 @@ extension UsageStore {
         lastMenuOpenAt: Date?,
         lastCodingActivityAt: Date? = nil,
         lowPowerModeEnabled: Bool,
-        thermalState: ProcessInfo.ThermalState,
-        policy: AdaptiveRefreshPolicy = AdaptiveRefreshPolicy()) -> AdaptiveRefreshPolicy.Decision
+        thermalState: ProcessInfo.ThermalState) -> AdaptiveRefreshPolicy.Decision
     {
-        policy.nextDelay(for: AdaptiveRefreshPolicy.Input(
+        AdaptiveRefreshPolicy().nextDelay(for: .init(
             now: now,
             lastMenuOpenAt: lastMenuOpenAt,
             lastCodingActivityAt: lastCodingActivityAt,
@@ -61,14 +43,18 @@ extension UsageStore {
         self.advanceAdaptiveTimerIfEarlier(at: now)
     }
 
-    func advanceAdaptiveTimerIfEarlier(at date: Date) {
-        guard self.settings.refreshFrequency.usesAdaptivePolicy else { return }
+    private func adaptiveSchedule(at date: Date) -> (decision: AdaptiveRefreshPolicy.Decision, interval: TimeInterval) {
         let decision = self.adaptiveRefreshDecision(at: date)
         let requestedDelay = TimeInterval(decision.delay.components.seconds)
-        let effectiveDelay = Self.effectiveAutomaticRefreshInterval(
+        let effectiveDelay = BackgroundWorkPowerPolicy.automaticInterval(
             requestedDelay,
             lowPowerModeEnabled: self.settings.backgroundWorkLowPowerModeEnabled) ?? requestedDelay
-        let candidate = date.addingTimeInterval(effectiveDelay)
+        return (decision, effectiveDelay)
+    }
+
+    func advanceAdaptiveTimerIfEarlier(at date: Date) {
+        guard self.settings.refreshFrequency.usesAdaptivePolicy else { return }
+        let candidate = date.addingTimeInterval(self.adaptiveSchedule(at: date).interval)
         guard Self.shouldAdvanceAdaptiveTimer(
             scheduledAt: self.adaptiveRefreshScheduledAt,
             candidate: candidate)
@@ -120,30 +106,24 @@ extension UsageStore {
         }
     }
 
-    func logAdaptiveRefreshDecision(_ decision: AdaptiveRefreshPolicy.Decision) {
-        // Reason and delay only; never provider/account/email/path/credential/response data.
-        // No "adaptive refresh: " prefix — the adaptiveRefresh log category already identifies the source.
-        self.adaptiveRefreshLogger.debug(
-            "reason=\(decision.reason.rawValue) delay=\(decision.delay.components.seconds)s")
-    }
-
     /// Computes this tick's adaptive sleep duration (and logs the decision) while briefly holding a
     /// strong reference to `store`; returns nil once the store has deallocated, ending the loop.
     /// Kept as a separate call so the strong reference doesn't extend into the caller's `Task.sleep`.
     static func nextAdaptiveTimerSleepDuration(for store: UsageStore?) async -> Duration? {
         guard let store else { return nil }
         let now = Date()
-        let decision = store.adaptiveRefreshDecision(at: now)
-        let requestedDelay = TimeInterval(decision.delay.components.seconds)
-        let effectiveDelay = Self.effectiveAutomaticRefreshInterval(
-            requestedDelay,
-            lowPowerModeEnabled: store.settings.backgroundWorkLowPowerModeEnabled) ?? requestedDelay
+        let (decision, effectiveDelay) = store.adaptiveSchedule(at: now)
         #if DEBUG
         store.adaptiveRefreshComputedIntervalForTesting = effectiveDelay
         #endif
         store.adaptiveRefreshScheduledAt = now.addingTimeInterval(effectiveDelay)
-        store.logAdaptiveRefreshDecision(decision)
-        return store.effectiveTimerSleepDuration(.seconds(effectiveDelay))
+        // Reason and delay only; never provider/account/email/path/credential/response data.
+        store.adaptiveRefreshLogger.debug(
+            "reason=\(decision.reason.rawValue) delay=\(decision.delay.components.seconds)s")
+        #if DEBUG
+        if let override = store.refreshTimerSleepOverrideForTesting { return override }
+        #endif
+        return .seconds(effectiveDelay)
     }
 
     /// The refresh interval scheduling *heuristics* (reset-boundary refresh, OpenAI web staleness,
@@ -154,16 +134,12 @@ extension UsageStore {
     /// resolves to what `AdaptiveRefreshPolicy` would decide right now from live signals, so those
     /// heuristics stay active and roughly proportionate instead of silently behaving like manual.
     func normalRefreshIntervalForHeuristics() -> TimeInterval? {
-        let requested: TimeInterval? = switch self.settings.refreshFrequency {
-        case .manual:
-            nil
-        case .adaptive, .adaptiveAgentAware:
-            TimeInterval(self.adaptiveRefreshDecision(at: Date()).delay.components.seconds)
-        default:
-            self.settings.refreshFrequency.seconds
+        let frequency = self.settings.refreshFrequency
+        if frequency.usesAdaptivePolicy {
+            return self.adaptiveSchedule(at: Date()).interval
         }
-        return Self.effectiveAutomaticRefreshInterval(
-            requested,
+        return BackgroundWorkPowerPolicy.automaticInterval(
+            frequency.seconds,
             lowPowerModeEnabled: self.settings.backgroundWorkLowPowerModeEnabled)
     }
 }

@@ -73,8 +73,7 @@ final class CodexAccountPromotionService {
     {
         self.init(
             store: FileManagedCodexAccountStore(fileManager: fileManager),
-            homeFactory: ManagedCodexHomeFactory(fileManager: fileManager),
-            workspaceResolver: DefaultManagedCodexWorkspaceResolver(),
+            homeFactory: ManagedCodexHomeFactory(),
             snapshotLoader: settingsStore,
             authMaterialReader: DefaultCodexAuthMaterialReader(),
             liveAuthSwapper: DefaultCodexLiveAuthSwapper(),
@@ -89,7 +88,7 @@ final class CodexAccountPromotionService {
         self.activeSourceWriter.writeCodexActiveSource(result.resultingActiveSource)
         if result.didMutateLiveAuth {
             let home = CodexHomeScope.ambientHomeURL(env: self.baseEnvironment, fileManager: self.fileManager)
-            result.daemonRestartNote = await self.daemon.restartIfRunning(
+            result.daemonRestartNote = await self.daemon.manualRestartNoteIfRunning(
                 homeURL: home,
                 environment: self.baseEnvironment)
         }

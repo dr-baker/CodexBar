@@ -2,38 +2,6 @@
 import Foundation
 
 extension OpenAIDashboardFetcher {
-    struct ReturnableDashboardDataInput {
-        let codeReview: Double?
-        let events: [CreditEvent]
-        let usageBreakdown: [OpenAIDashboardDailyBreakdown]
-        let hasUsageLimits: Bool
-        let creditsRemaining: Double?
-        var creditsAvailable: Bool?
-        let codexCreditLimit: CodexCreditLimitSnapshot?
-    }
-
-    nonisolated static func hasReturnableDashboardData(_ input: ReturnableDashboardDataInput) -> Bool {
-        input.codeReview != nil
-            || !input.events.isEmpty
-            || !input.usageBreakdown.isEmpty
-            || input.hasUsageLimits
-            || input.creditsRemaining != nil
-            || input.creditsAvailable == true
-            || input.codexCreditLimit != nil
-    }
-
-    nonisolated static func hasAnyDashboardSignal(
-        hasReturnableData: Bool,
-        creditsHeaderPresent: Bool) -> Bool
-    {
-        hasReturnableData || creditsHeaderPresent
-    }
-
-    /// Skip the hidden ChatGPT WebView unless the caller asked for a DOM scrape.
-    nonisolated static func shouldSkipPageScrape(allowPageScrape: Bool) -> Bool {
-        !allowPageScrape
-    }
-
     nonisolated static func shouldWaitForPageIdentity(
         verifiedSignedInEmail: String?, pageSignedInEmail: String?) -> Bool
     {
@@ -45,7 +13,6 @@ extension OpenAIDashboardFetcher {
         apiData: DashboardAPIData?,
         verifiedSignedInEmail: String?,
         pageSignedInEmail: String?,
-        subscriptionResult: OpenAISubscriptionFetchResult = .unavailable,
         previous: OpenAIDashboardSnapshot?) throws -> OpenAIDashboardSnapshot?
     {
         guard let apiData,
@@ -61,67 +28,48 @@ extension OpenAIDashboardFetcher {
         return self.snapshotByMergingAPI(
             apiData: apiData,
             verifiedEmail: verifiedSignedInEmail,
-            subscriptionResult: subscriptionResult,
             previous: previous)
     }
 
     nonisolated static func snapshotByMergingAPI(
         apiData: DashboardAPIData,
         verifiedEmail: String,
-        subscriptionResult: OpenAISubscriptionFetchResult = .unavailable,
         previous: OpenAIDashboardSnapshot?,
         updatedAt: Date = Date()) -> OpenAIDashboardSnapshot
     {
         let email = verifiedEmail.trimmingCharacters(in: .whitespacesAndNewlines)
-        let previous = self.dashboardEmailsMatch(email, previous?.signedInEmail)
-            && self.dashboardCanReuseSnapshot(previous, accountID: apiData.accountID) ? previous : nil
-        let usesAPIBalance = apiData.creditsRemaining != nil || apiData.creditsAvailable != nil
-        return OpenAIDashboardSnapshot(
+        let previous = self.reusableSnapshot(previous, email: email, accountID: apiData.accountID)
+        let current = OpenAIDashboardSnapshot(
             signedInEmail: email.isEmpty ? nil : email,
             accountID: apiData.accountID,
-            codeReviewRemainingPercent: previous?.codeReviewRemainingPercent,
-            codeReviewLimit: previous?.codeReviewLimit,
-            creditEvents: previous?.creditEvents ?? [],
-            dailyBreakdown: previous?.dailyBreakdown ?? [],
-            usageBreakdown: previous?.usageBreakdown ?? [],
-            creditsPurchaseURL: previous?.creditsPurchaseURL,
-            primaryLimit: apiData.primaryLimit ?? previous?.primaryLimit,
-            secondaryLimit: apiData.secondaryLimit ?? previous?.secondaryLimit,
-            extraRateWindows: apiData.extraRateWindows.isEmpty
-                ? previous?.extraRateWindows
-                : apiData.extraRateWindows,
-            creditsRemaining: usesAPIBalance ? apiData.creditsRemaining : previous?.creditsRemaining,
-            creditsAvailable: apiData.creditsAvailable ?? previous?.creditsAvailable,
-            balanceIsWorkspace: usesAPIBalance ? apiData.balanceIsWorkspace : previous?.balanceIsWorkspace,
-            codexCreditLimit: apiData.codexCreditLimit ?? previous?.codexCreditLimit,
+            codeReviewRemainingPercent: nil,
+            creditEvents: [],
+            dailyBreakdown: [],
+            usageBreakdown: [],
+            creditsPurchaseURL: nil,
+            primaryLimit: apiData.primaryLimit,
+            secondaryLimit: apiData.secondaryLimit,
+            extraRateWindows: apiData.extraRateWindows.isEmpty ? nil : apiData.extraRateWindows,
+            creditsRemaining: apiData.creditsRemaining,
+            creditsAvailable: apiData.creditsAvailable,
+            balanceIsWorkspace: apiData.balanceIsWorkspace,
+            codexCreditLimit: apiData.codexCreditLimit,
+            codexMonthlyCreditsUsed: apiData.codexMonthlyCreditsUsed,
             // Prefer the page-derived plan (more specific, e.g. Pro Lite) over the generic API plan_type.
             accountPlan: previous?.accountPlan ?? apiData.accountPlan,
-            subscriptionExpiresAt: subscriptionResult.succeeded
-                ? subscriptionResult.metadata?.expiresAt
-                : previous?.subscriptionExpiresAt,
-            subscriptionRenewsAt: subscriptionResult.succeeded
-                ? subscriptionResult.metadata?.renewsAt
-                : previous?.subscriptionRenewsAt,
             updatedAt: updatedAt)
+        return self.fillingMissingPageFields(current, from: previous)
     }
 
     nonisolated static func fillingMissingPageFields(
         _ snapshot: OpenAIDashboardSnapshot,
-        from previous: OpenAIDashboardSnapshot?,
-        subscriptionResult: OpenAISubscriptionFetchResult = .unavailable) -> OpenAIDashboardSnapshot
+        from previous: OpenAIDashboardSnapshot?) -> OpenAIDashboardSnapshot
     {
-        guard let previous, self.dashboardEmailsMatch(snapshot.signedInEmail, previous.signedInEmail),
-              self.dashboardCanReuseSnapshot(previous, accountID: snapshot.accountID)
-        else {
-            return snapshot
-        }
+        guard let previous = self.reusableSnapshot(
+            previous, email: snapshot.signedInEmail, accountID: snapshot.accountID)
+        else { return snapshot }
+        // An explicit current response can withhold a balance deliberately; do not restore the previous one.
         let usesCurrentBalance = snapshot.creditsRemaining != nil || snapshot.creditsAvailable != nil
-        let subscriptionExpiresAt = subscriptionResult.succeeded
-            ? snapshot.subscriptionExpiresAt
-            : snapshot.subscriptionExpiresAt ?? previous.subscriptionExpiresAt
-        let subscriptionRenewsAt = subscriptionResult.succeeded
-            ? snapshot.subscriptionRenewsAt
-            : snapshot.subscriptionRenewsAt ?? previous.subscriptionRenewsAt
         return OpenAIDashboardSnapshot(
             signedInEmail: snapshot.signedInEmail,
             accountID: snapshot.accountID,
@@ -138,30 +86,40 @@ extension OpenAIDashboardFetcher {
             creditsRemaining: usesCurrentBalance ? snapshot.creditsRemaining : previous.creditsRemaining,
             creditsAvailable: snapshot.creditsAvailable ?? previous.creditsAvailable,
             balanceIsWorkspace: usesCurrentBalance ? snapshot.balanceIsWorkspace : previous.balanceIsWorkspace,
-            codexCreditLimit: snapshot.codexCreditLimit ?? previous.codexCreditLimit,
+            codexCreditLimit: snapshot.codexMonthlyCreditsUsed == nil
+                ? snapshot.codexCreditLimit ?? previous.codexCreditLimit : nil,
+            codexMonthlyCreditsUsed: snapshot.codexCreditLimit == nil
+                ? snapshot.codexMonthlyCreditsUsed ?? previous.uncappedCredits(inMonthOf: snapshot.updatedAt) : nil,
             accountPlan: snapshot.accountPlan ?? previous.accountPlan,
-            subscriptionExpiresAt: subscriptionExpiresAt,
-            subscriptionRenewsAt: subscriptionRenewsAt,
+            subscriptionExpiresAt: snapshot.subscriptionExpiresAt ?? previous.subscriptionExpiresAt,
+            subscriptionRenewsAt: snapshot.subscriptionRenewsAt ?? previous.subscriptionRenewsAt,
             updatedAt: snapshot.updatedAt)
     }
 
-    private nonisolated static func dashboardCanReuseSnapshot(
-        _ previous: OpenAIDashboardSnapshot?, accountID: String?) -> Bool
+    /// The previous snapshot, when it belongs to the same login and account.
+    private nonisolated static func reusableSnapshot(
+        _ previous: OpenAIDashboardSnapshot?, email: String?, accountID: String?) -> OpenAIDashboardSnapshot?
     {
-        guard let previous else { return false }
+        guard let previous, self.dashboardEmailsMatch(email, previous.signedInEmail) else { return nil }
         let currentID = ManagedCodexAccount.normalizeWorkspaceAccountID(accountID)
         let previousID = ManagedCodexAccount.normalizeWorkspaceAccountID(previous.accountID)
-        if previous.requiresWorkspaceBalanceScope {
-            return currentID != nil && currentID == previousID
-        }
         // Legacy personal dashboards and page-only refreshes predate API account IDs.
-        guard let currentID, let previousID else { return true }
-        return currentID == previousID
+        if !previous.requiresWorkspaceBalanceScope, currentID == nil || previousID == nil { return previous }
+        return currentID != nil && currentID == previousID ? previous : nil
     }
 
     private nonisolated static func dashboardEmailsMatch(_ first: String?, _ second: String?) -> Bool {
         guard let first = CodexIdentityResolver.normalizeEmail(first) else { return false }
         return first == CodexIdentityResolver.normalizeEmail(second)
+    }
+}
+
+extension OpenAIDashboardSnapshot {
+    fileprivate func uncappedCredits(inMonthOf date: Date) -> Double? {
+        guard let used = self.codexMonthlyCreditsUsed,
+              Calendar(identifier: .gregorian).isDate(self.updatedAt, equalTo: date, toGranularity: .month)
+        else { return nil }
+        return used
     }
 }
 #endif

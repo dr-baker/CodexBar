@@ -9,7 +9,7 @@ struct LocalizationLanguageCatalogTests {
             #expect(L("Accounts") == "حساب\u{200C}ها")
         }
         CodexBarLocalizationOverride.$appLanguage.withValue("ar") {
-            #expect(L("Google accounts") == "حسابات Google")
+            #expect(L("Accounts") == "الحسابات")
         }
     }
 
@@ -21,13 +21,16 @@ struct LocalizationLanguageCatalogTests {
         let english = try #require(NSDictionary(contentsOf: resources
                 .appendingPathComponent("en.lproj/Localizable.strings")) as? [String: String])
         let keys = [
+            "cycle_provider_shortcut_title",
+            "cycle_provider_shortcut_subtitle",
             "Skip cost refresh",
             "%@ accounts",
             "All accounts",
             "By model and reasoning effort",
             "CodexBar follows",
             "Color by provider",
-            "Cursor app session expired — open Cursor to sign in again, or sign in to cursor.com in your browser.",
+            "Grok Build app session expired — open Grok Build to sign in again, "
+                + "or sign in to cursor.com in your browser.",
             "Pace sign",
             "Ahead of pace is +",
             "Reserve is +",
@@ -46,6 +49,7 @@ struct LocalizationLanguageCatalogTests {
             "Refresh all accounts",
             "Refreshes up to %@ accounts at a time.",
             "Show OpenDesign usage",
+            "Show fewer accounts",
             "Sign in to OpenDesign, then refresh CodexBar.",
             "Speed range needs 4 completed turns.",
             "Unknown model",
@@ -172,6 +176,7 @@ struct LocalizationLanguageCatalogTests {
         "language_persian",
         "language_thai",
         "language_galician",
+        "language_czech",
     ]
 
     @Test
@@ -250,12 +255,6 @@ struct LocalizationLanguageCatalogTests {
     }
 
     @Test
-    func `app language catalog includes Galician`() {
-        #expect(AppLanguage.allCases.contains(.galician))
-        #expect(AppLanguage.galician.rawValue == "gl")
-    }
-
-    @Test
     func `adaptive activity consent is localized in every app language`() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -321,6 +320,7 @@ struct LocalizationLanguageCatalogTests {
             .galician: "Galego",
             .catalan: "Català",
             .swedish: "Svenska",
+            .czech: "Čeština",
         ]
 
         #expect(expected.count == AppLanguage.allCases.count)
@@ -338,41 +338,38 @@ struct LocalizationLanguageCatalogTests {
 
     @Test
     func `system language preserves an external Apple Languages override`() {
-        Self.withTemporaryDefaults(for: #function) { defaults, _ in
-            defaults.set(["de"], forKey: "AppleLanguages")
+        let defaults = InMemoryUserDefaults()
+        defaults.set(["de"], forKey: "AppleLanguages")
 
-            AppLanguagePreferenceMigration.clearLegacyOverrideIfOwned(
-                storedAppLanguage: "",
-                defaults: defaults)
+        AppLanguagePreferenceMigration.clearLegacyOverrideIfOwned(
+            storedAppLanguage: "",
+            defaults: defaults)
 
-            #expect(defaults.stringArray(forKey: "AppleLanguages") == ["de"])
-        }
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["de"])
     }
 
     @Test
     func `matching legacy language override is cleared`() {
-        Self.withTemporaryDefaults(for: #function) { defaults, suiteName in
-            defaults.set(["ja"], forKey: "AppleLanguages")
+        let defaults = InMemoryUserDefaults()
+        defaults.set(["ja"], forKey: "AppleLanguages")
 
-            AppLanguagePreferenceMigration.clearLegacyOverrideIfOwned(
-                storedAppLanguage: "ja",
-                defaults: defaults)
+        AppLanguagePreferenceMigration.clearLegacyOverrideIfOwned(
+            storedAppLanguage: "ja",
+            defaults: defaults)
 
-            #expect(defaults.persistentDomain(forName: UserDefaults.testDomain(suiteName))?["AppleLanguages"] == nil)
-        }
+        #expect(defaults.object(forKey: "AppleLanguages") == nil)
     }
 
     @Test
     func `unrelated external language override is preserved`() {
-        Self.withTemporaryDefaults(for: #function) { defaults, _ in
-            defaults.set(["de"], forKey: "AppleLanguages")
+        let defaults = InMemoryUserDefaults()
+        defaults.set(["de"], forKey: "AppleLanguages")
 
-            AppLanguagePreferenceMigration.clearLegacyOverrideIfOwned(
-                storedAppLanguage: "ja",
-                defaults: defaults)
+        AppLanguagePreferenceMigration.clearLegacyOverrideIfOwned(
+            storedAppLanguage: "ja",
+            defaults: defaults)
 
-            #expect(defaults.stringArray(forKey: "AppleLanguages") == ["de"])
-        }
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["de"])
     }
 
     @Test
@@ -414,6 +411,13 @@ struct LocalizationLanguageCatalogTests {
                 "terminal_app_title": "Terminal predeterminado",
                 "terminal_app_subtitle": "Terminal usado pola acción Abrir terminal",
             ],
+            "cs": [
+                "language_czech": "Čeština",
+                "tab_general": "Obecné",
+                "quit_app": "Ukončit CodexBar",
+                "terminal_app_title": "Výchozí terminál",
+                "terminal_app_subtitle": "Terminál používaný akcí Otevřít terminál",
+            ],
             "ca": [
                 "Projects": "Projectes",
                 "iCloud Sync": "Sincronització amb iCloud",
@@ -422,8 +426,6 @@ struct LocalizationLanguageCatalogTests {
                 "Copy Image": "Copia la imatge",
                 "hooks_add_rule": "Afegeix una regla",
                 "menu_bar_layout_scope_help": "Editeu la disposició predeterminada o substituïu-la per a un proveïdor.",
-                "A managed Codex login is already running. Wait for it to finish before adding ":
-                    "Ja hi ha un inici de sessió gestionat de Codex en curs. Espereu que acabi abans d'afegir ",
                 "%@: %@": "%@: %@",
                 "Sign in with Claude Code...": "Inicia sessió amb Claude Code...",
                 "keychain_access_caption":
@@ -433,12 +435,8 @@ struct LocalizationLanguageCatalogTests {
                     "estarà disponible mentre aquesta opció estigui activada; enganxeu manualment les " +
                     "capçaleres Cookie a Proveïdors. L'OAuth de Claude/Codex mitjançant la CLI continuarà funcionant.",
                 "language_catalan": "Català",
-                "menu_bar_metric_subtitle_mistral":
-                    "Trieu entre la despesa de l'API de Mistral i l'ús del Monthly Plan per a la barra de menús.",
                 "quota_warning_notifications_subtitle":
                     "Avisa quan la quota restant de sessió o setmanal baixa per sota dels llindars configurats.",
-                "refresh_on_open_subtitle":
-                    "Obté l'ús més recent de cada proveïdor cada vegada que obriu el menú.",
             ],
         ]
 
@@ -464,19 +462,20 @@ struct LocalizationLanguageCatalogTests {
         #expect(german["refresh_manual"] == "Manuell")
     }
 
-    @Test
-    func `galician localization matches the English catalog`() throws {
+    @Test(arguments: [(AppLanguage.galician, "gl"), (.czech, "cs")])
+    func `Galician and Czech match the English catalog`(option: AppLanguage, language: String) throws {
+        #expect(AppLanguage.allCases.contains(option))
+        #expect(option.rawValue == language)
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let resourcesURL = root.appendingPathComponent("Sources/CodexBar/Resources")
-        let englishURL = resourcesURL.appendingPathComponent("en.lproj/Localizable.strings")
-        let galicianURL = resourcesURL.appendingPathComponent("gl.lproj/Localizable.strings")
-        let english = try #require(NSDictionary(contentsOf: englishURL) as? [String: String])
-        let galician = try #require(NSDictionary(contentsOf: galicianURL) as? [String: String])
-
-        #expect(Set(galician.keys) == Set(english.keys))
+        let resources = root.appendingPathComponent("Sources/CodexBar/Resources")
+        func keys(_ locale: String) throws -> Set<String> {
+            let url = resources.appendingPathComponent("\(locale).lproj/Localizable.strings")
+            return try Set(#require(NSDictionary(contentsOf: url) as? [String: String]).keys)
+        }
+        #expect(try keys(language) == keys("en"))
     }
 
     @Test
@@ -491,7 +490,7 @@ struct LocalizationLanguageCatalogTests {
             includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "lproj" }
 
-        #expect(catalogs.count == 23)
+        #expect(catalogs.count == AppLanguage.allCases.count - 1)
         for catalogURL in catalogs {
             let stringsURL = catalogURL.appendingPathComponent("Localizable.strings")
             let catalog = try #require(NSDictionary(contentsOf: stringsURL) as? [String: String])
@@ -516,7 +515,7 @@ struct LocalizationLanguageCatalogTests {
             includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "lproj" }
 
-        #expect(catalogs.count == 23)
+        #expect(catalogs.count == AppLanguage.allCases.count - 1)
         for catalogURL in catalogs {
             let stringsURL = catalogURL.appendingPathComponent("Localizable.strings")
             let catalog = try #require(NSDictionary(contentsOf: stringsURL) as? [String: String])
@@ -593,8 +592,6 @@ struct LocalizationLanguageCatalogTests {
             let stringsURL = catalogURL.appendingPathComponent("Localizable.strings")
             let catalog = try #require(NSDictionary(contentsOf: stringsURL) as? [String: String])
             let title = catalog["weekly_progress_work_days_title"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let subtitle = catalog["weekly_progress_work_days_subtitle"]?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
             let appearanceKeys = [
                 "workday_tick_appearance_title",
                 "workday_tick_appearance_subtitle",
@@ -604,7 +601,6 @@ struct LocalizationLanguageCatalogTests {
             ]
 
             #expect(title?.isEmpty == false, "Missing workday title in \(catalogURL.lastPathComponent)")
-            #expect(subtitle?.isEmpty == false, "Missing workday subtitle in \(catalogURL.lastPathComponent)")
             for key in appearanceKeys {
                 let value = catalog[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 #expect(value?.isEmpty == false, "Missing \(key) in \(catalogURL.lastPathComponent)")
@@ -669,7 +665,7 @@ struct LocalizationLanguageCatalogTests {
         #expect(catalog["language_korean"] == "한국어")
         #expect(catalog["tab_general"] == "일반")
         #expect(catalog["quota_warning_session"] == "세션")
-        #expect(catalog["quota_warning_warn_at"] == "경고 기준")
+        #expect(catalog["quota_warning_warning"] == "경고")
         #expect(catalog["quit_app"] == "CodexBar 종료")
     }
 
@@ -681,7 +677,6 @@ struct LocalizationLanguageCatalogTests {
         #expect(turkish["language_turkish"] == "Türkçe")
         #expect(turkish["tab_general"] == "Genel")
         #expect(turkish["quit_app"] == "CodexBar'dan Çık")
-        #expect(turkish["display_mode_percent_desc"]?.contains("%45") == true)
         #expect(turkish["session_depleted_notification_body"]?.hasPrefix("0% kaldı.") == true)
 
         let format = try #require(turkish["quota_warning_notification_body"])
@@ -699,12 +694,12 @@ struct LocalizationLanguageCatalogTests {
             arguments: ["12 Haz", "45"])
         #expect(historyLabel == "12 Haz: 45% kullanıldı")
 
-        let miniMaxFormat = try #require(turkish["minimax_used_percent_format"])
-        let miniMaxLabel = String(
-            format: miniMaxFormat,
+        let usedFormat = try #require(turkish["%@ used"])
+        let usedLabel = String(
+            format: usedFormat,
             locale: Locale(identifier: "tr_TR"),
             arguments: ["45%"])
-        #expect(miniMaxLabel == "45% kullanıldı")
+        #expect(usedLabel == "45% kullanıldı")
     }
 
     @Test
@@ -714,149 +709,159 @@ struct LocalizationLanguageCatalogTests {
         #expect(Set(italian.keys) == Set(english.keys))
         #expect(italian["Individual credits"] == "Crediti individuali")
         #expect(italian["Workspace"] == "Spazio di lavoro")
-        #expect(italian["display_mode_reset_time"] == "Ora di reimpostazione")
-        #expect(italian["display_mode_reset_time_desc"]?.contains("↻ 15:56") == true)
+        #expect(italian["Resets %@"] == "Si resetta %@")
         #expect(italian["ory_session_…=…; csrftoken=…"] == "ory_session_…=…; csrftoken=…")
         #expect(italian["quota_warning_notifications_subtitle"]?.contains("scende sotto") == true)
         #expect(italian["metric_mistral_payg"] == "A consumo")
         #expect(italian["metric_mistral_monthly_plan"] == "Piano mensile")
 
-        // Brands, protocol examples, pure format strings and accepted Italian cognates.
-        let intentionallyUnchanged: Set = [
-            "/Applications/TcrBar.app/Contents/MacOS/tcr",
-            "<1%% %@",
-            "%.0f%% %@",
-            "%@ %@",
-            "%@: %@",
-            "%@h",
-            "00000000-0000-0000-0000-000000000000",
-            "AKIA...",
-            "API URL",
-            "Amp CLI",
-            "Bailian CLI",
-            "Base",
-            "Bearer eyJ...",
-            "Bonus",
-            "Chatbox AI",
-            "Chrome",
-            "Cookie: ...",
-            "Cookie: llama_dev_sess=...",
-            "Cookie: …",
-            "Cursor",
-            "Enterprise",
-            "Flash",
-            "Flash Lite",
-            "Gateway URL",
-            "Gemini CLI",
-            "Gemini Flash",
-            "Gemini app",
-            "GitHub",
-            "GitHub cookies",
-            "Google Developer Program",
-            "Google OAuth",
-            "Grok CLI",
-            "Helmcode Cloud",
-            "Input",
-            "Kimi Code",
-            "LLMMAN_API_KEY",
-            "NaN Builders",
-            "No",
-            "Oasis-Token",
-            "Oasis-Token=…",
-            "OpenCodex",
-            "OpenDesign",
-            "Output",
-            "Pro",
-            "Select",
-            "SiliconFlow",
-            "Singapore",
-            "SuperGrok OAuth",
-            "Token",
-            "Trae CN",
-            "Tripo",
-            "TrustedRouter",
-            "User-Agent",
-            "Web",
-            "Zed cookie",
-            "ZeroGPU",
-            "__raycast_session=…; csrf_token=…",
-            "abliteration.ai",
-            "ak_…",
-            "antigravity-cli-usage",
-            "antigravity-cli-version",
-            "byte_unit_byte",
-            "byte_unit_gigabyte",
-            "byte_unit_kilobyte",
-            "byte_unit_megabyte",
-            "cb_...",
-            "cos_…",
-            "cpk-...",
-            "curl 'https://ai.zoom.us/ai-computer/api/v1/credits/status' -H 'authorization: ...'",
-            "default",
-            "dg_...",
-            "fk-...",
-            "fw_...",
-            "github.com",
-            "gpt-4o-mini",
-            "gsk_...",
-            "hooks_executable_placeholder",
-            "hooks_threshold_placeholder",
-            "http_server_dashboard",
-            "https://api.aixy-gateway.com",
-            "https://api.siliconflow.cn",
-            "https://bifrost.example.com",
-            "https://litellm.example.com",
-            "https://openrouter.ai/api/v1",
-            "https://proxy.example.com",
-            "https://resource.openai.azure.com",
-            "https://sub2api.example.com",
-            "kilo_...",
-            "language_arabic",
-            "language_galician",
-            "language_italian",
-            "language_persian",
-            "language_russian",
-            "language_thai",
-            "link_github",
-            "menu_bar_layout_separator_tilde",
-            "ollama-...",
-            "org/example-org",
-            "ory_session_…=…; csrftoken=…",
-            "proj_...",
-            "project-slug",
-            "section_privacy",
-            "session_id=…",
-            "session_quota_estimate_value_format",
-            "sessionid=…; csrftoken=…",
-            "sgamp_...",
-            "sk-...",
-            "sk-admin-...",
-            "sk-ant-admin...",
-            "sk-or-v1-...",
-            "sk-…",
-            "us-east-1",
-            "user@example.com",
-            "v0_...",
-            "wk-...",
-            "wrk_…",
-            "ws_…",
-            "x0mh0x",
-            "xai-...",
-            "xi-...",
-            "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-            "~/.local/bin/cswap",
-            "~/Library/Application Support/JetBrains/IntelliJIdea2024.3",
-            // Measurement units and numeric formats are shared with English.
-            "spend_performance_percent",
-            "spend_performance_rate",
-            "spend_performance_rate_range",
-            "spend_performance_seconds",
-            "spend_tools_coverage",
-            "spend_tools_milliseconds",
-        ]
         let unchanged = Set(english.keys.filter { italian[$0] == english[$0] })
-        #expect(unchanged == intentionallyUnchanged)
+        #expect(unchanged == Self.italianIntentionallyUnchanged)
     }
+
+    /// Brands, protocol examples, pure format strings and accepted Italian cognates.
+    private static let italianIntentionallyUnchanged: Set = [
+        "/Applications/TcrBar.app/Contents/MacOS/tcr",
+        "<1%% %@",
+        "%.0f%% %@",
+        "%@ %@",
+        "%@: %@",
+        "%@h",
+        "00000000-0000-0000-0000-000000000000",
+        "AKIA...",
+        "API URL",
+        "Amp CLI",
+        "Bailian CLI",
+        "Base",
+        "Bearer eyJ...",
+        "Bonus",
+        "C/G 5h",
+        "Chatbox AI",
+        "Chrome",
+        "Claude/GPT",
+        "Cookie: ...",
+        "Cookie: llama_dev_sess=...",
+        "Cookie: …",
+        "Cursor",
+        "Enterprise",
+        "Flash",
+        "Flash Lite",
+        "G 5h",
+        "Gateway URL",
+        "Gemini CLI",
+        "Gemini Flash",
+        "Gemini app",
+        "GitHub",
+        "GitHub cookies",
+        "Google AI Ultra",
+        "Google Developer Program",
+        "Grok Build",
+        "Grok CLI",
+        "Helmcode Cloud",
+        "Higgsfield",
+        "Input",
+        "Kimi Code",
+        "LLMMAN_API_KEY",
+        "Morse",
+        "Meshy",
+        "Muse CLI",
+        "NaN Builders",
+        "No",
+        "OAuth",
+        "Oasis-Token",
+        "Oasis-Token=…",
+        "OpenCodex",
+        "OpenDesign",
+        "Output",
+        "Pro",
+        "Proton Lumo",
+        "Select",
+        "SiliconFlow",
+        "Singapore",
+        "SuperGrok OAuth",
+        "Token",
+        "Trae CN",
+        "Tripo",
+        "TrustedRouter",
+        "User-Agent",
+        "Web",
+        "Zed cookie",
+        "ZeroGPU",
+        "__raycast_session=…; csrf_token=…",
+        "abliteration.ai",
+        "ak_…",
+        "antigravity-cli-version",
+        "byte_unit_byte",
+        "byte_unit_gigabyte",
+        "byte_unit_kilobyte",
+        "byte_unit_megabyte",
+        "cb_...",
+        "cos_…",
+        "cpk-...",
+        "curl 'https://ai.zoom.us/ai-computer/api/v1/credits/status' -H 'authorization: ...'",
+        "default",
+        "dg_...",
+        "fk-...",
+        "fw_...",
+        "github.com",
+        "gpt-4o-mini",
+        "gsk_...",
+        "hooks_executable_placeholder",
+        "hooks_threshold_placeholder",
+        "http_server_dashboard",
+        "https://api.aixy-gateway.com",
+        "https://api.siliconflow.cn",
+        "https://bifrost.example.com",
+        "https://litellm.example.com",
+        "https://openrouter.ai/api/v1",
+        "https://proxy.example.com",
+        "https://resource.openai.azure.com",
+        "https://sub2api.example.com",
+        "kilo_...",
+        "language_arabic",
+        "language_czech",
+        "language_galician",
+        "language_italian",
+        "language_persian",
+        "language_russian",
+        "language_thai",
+        "link_github",
+        "menu_bar_layout_separator_tilde",
+        "ollama-...",
+        "org/example-org",
+        "ory_session_…=…; csrftoken=…",
+        "proj_...",
+        "project-slug",
+        "section_privacy",
+        "session_id=…",
+        "session_quota_estimate_value_format",
+        "sessionid=…; csrftoken=…",
+        "sgamp_...",
+        "sk-...",
+        "sk-admin-...",
+        "sk-ant-admin...",
+        "sk-or-v1-...",
+        "sk-…",
+        "us-east-1",
+        "user@example.com",
+        "v0_...",
+        "wk-...",
+        "wrk_…",
+        "ws_…",
+        "x0mh0x",
+        "xai-...",
+        "xi-...",
+        "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+        "~/.local/bin/cswap",
+        "~/Library/Application Support/JetBrains/IntelliJIdea2024.3",
+        // Measurement units and numeric formats are shared with English.
+        "spend_performance_percent",
+        "spend_performance_rate",
+        "spend_performance_rate_range",
+        "spend_performance_seconds",
+        "spend_tools_coverage",
+        "spend_tools_milliseconds",
+    ]
 }
 
 extension LocalizationLanguageCatalogTests {
@@ -918,8 +923,7 @@ extension LocalizationLanguageCatalogTests {
         #expect(Set(polish.keys) == Set(english.keys))
         #expect(polish["Individual credits"] == "Kredyty indywidualne")
         #expect(polish["Workspace"] == "Obszar roboczy")
-        #expect(polish["display_mode_reset_time"] == "Godzina resetu")
-        #expect(polish["display_mode_reset_time_desc"]?.contains("↻ 15:56") == true)
+        #expect(polish["Resets %@"] == "Reset %@")
     }
 
     @Test
@@ -973,17 +977,6 @@ extension LocalizationLanguageCatalogTests {
         let english = try #require(NSDictionary(contentsOf: enURL) as? [String: String])
         let localized = try #require(NSDictionary(contentsOf: localizedURL) as? [String: String])
         return (english, localized)
-    }
-
-    private static func withTemporaryDefaults(
-        for testName: String,
-        _ body: (UserDefaults, String) -> Void)
-    {
-        let suiteName = "LocalizationLanguageCatalogTests.\(testName).\(UUID().uuidString)"
-        let defaults = UserDefaults(testSuite: suiteName)!
-        defaults.removeTestDomain(forName: suiteName)
-        defer { defaults.removeTestDomain(forName: suiteName) }
-        body(defaults, suiteName)
     }
 }
 

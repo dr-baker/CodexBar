@@ -13,23 +13,28 @@ Closing Settings releases its hosted panes so hidden content stops reacting to u
 
 Settings selectors use native popup controls in official builds. Imported custom values, such as three work days, stay visible alongside the preset choices.
 
-On macOS 26 and later, Settings uses the system split-view sidebar, toolbar, search, and scroll-edge effects. The native sidebar toggle and divider can hide or restore the sidebar; its saved width is preserved. The detail scroll view and frosted toolbar backing fill the available column even in wide windows. Earlier macOS versions keep the existing sidebar, titlebar layout, and detail reading-width cap.
 On macOS 26 and later, Settings uses the system split-view sidebar, toolbar, search, and scroll-edge effects. The native sidebar toggle and divider can hide or restore the sidebar; its saved width is preserved. Provider sorting controls hide with the sidebar and return when it reopens. The detail scroll view and frosted toolbar backing fill the available column even in wide windows. Earlier macOS versions keep the existing sidebar, titlebar layout, and detail reading-width cap.
 
+- Command-F focuses **Search settings** and reveals the sidebar when hidden. While editing text, the editor keeps its own shortcuts.
 - Back and Forward revisit the panes you opened, using Command-[ and Command-] as in System Settings. Selecting a new pane after going back clears forward history; reselecting the current pane preserves it. The last pane still restores at launch, while navigation history lasts only for the current app session. Hidden Debug panes are removed from history. On macOS 26 and later, the controls use the native toolbar; macOS 14/15 retain the native window title and show the controls above the pane content. The native window title stays set on every version for accessibility and the Window menu. About and Acknowledgements share this history. Opening About explicitly returns to its root; reopening Settings preserves the current destination during the session. Only the pane, not a subpage or history, restores after relaunch.
 - Dock presence follows startup and actual window transitions instead of rescanning windows on every app update. Scheduled Sparkle alerts still request temporary Dock presence, including alerts shown behind another app.
 - Menu → Highlight menu cards on hover is on by default. Turn it off to keep normal text and usage-bar colors on provider cards, Overview cards, and Refresh while hovering. Keyboard selection stays visible; clicks and submenus are unchanged. The choice persists locally across restarts.
 - The provider sidebar keeps saved order and the one-click alphabetical toggle (enabled first). The adjacent
-  menu offers Only show enabled providers and Restore default order. Restore is disabled when the saved order
-  is already the default and alphabetical sorting is off. Search matches Settings pane titles, service names, provider IDs,
+  menu offers Weekly reset, Only show enabled providers, and Restore default order. Restore is disabled when the saved order
+  is already the default and automatic sorting is off. Search matches Settings pane titles, service names, provider IDs,
   CLI names, and CLI aliases, ignoring case and accents. Individual settings controls are not indexed.
-- Browsing filters do not rewrite provider configuration or menu bar order. Dragging is available only in the
+- Browsing filters do not rewrite provider configuration or saved menu bar order. Dragging is available only in the
   unfiltered saved-order view and retains hidden plugin positions. Restore default order resets built-in service
   positions to the catalog order, preserving provider configuration and plugins. Undo (also available through
   the native undo command) reverses the latest sidebar order change without reverting later credential edits;
   external order changes invalidate it. The enabled-only filter stays local, and alphabetical sorting keeps its
   existing sync and portable-transfer preference.
-- App copy, credential-expiry alerts, share cards, number formatting, and layout direction follow the selected app language. Widgets use the system language independently; all 23 supported languages have complete app catalogs and generated widget catalogs. After editing app translations or widget lookup keys, run `node Scripts/sync-widget-locales.mjs`; `make check` verifies key coverage, format arguments, plural branches, and generated resources.
+- Weekly reset orders enabled sidebar providers, popup tabs, and selected Overview cards by their next reported
+  seven-day reset. Unknown, expired, and absent weekly resets follow in saved order. Reopening the popup uses the
+  latest snapshots and keeps the selected provider. Overview keeps its selected providers and six-provider limit;
+  with Show all accounts in Overview, visible account rows use their own reset dates. The option defaults off,
+  persists locally, and leaves the saved provider order unchanged. Restore default order and Undo include this sort choice.
+- App copy, credential-expiry alerts, share cards, number formatting, and layout direction follow the selected app language. Widgets use the system language independently; all 24 supported languages have complete app catalogs and generated widget catalogs. After editing app translations or widget lookup keys, run `node Scripts/sync-widget-locales.mjs`; `make check` verifies key coverage, format arguments, plural branches, and generated resources.
 - Notifications → Reset notifications is off by default and uses confirmed session and weekly resets, independently of confetti. Alerts name the provider and window; account labels appear only when Hide personal info is off. The existing macOS notification permission and Focus/Do Not Disturb settings control delivery; this toggle adds no startup permission request.
 - Enabled reset confetti runs for about 8.5 seconds so upward-launched pieces finish falling offscreen before the overlay closes. It remains click-through throughout the celebration.
 - Reset alerts and session-restored alerts share account-scoped reset receipts. Switching accounts establishes a fresh session-notification baseline. Known reset boundaries are persisted per provider, account, and window, preventing repeated banners after refreshes or restarts; a different account or a newly advanced boundary can notify independently. Without reset metadata, the existing detector requires a new usage cycle before notifying again; a new depleted episode can still produce a restored notice. Returning timestamps identify an already-announced cycle without replaying it, and previously announced boundaries stay deduplicated. The reset toggle supports portable preference export/import and remains local unless explicitly transferred.
@@ -38,7 +43,7 @@ On macOS 26 and later, Settings uses the system split-view sidebar, toolbar, sea
 - General → Preferred Currency supports Turkish lira (`TRY`, `₺`), New Zealand dollar (`NZD`), `SEK`, `NOK`, `DKK`, `PLN`, `BRL`, `MXN`, `ZAR`, `THB`, `IDR`, `VND`, `UAH`, and Israeli new shekel (`ILS`, `₪`) alongside the existing currencies, using the shared daily exchange rates and offline fallback for cost estimates.
 - General shows the app version and build beside Quit; About keeps its Version row even for Homebrew or unsigned builds.
 - Provider accent colors use a hex field and a color picker that also previews the selected color; Reset restores the provider default.
-- General → Default terminal supports installed Terminal, iTerm, Ghostty, and stable Warp. Terminal is the default and fallback. Warp launches target its app directly and use owner-only temporary tab configs, removed after one minute; interrupted-launch leftovers are cleaned on the next app start.
+- General → Default terminal supports installed Terminal, iTerm, Ghostty, Rex, and stable Warp. Terminal is the default and fallback. Rex opens a new session on this Mac using its AppleScript support. Warp launches target its app directly and use owner-only temporary tab configs, removed after one minute; interrupted-launch leftovers are cleaned on the next app start.
 - Provider → Visible usage items includes titled provider detail sections. Choices persist across language changes and apply to provider cards and Overview. Untitled details remain visible; cost-summary sections stay controlled by their existing display setting.
 - The empty SwiftUI Settings placeholder is dismissed once per presentation, on the next main-queue turn after AppKit finishes ordering it onscreen. Retained hidden windows are left alone; the real Settings window is reused while it remains open.
 - The placeholder never promotes the app to a Dock application or keeps it there. This avoids the launch-time Dock icon on macOS 27 when AppKit accepts promotion but refuses to restore accessory policy. Real Settings and update dialogs still request temporary Dock presence; the OS can still refuse demotion after those dialogs close.
@@ -83,6 +88,8 @@ Stacked rows with leading window labels align their values and meters after the 
 - Overview uses native vertical scrolling when its menu exceeds the visible height. Fitted menus retain coarse-wheel provider highlighting; precise input and row submenus keep their native scrolling behavior. Scrolling after Command-R still prevents a pending refresh from resetting the viewport.
 - Menu → Overview layout offers Detailed (default) and Compact. Compact keeps provider/account headers and labeled quota bars, omits their reset/detail lines and supplemental sections, and retains detail-only providers. Select a provider for its full card. Visibility choices and the shared Usage & Spend summary continue to apply.
 - Menu-card wrappers use standard non-vibrant view behavior so white GPU-tinted Overview content remains visible on macOS 15. Overview selection stays outside the SwiftUI graph, with native submenu click and drag tracking retained.
+- Opening the merged menu prepares the other provider tabs for switching, even when the visible tab was already up to date.
+- While the merged menu is open, [provider switcher shortcuts](configuration.md#provider-switcher-shortcuts) act on the first queued key press, even when macOS reports the keyboard activity late.
 - The global open-menu keyboard shortcut toggles the currently tracked menu closed before opening a new one.
 - Display → Menu Bar → Layout provides presets plus a token editor. Tokens can be clicked to append, dragged from the
   palette, reordered between one or two lines, dragged out, or removed with Delete. Layouts can be global or overridden
@@ -104,6 +111,9 @@ Stacked rows with leading window labels align their values and meters after the 
   both appear when known weekly quota-summary data is available. The separate Gemini provider reports
   Pro/Flash quotas, not these Antigravity family allowances; it does not synthesize a weekly quota.
 - Layout palette chips use their natural label widths and wrap into rows instead of squeezing longer token names into equal-width columns.
+- Clock times show the local time today, a localized tomorrow label the next day, and an abbreviated weekday
+  two to six calendar days ahead. At seven days and beyond they show the month and day. This applies to
+  menu cards and **Reset at** tokens, including named Antigravity windows.
 - Time tokens offer Session and Weekly variants of Resets in and Reset at, including in conditional branches.
   Hidden conditional reset tokens do not schedule display refreshes. Clock-based conditions still schedule their
   own updates so the reset appears when its condition changes.
@@ -133,7 +143,8 @@ Stacked rows with leading window labels align their values and meters after the 
 | --- | --- | --- |
 | Identity | Icon, Provider name, Account | Provider-scoped branding and identity |
 | Usage | Session %, Weekly %, Scoped weekly %, Auto %, Spend %, Usage bar | Window percentage or a compact three-glyph usage bar |
-| Usage | Named allowances (Cursor Grok Bot, Antigravity family weekly quotas) | Own label and percentage; a saved selection shows a dash when unavailable |
+| Usage | Named allowances (Cursor Grok Bot, Antigravity family five-hour and weekly quotas) | Own label and percentage; a saved selection shows a dash when unavailable |
+| Usage | Session pace, Weekly pace, Auto pace, Spend pace, named allowance pace (such as Gemini weekly) | Signed pace delta for that window. Named allowance pace is offered only for allowances with a known window length |
 | Usage | Session pace, Weekly pace, Auto pace, Spend pace | Signed pace delta for that window |
 | Time | Resets in, Reset at (automatic, Session, Weekly, Spend), Runs out | Selected-window relative reset, absolute reset, or pace estimate |
 | Money | Balance, Cost today, Cost (History window), Spend, Spend / budget | Provider balance or remaining credits, or local cost estimate. Cost (History window) is the total for the selected [History window](cost-reporting-periods.md), and cost thresholds compare that window's total. Spend and Spend / budget show the provider-reported amount spent, alone or against its budget |
@@ -145,10 +156,13 @@ currency symbol; credit-denominated caps have no currency prefix and no monetary
 reported period and becomes available after 1% of that period. Existing layouts are unchanged; new installs also
 include a **Spend over 90% used** conditional rule.
 
-Layouts, overrides, and rules are stored in V7. A build that reads V6 gets a projection that maps each extra separator
+Named allowance pace uses its own usage and reset window and stays unavailable when that allowance is unknown. Like Session and Auto pace, it updates with usage refreshes; it does not add a separate clock tick.
+
+Layouts, overrides, and rules are stored in V8. A build that reads V7 gets a projection that maps each named
+allowance pace to that allowance's percentage. A build that reads V6 gets a projection that maps each extra separator
 glyph to the separator dot, so the layout stays visible there. Older builds read a V5 projection without Spend tokens
 or rules; V4 and earlier projections retain their existing compatibility behavior. Returning restores the full layout
-when the older copy was unchanged. Edits in an older build take precedence, while untouched overrides and Spend rules survive;
+when the older copy was unchanged. Edits in an older build take precedence, while untouched overrides, named allowance pace rules, and Spend rules survive;
 clearing the older rule library deliberately clears all rules.
 
 The pace tokens render the same delta the menu card shows as "in deficit"/"in reserve", in the compact signed form the
@@ -217,7 +231,12 @@ model-generic token label while the rendered menu-bar prefix and accessibility l
 ## Menu card
 - Cards with a history submenu show the active menu selection; deselecting the card clears it. Credits and other sections are separate menu items, so selecting usage does not highlight them.
 - Two-column statistics headings wrap to keep the full localized label readable, including estimated current-window tokens.
-- Provider-specific rows with resets (countdown by default; optional absolute clock display). Primary, secondary,
+- **Settings → Menu → Usage → Reset times** offers **Countdown** (default), **Clock time**, and
+  **Countdown + Clock time**. The combined option adds the same localized clock in parentheses to future
+  quota countdowns in the open menu. Expired quotas show “Resets now” and text-only resets appear once.
+  The menu bar, CLI and settings previews keep the previous single style. Explicit **Reset at** and
+  **Resets in** layout tokens keep their chosen format and quota window.
+- Provider-specific rows with resets. Primary, secondary,
   tertiary, and extra windows render when the provider snapshot has data for them.
 - Manual refresh updates the open card subtitle and persistent Refresh-row spinner in place. Repeated clicks share the
   active request, and the existing row geometry remains fixed through success or failure.
@@ -237,7 +256,7 @@ model-generic token label while the rendered menu-bar prefix and accessibility l
 - At four or more accounts, compact stacked rows show each constrained quota (up to two) with its own reset time.
   Healthy rows show the quota with the least remaining capacity. Percentages and resets stay scoped to the same
   account and window; a sooner reset on another quota does not replace the limiting quota's reset.
-- Compact rows use the existing Reset times countdown/absolute preference and shared formatter. Missing reset data
+- Compact rows use the same Reset times preference and shared formatter. Missing reset data
   leaves the quota label and percentage visible without inventing a time. Long localized details wrap, and VoiceOver
   includes the reset. Click a row to expand its full card; segmented cards keep their existing reset presentation.
 - Primary compact quotas honor the provider's menu-card reset policy: balance descriptions are not presented as
@@ -260,6 +279,11 @@ follows the existing pace visibility setting. Unknown usage, missing resets, and
 target. This is a budget for the remaining period, not a measurement of today's usage or an alert threshold.
 
 The **Work days** setting selects the weekly pace model. **Automatic** uses Codex historical pace when enough data is available. Historical daily credits follow local calendar-day boundaries, including midnight daylight-saving transitions. Selecting 4, 5, 6, or 7 days uses that explicit schedule for pace and ETA instead; CodexBar continues collecting history in the background, but does not use historical predictions until the setting returns to Automatic. Six days counts Monday through Saturday and excludes Sunday, including in the session forecast's remaining capacity.
+
+Automatic pace uses at least three qualifying Codex weeks for forecasts and five to show run-out risk.
+A week needs at least six samples, including one in the first 24 hours. If an early reset cuts off sampling
+before the final day, the week still counts when recorded usage rose to 100% and stayed there until sampling stopped.
+CodexBar skips overlapping dashboard estimates so that the same usage counts only once.
 
 Explicit workday schedules and daily totals in quota windows also follow actual local day boundaries when daylight saving skips midnight.
 
@@ -297,7 +321,7 @@ Cost-history submenus keep tall histories in a scrollable viewport. Switching To
 
 ### Provider percent window
 
-In Icon and Percent mode, provider settings expose a **Menu bar metric** picker when the provider supports multiple quota windows. Alongside Auto, Session, and Weekly, it offers the provider's declared named allowances: Cursor's Grok Bot and Antigravity's Gemini weekly and Claude/GPT weekly quotas. These choices remain available before a reading arrives. The choice updates top-level percent tokens in that provider’s layout and persists through its existing layout override. Named allowances render their own label and percentage, with an en dash for missing or unknown data and a real zero preserved. Balance, reset, conditional tokens, and other providers’ layouts remain independent; use the layout editor for mixed percent windows.
+In Icon and Percent mode, provider settings expose a **Menu bar metric** picker when the provider supports multiple quota windows. Alongside Auto, Session, and Weekly, it offers the provider's declared named allowances: Cursor's Grok Bot and Antigravity's Gemini and Claude/GPT five-hour and weekly quotas. These choices remain available before a reading arrives. The choice updates top-level percent tokens in that provider’s layout and persists through its existing layout override. Named allowances render their own label and percentage, with an en dash for missing or unknown data and a real zero preserved. Balance, reset, conditional tokens, and other providers’ layouts remain independent; use the layout editor for mixed percent windows.
 
 ### Inline cost chart inspection
 

@@ -27,22 +27,14 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     case galician = "gl"
     case catalan = "ca"
     case swedish = "sv"
+    case czech = "cs"
 
     var id: String {
         self.rawValue
     }
 
     var label: String {
-        L(self.labelKey, language: self.labelLanguage)
-    }
-
-    private var labelLanguage: String {
-        switch self {
-        case .system, .english:
-            "en"
-        default:
-            self.rawValue
-        }
+        L(self.labelKey, language: self == .system ? "en" : self.rawValue)
     }
 
     private var labelKey: String {
@@ -71,6 +63,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         case .galician: "language_galician"
         case .catalan: "language_catalan"
         case .swedish: "language_swedish"
+        case .czech: "language_czech"
         }
     }
 }
@@ -89,10 +82,11 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
-            Section {
+            ProxySettingsSection(proxy: self.$settings.networkProxy)
+            Section(L("section_system")) {
                 SettingsMenuPicker(
                     selection: self.$settings.appLanguage,
-                    options: GeneralSettingsMenuOptions.languages,
+                    options: AppLanguage.allCases.map(\.rawValue),
                     label: {
                         SettingsRowLabel(L("language_title"), subtitle: L("language_subtitle"))
                     },
@@ -119,7 +113,7 @@ struct GeneralPane: View {
 
                 SettingsMenuPicker(
                     selection: self.$settings.terminalApp,
-                    options: GeneralSettingsMenuOptions.terminalApps(selected: self.settings.terminalApp),
+                    options: TerminalApp.pickerOptions(selected: self.settings.terminalApp),
                     label: {
                         SettingsRowLabel(L("terminal_app_title"), subtitle: L("terminal_app_subtitle"))
                     },
@@ -133,37 +127,31 @@ struct GeneralPane: View {
                     })
 
                 Toggle(L("start_at_login_title"), isOn: self.$settings.launchAtLogin)
-            } header: {
-                Text(L("section_system"))
             }
 
             Section {
-                SettingsMenuPicker(
-                    selection: self.$settings.refreshFrequency,
-                    options: GeneralSettingsMenuOptions.refreshFrequencies,
-                    label: { Text(L("refresh_interval_title")) },
-                    optionLabel: { option in Text(option.label) })
+                SettingsMenuPicker(selection: self.$settings.refreshFrequency, optionTitle: \.label) {
+                    Text(L("refresh_interval_title"))
+                }
 
                 Toggle(L("refresh_on_open_title"), isOn: self.$settings.refreshAllProvidersOnMenuOpen)
 
                 SettingsMenuPicker(
                     selection: self.$settings.backgroundWorkLowPowerModePreference,
-                    options: GeneralSettingsMenuOptions.lowPowerModePreferences,
-                    label: {
-                        SettingsRowLabel(
-                            L("Low Power Mode"),
-                            subtitle: L(
-                                "When on, runs automatic provider, local usage, and storage refreshes no more " +
-                                    "often than every 30 minutes. Manual refresh remains available. Automatic " +
-                                    "follows the system Low Power Mode setting."))
-                    },
-                    optionLabel: { option in Text(option.label) })
-
-                Toggle(isOn: self.$settings.statusChecksEnabled) {
+                    optionTitle: \.label)
+                {
                     SettingsRowLabel(
-                        L("check_provider_status_title"),
-                        subtitle: L("check_provider_status_subtitle"))
+                        L("Low Power Mode"),
+                        subtitle: L(
+                            "When on, runs automatic provider, local usage, and storage refreshes no more " +
+                                "often than every 30 minutes. Manual refresh remains available. Automatic " +
+                                "follows the system Low Power Mode setting."))
                 }
+
+                Toggle(
+                    L("check_provider_status_title"),
+                    subtitle: L("check_provider_status_subtitle"),
+                    isOn: self.$settings.statusChecksEnabled)
             } header: {
                 Text(L("section_refreshing"))
             } footer: {
@@ -176,7 +164,14 @@ struct GeneralPane: View {
 
             Section {
                 LabeledContent(L("open_menu_shortcut_title")) {
-                    OpenMenuShortcutRecorder()
+                    GlobalShortcutRecorder(name: .openMenu)
+                }
+                LabeledContent {
+                    GlobalShortcutRecorder(name: .cycleProvider)
+                } label: {
+                    SettingsRowLabel(
+                        L("cycle_provider_shortcut_title"),
+                        subtitle: L("cycle_provider_shortcut_subtitle"))
                 }
             } header: {
                 Text(L("section_keyboard_shortcut"))
@@ -192,9 +187,7 @@ struct GeneralPane: View {
                 .padding(.top, 8)
             }
         }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-        .scrollContentBackground(.hidden)
+        .settingsFormStyle()
         .background(FocusResigningBackground())
     }
 }

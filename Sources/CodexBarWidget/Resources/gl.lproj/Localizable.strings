@@ -85,6 +85,7 @@
 "Flash Lite" = "Flash Lite";
 "Fuel Pack" = "Paquete de combustible";
 "Gemini Models" = "Modelos Gemini";
+"Included API" = "Cota de API incluída";
 "Inference" = "Inferencia";
 "Key allowance" = "Permiso de uso para esta chave API";
 "Kilo Pass" = "Kilo Paso";
@@ -126,7 +127,6 @@
 "Refill" = "Recarga";
 "Remaining budget compared with an ideal steady burn rate." = "Orzamento restante en comparación cunha taxa de queima constante ideal.";
 "Requests" = "Solicitudes";
-"Reset: %@" = "Restablecer: %@";
 "Resets %@" = "Restablécese %@";
 "Resets in" = "Restablece en";
 "Resets in %@" = "Restablécese en %@";
@@ -165,6 +165,7 @@
 "Total" = "Total";
 "Two quota burn-down charts in one tile." = "Dous gráficos de queima Cota nun só mosaico.";
 "Unavailable account" = "Conta: Non dispoñible";
+"Unlimited" = "Sen límite";
 "Usage" = "Uso";
 "Usage history chart with recent totals." = "Gráfico de historial de uso con totais recentes.";
 "Usage limit" = "Límite de uso";
@@ -176,11 +177,9 @@
 "Weekly (7-day)" = "Semanal (7 días)";
 "Weekly Window" = "Ventá semanal";
 "Weekly quota" = "Cota semanal";
-"Weekly tokens" = "tokens semanal";
 "Window" = "Fiestra de uso";
 "ZeroGPU" = "ZeroGPU";
 "after reset" = "despois do reinicio";
-"antigravity-cli-usage" = "antigravity-cli-usage";
 "antigravity-cli-version" = "antigravity-cli-version";
 "budget spent" = "Orzamento Cota esgotado";
 "conserving" = "conservando Cota";

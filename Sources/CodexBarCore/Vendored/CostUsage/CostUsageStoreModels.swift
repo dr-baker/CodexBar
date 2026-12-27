@@ -193,6 +193,8 @@ struct CostUsageStoreLookbackState: Codable, Equatable, Sendable {
     var currentWindowFlatDirectoryOffsetByRoot: [String: Int64]?
     var completedCurrentWindowFlatRootPaths: [String]?
     var cacheWideMigrationQueueActive: Bool?
+    var nextLiveFileIndex: Int?
+    var liveDiscovery: CostUsageCodexLiveDiscovery?
 }
 
 struct CostUsageStoreAccumulator: Codable, Equatable, Sendable {
@@ -225,6 +227,8 @@ struct CostUsageStoreMetadata: Codable, Equatable, Sendable {
     var previousReportPayload: Data?
     var priorityTurnStatePayload: Data?
     var projectMetadataVersion: Int?
+    var scannedSources: CodexHistorySources?
+    var archivesPendingUntil: String?
 
     static let empty = Self(
         lastScanUnixMs: 0,
@@ -245,11 +249,6 @@ struct CostUsageStoreMetadata: Codable, Equatable, Sendable {
         projectMetadataVersion: nil)
 }
 
-struct CostUsageStoreReport: Equatable, Sendable {
-    var metadata: CostUsageStoreMetadata
-    var aggregates: [CostUsageStoreDayAggregate]
-}
-
 struct CostUsageStoreSnapshot: Equatable, Sendable {
     var metadata: CostUsageStoreMetadata
     var files: [CostUsageStoreFile]
@@ -262,13 +261,8 @@ struct CostUsageStoreSnapshot: Equatable, Sendable {
     var discoveryState: CostUsageStoreDiscoveryState?
     var lookbackState: CostUsageStoreLookbackState?
     var accumulators: [CostUsageStoreAccumulator]
-}
-
-struct CostUsageStoreRetentionResult: Equatable, Sendable {
-    var deletedFiles: Int
-    var deletedTokenSnapshots: Int
-    var deletedFileDayAggregates: Int
-    var deletedDayAggregates: Int
+    /// Filled only with the token snapshots; a scan loads the ones it needs.
+    var requestLedgers: [String: Data] = [:]
 }
 
 struct CostUsageStoreBudgetResult: Equatable, Sendable {
@@ -278,10 +272,26 @@ struct CostUsageStoreBudgetResult: Equatable, Sendable {
     var catchUpRequired: Bool = false
 }
 
-struct CostUsageStoreConfiguration: Equatable, Sendable {
-    var journalMode: String
-    var busyTimeoutMilliseconds: Int
-    var foreignKeysEnabled: Bool
-    var autoVacuumMode: Int
-    var userVersion: Int
+extension CostUsageStore {
+    struct StoredFileDetails: Codable {
+        var lastTotals: CostUsageCodexTotals?
+        var projectPath: String?
+        var canonicalProjectPath: String?
+        var costCacheComplete: Bool?
+        var session: CostUsageCodexSessionMetadata?
+        var workspaceFingerprint: String?
+        var hasRows: Bool
+        var hasTurnIDs: Bool
+        var hasTokenSnapshots: Bool
+        var hasSeenRawTotals: Bool
+        var divergentTotals: Bool?
+        var interleavedTotals: Bool?
+        var parserRevision: Int?
+        var hasExactUsageRowIndex: Bool?
+        var forkAccountingState: CostUsageScanner.CodexForkAccountingState?
+        /// Up to 0.88.2 the request ledger was part of the details. The next save moves it to its own table.
+        var requestLedgerState: CostUsageScanner.CodexRequestLedgerState?
+        var hasRequestLedger: Bool?
+        var turnPerformance: [String: CostUsageScanner.CodexTurnPerformanceState]?
+    }
 }

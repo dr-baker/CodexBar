@@ -41,12 +41,9 @@ struct CLILocalHTTPRequest {
         allowedHosts: CLILocalHTTPAllowedHosts = .loopbackOnly)
         -> Result<CLILocalHTTPRequest, CLILocalHTTPRequestParseError>
     {
-        guard let raw = String(data: data, encoding: .utf8),
-              let firstLine = raw.components(separatedBy: "\r\n").first
-        else {
-            return .failure(.invalidRequest)
-        }
-
+        guard let raw = String(data: data, encoding: .utf8) else { return .failure(.invalidRequest) }
+        let lines = raw.components(separatedBy: "\r\n")
+        guard let firstLine = lines.first else { return .failure(.invalidRequest) }
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 3 else { return .failure(.invalidRequest) }
 
@@ -54,27 +51,24 @@ struct CLILocalHTTPRequest {
         let target = String(parts[1])
         guard target.hasPrefix("/") else { return .failure(.invalidRequest) }
 
-        let headerResult = Self.parseHeaders(raw)
-        let host: String
-        let authorization: String?
-        switch headerResult {
-        case let .success(headers):
-            let hosts = headers.compactMap { name, value in
-                name.lowercased() == "host" ? value : nil
+        var hosts: [String] = []
+        var authorizations: [String] = []
+        for line in lines.dropFirst() {
+            if line.isEmpty { break }
+            guard let separator = line.firstIndex(of: ":") else { return .failure(.invalidRequest) }
+            let name = line[..<separator].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return .failure(.invalidRequest) }
+            let value = line[line.index(after: separator)...]
+            switch name.lowercased() {
+            case "host": hosts.append(value.trimmingCharacters(in: .whitespacesAndNewlines))
+            case "authorization": authorizations.append(value.trimmingCharacters(in: .whitespacesAndNewlines))
+            default: continue
             }
-            guard let candidate = hosts.first else { return .failure(.missingHost) }
-            guard hosts.count == 1 else { return .failure(.duplicateHost) }
-            guard Self.isAllowedHost(candidate, allowedHosts: allowedHosts) else { return .failure(.disallowedHost) }
-            host = candidate
-
-            let authorizations = headers.compactMap { name, value in
-                name.lowercased() == "authorization" ? value : nil
-            }
-            guard authorizations.count <= 1 else { return .failure(.duplicateAuthorization) }
-            authorization = authorizations.first
-        case let .failure(error):
-            return .failure(error)
         }
+        guard let host = hosts.first else { return .failure(.missingHost) }
+        guard hosts.count == 1 else { return .failure(.duplicateHost) }
+        guard Self.isAllowedHost(host, allowedHosts: allowedHosts) else { return .failure(.disallowedHost) }
+        guard authorizations.count <= 1 else { return .failure(.duplicateAuthorization) }
 
         let components = URLComponents(string: "http://localhost\(target)")
         let path = components?.path ?? target
@@ -91,27 +85,7 @@ struct CLILocalHTTPRequest {
             host: host,
             path: path,
             queryItems: queryItems,
-            authorization: authorization))
-    }
-
-    private static func parseHeaders(_ raw: String) -> Result<[(String, String)], CLILocalHTTPRequestParseError> {
-        let lines = raw.components(separatedBy: "\r\n")
-        var headers: [(String, String)] = []
-
-        for line in lines.dropFirst() {
-            if line.isEmpty {
-                break
-            }
-            guard let separator = line.firstIndex(of: ":") else {
-                return .failure(.invalidRequest)
-            }
-            let name = String(line[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = String(line[line.index(after: separator)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return .failure(.invalidRequest) }
-            headers.append((name, value))
-        }
-
-        return .success(headers)
+            authorization: authorizations.first))
     }
 
     private static func isAllowedHost(_ host: String, allowedHosts: CLILocalHTTPAllowedHosts) -> Bool {
@@ -258,24 +232,22 @@ final class CLILocalHTTPConnectionGate: @unchecked Sendable {
     }
 
     func tryAcquire() -> Bool {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        guard self.activeConnections < self.maximumConnections else { return false }
-        self.activeConnections += 1
-        return true
+        self.lock.withLock {
+            guard self.activeConnections < self.maximumConnections else { return false }
+            self.activeConnections += 1
+            return true
+        }
     }
 
     func release() {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        precondition(self.activeConnections > 0)
-        self.activeConnections -= 1
+        self.lock.withLock {
+            precondition(self.activeConnections > 0)
+            self.activeConnections -= 1
+        }
     }
 
     var activeCount: Int {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        return self.activeConnections
+        self.lock.withLock { self.activeConnections }
     }
 }
 
@@ -291,9 +263,9 @@ final class CLILocalHTTPServer: @unchecked Sendable {
     private let totalReadTimeout: Int64
     private let handler: Handler
     private let stateLock = NSLock()
-    private var listeningFD: Int32?
+    private var listener: (any DispatchSourceRead)?
     private var boundPort: UInt16?
-    private var stopRequested = false
+    private var stopResult: Result<Void, POSIXError>?
 
     init(
         host: String,
@@ -314,15 +286,19 @@ final class CLILocalHTTPServer: @unchecked Sendable {
     /// The port the listening socket is bound to, once `run` is accepting connections.
     /// Resolves ephemeral (`0`) port requests to the kernel-assigned port.
     var listeningPort: UInt16? {
-        self.stateLock.lock()
-        defer { self.stateLock.unlock() }
-        return self.boundPort
+        self.stateLock.withLock { self.boundPort }
     }
 
     func stop() {
-        self.stateLock.lock()
-        self.stopRequested = true
-        self.stateLock.unlock()
+        self.finish(.success(()))
+    }
+
+    private func finish(_ result: Result<Void, POSIXError>) {
+        self.stateLock.withLock {
+            guard self.stopResult == nil else { return }
+            self.stopResult = result
+            self.listener?.cancel()
+        }
     }
 
     func run(onListening: @Sendable () -> Void = {}) async throws {
@@ -340,12 +316,7 @@ final class CLILocalHTTPServer: @unchecked Sendable {
         guard serverFD >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        var ownsServerFD = true
-        defer {
-            if ownsServerFD {
-                closeSocket(serverFD)
-            }
-        }
+        defer { close(serverFD) }
 
         var reuse: Int32 = 1
         setsockopt(
@@ -370,75 +341,62 @@ final class CLILocalHTTPServer: @unchecked Sendable {
                 bind(serverFD, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard bound == 0 else {
+        guard bound == 0, listen(serverFD, 16) == 0, fcntl(serverFD, F_SETFL, O_NONBLOCK) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
 
-        guard listen(serverFD, 16) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        guard self.installListeningFD(serverFD, port: Self.resolvedPort(of: serverFD) ?? self.port) else {
-            return
-        }
-        ownsServerFD = false
-        defer {
-            if self.releaseListeningFD(serverFD) {
-                closeSocket(serverFD)
+        // Suspend until cancellation has drained the read handler. Only then may the fd be closed and reused.
+        await withCheckedContinuation { continuation in
+            let listening = self.stateLock.withLock {
+                guard self.stopResult == nil else { return false }
+                let source = DispatchSource.makeReadSource(fileDescriptor: serverFD)
+                source.setEventHandler { self.acceptConnections(serverFD) }
+                source.setCancelHandler { continuation.resume() }
+                self.listener = source
+                self.boundPort = Self.resolvedPort(of: serverFD) ?? self.port
+                source.activate()
+                return true
+            }
+            if listening {
+                onListening()
+            } else {
+                continuation.resume()
             }
         }
-        onListening()
+        try self.stateLock.withLock {
+            self.listener = nil
+            self.boundPort = nil
+            try self.stopResult?.get()
+        }
+    }
 
-        while !self.isStopRequested {
-            guard waitForReadable(serverFD, timeoutMilliseconds: 250) else {
-                continue
-            }
-            var clientAddress = sockaddr()
-            var clientLength = socklen_t(MemoryLayout<sockaddr>.size)
-            let clientFD = accept(serverFD, &clientAddress, &clientLength)
+    private func acceptConnections(_ serverFD: Int32) {
+        while self.stateLock.withLock({ self.stopResult == nil }) {
+            let clientFD = accept(serverFD, nil, nil)
             guard clientFD >= 0 else {
-                if self.isStopRequested {
-                    return
-                }
-                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED {
-                    continue
-                }
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                let code = errno
+                if code == EAGAIN || code == EWOULDBLOCK { return }
+                if code == EINTR || code == ECONNABORTED { continue }
+                self.finish(.failure(POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)))
+                return
             }
-            guard self.connectionGate.tryAcquire() else {
-                closeSocket(clientFD)
+            // Darwin inherits the listener's nonblocking mode. Keep client reads and writes blocking.
+            guard fcntl(clientFD, F_SETFL, 0) == 0, self.connectionGate.tryAcquire() else {
+                close(clientFD)
                 continue
             }
-            let handler = self.handler
-            let allowedHosts = self.allowedHosts
-            let connectionGate = self.connectionGate
-            Task {
+            Task { [connectionGate, allowedHosts, totalReadTimeout, handler] in
                 defer {
-                    closeSocket(clientFD)
+                    close(clientFD)
                     connectionGate.release()
                 }
                 await handleClient(
                     clientFD,
                     allowedHosts: allowedHosts,
-                    totalReadTimeoutMilliseconds: self.totalReadTimeout,
+                    totalReadTimeoutMilliseconds: totalReadTimeout,
                     handler: handler)
             }
         }
-    }
-
-    private var isStopRequested: Bool {
-        self.stateLock.lock()
-        let value = self.stopRequested
-        self.stateLock.unlock()
-        return value
-    }
-
-    private func installListeningFD(_ fd: Int32, port: UInt16) -> Bool {
-        self.stateLock.lock()
-        defer { self.stateLock.unlock() }
-        guard !self.stopRequested else { return false }
-        self.listeningFD = fd
-        self.boundPort = port
-        return true
     }
 
     private static func resolvedPort(of fd: Int32) -> UInt16? {
@@ -451,14 +409,6 @@ final class CLILocalHTTPServer: @unchecked Sendable {
         }
         guard result == 0 else { return nil }
         return UInt16(bigEndian: address.sin_port)
-    }
-
-    private func releaseListeningFD(_ fd: Int32) -> Bool {
-        self.stateLock.lock()
-        defer { self.stateLock.unlock() }
-        guard self.listeningFD == fd else { return false }
-        self.listeningFD = nil
-        return true
     }
 }
 
@@ -506,7 +456,7 @@ private func readRequest(
     var data = Data()
     var buffer = [UInt8](repeating: 0, count: 4096)
     let bufferSize = buffer.count
-    var sawHeaderEnd = false
+    let headerEnd = Data("\r\n\r\n".utf8)
 
     let startedAt = DispatchTime.now().uptimeNanoseconds
 
@@ -527,14 +477,11 @@ private func readRequest(
         }
         guard count > 0 else { break }
         data.append(buffer, count: count)
-        if data.range(of: Data("\r\n\r\n".utf8)) != nil {
-            sawHeaderEnd = true
-            break
+        if data.range(of: headerEnd) != nil {
+            return CLILocalHTTPRequest.parse(data, allowedHosts: allowedHosts)
         }
     }
-
-    guard sawHeaderEnd else { return .failure(.invalidRequest) }
-    return CLILocalHTTPRequest.parse(data, allowedHosts: allowedHosts)
+    return .failure(.invalidRequest)
 }
 
 private func sendResponse(_ response: CLILocalHTTPResponse, to fd: Int32) {
@@ -579,15 +526,5 @@ private func ignoreSIGPIPE() {
     _ = Glibc.signal(SIGPIPE, SIG_IGN)
     #elseif canImport(Musl)
     _ = Musl.signal(SIGPIPE, SIG_IGN)
-    #endif
-}
-
-private func closeSocket(_ fd: Int32) {
-    #if canImport(Darwin)
-    Darwin.close(fd)
-    #elseif canImport(Glibc)
-    Glibc.close(fd)
-    #elseif canImport(Musl)
-    Musl.close(fd)
     #endif
 }

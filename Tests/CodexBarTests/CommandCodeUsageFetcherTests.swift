@@ -205,20 +205,20 @@ struct CommandCodeUsageFetcherTests {
 
     @Test
     func `subscription timeout does not hold credits for full request timeout`() async throws {
-        let subscriptionStarted = HeldRequestGate()
-        let subscriptionCancelled = HeldRequestGate()
+        let subscriptionStarted = TestGate()
+        let subscriptionCancelled = TestGate()
         try await CommandCodeUsageFetcher.withIsolatedPlanCacheForTesting {
             let transport = ProviderHTTPTransportStub { request in
                 let path = try #require(request.url?.path)
                 if path.hasSuffix("/credits") {
-                    await subscriptionStarted.wait()
+                    await subscriptionStarted.waitForOpen()
                     return try Self.response(request: request, statusCode: 200, body: Self.creditsJSON)
                 }
-                await subscriptionStarted.open()
+                subscriptionStarted.open()
                 do {
                     try await Task.sleep(for: .seconds(60))
                 } catch {
-                    await subscriptionCancelled.open()
+                    subscriptionCancelled.open()
                     throw error
                 }
                 return try Self.response(request: request, statusCode: 200, body: Self.subscriptionJSON)
@@ -231,53 +231,53 @@ struct CommandCodeUsageFetcherTests {
             #expect(snapshot.monthlyCreditsRemaining == 8.7784)
             #expect(snapshot.plan == nil)
             #expect(snapshot.subscriptionEnrichmentUnavailable)
-            await subscriptionCancelled.wait()
+            await subscriptionCancelled.waitForOpen()
         }
     }
 
     @Test
     func `subscription grace does not wait for transport that ignores cancellation`() async throws {
-        let subscriptionStarted = HeldRequestGate()
-        let releaseSubscription = HeldRequestGate()
-        let subscriptionFinished = HeldRequestGate()
-        defer { Task { await releaseSubscription.open() } }
+        let subscriptionStarted = TestGate()
+        let releaseSubscription = TestGate()
+        let subscriptionFinished = TestGate()
+        defer { releaseSubscription.open() }
         try await CommandCodeUsageFetcher.withIsolatedPlanCacheForTesting {
             let transport = ProviderHTTPTransportStub { request in
                 let path = try #require(request.url?.path)
                 if path.hasSuffix("/credits") {
-                    await subscriptionStarted.wait()
+                    await subscriptionStarted.waitForOpen()
                     return try Self.response(request: request, statusCode: 200, body: Self.creditsJSON)
                 }
                 let response = try Self.response(request: request, statusCode: 200, body: Self.subscriptionJSON)
-                await subscriptionStarted.open()
-                await releaseSubscription.wait()
-                await subscriptionFinished.open()
+                subscriptionStarted.open()
+                await releaseSubscription.waitWithTimeout()
+                subscriptionFinished.open()
                 return response
             }
 
-            let snapshot = try await CommandCodeUsageFetcher._fetchUsageForTesting(
-                cookieHeader: "session=valid",
+            let snapshot = try await CommandCodeUsageFetcher.fetchUsage(
+                credential: .cookieHeader("session=valid"),
                 transport: transport,
                 subscriptionGrace: .milliseconds(20))
 
             #expect(snapshot.monthlyCreditsRemaining == 8.7784)
             #expect(snapshot.plan == nil)
             #expect(snapshot.subscriptionEnrichmentUnavailable)
-            #expect(await releaseSubscription.isOpen == false)
-            await releaseSubscription.open()
-            await subscriptionFinished.wait()
+            #expect(releaseSubscription.isOpen == false)
+            releaseSubscription.open()
+            await subscriptionFinished.waitForOpen()
         }
     }
 
     @Test
     func `cancellation after credits complete does not return partial snapshot`() async throws {
-        let subscriptionStarted = HeldRequestGate()
+        let subscriptionStarted = TestGate()
         let transport = ProviderHTTPTransportStub { request in
             let path = try #require(request.url?.path)
             if path.hasSuffix("/credits") {
                 return try Self.response(request: request, statusCode: 200, body: Self.creditsJSON)
             }
-            await subscriptionStarted.open()
+            subscriptionStarted.open()
             try await Task.sleep(for: .seconds(10))
             return try Self.response(request: request, statusCode: 200, body: Self.subscriptionJSON)
         }
@@ -287,7 +287,7 @@ struct CommandCodeUsageFetcherTests {
                 session: transport)
         }
 
-        await subscriptionStarted.wait()
+        await subscriptionStarted.waitForOpen()
         try await Task.sleep(for: .milliseconds(50))
         task.cancel()
 
@@ -298,24 +298,24 @@ struct CommandCodeUsageFetcherTests {
 
     @Test
     func `cancellation cleans up subscription when credits transport ignores cancellation`() async throws {
-        let releaseCredits = HeldRequestGate()
-        defer { Task { await releaseCredits.open() } }
-        let creditsStarted = HeldRequestGate()
-        let subscriptionStarted = HeldRequestGate()
-        let subscriptionCancelled = HeldRequestGate()
+        let releaseCredits = TestGate()
+        defer { releaseCredits.open() }
+        let creditsStarted = TestGate()
+        let subscriptionStarted = TestGate()
+        let subscriptionCancelled = TestGate()
         let transport = ProviderHTTPTransportStub { request in
             let path = try #require(request.url?.path)
             if path.hasSuffix("/credits") {
-                await creditsStarted.open()
+                creditsStarted.open()
                 let response = try Self.response(request: request, statusCode: 200, body: Self.creditsJSON)
-                await releaseCredits.wait()
+                await releaseCredits.waitWithTimeout()
                 return response
             }
-            await subscriptionStarted.open()
+            subscriptionStarted.open()
             do {
                 try await Task.sleep(for: .seconds(60))
             } catch {
-                await subscriptionCancelled.open()
+                subscriptionCancelled.open()
                 throw error
             }
             return try Self.response(request: request, statusCode: 200, body: Self.subscriptionJSON)
@@ -326,13 +326,13 @@ struct CommandCodeUsageFetcherTests {
                 session: transport)
         }
 
-        await creditsStarted.wait()
-        await subscriptionStarted.wait()
+        await creditsStarted.waitForOpen()
+        await subscriptionStarted.waitForOpen()
         task.cancel()
 
-        await subscriptionCancelled.wait()
-        #expect(await releaseCredits.isOpen == false)
-        await releaseCredits.open()
+        await subscriptionCancelled.waitForOpen()
+        #expect(releaseCredits.isOpen == false)
+        releaseCredits.open()
         await #expect(throws: CancellationError.self) {
             try await task.value
         }
@@ -340,13 +340,13 @@ struct CommandCodeUsageFetcherTests {
 
     @Test
     func `cancellation wins when optional transport ignores cancellation then fails`() async throws {
-        let subscriptionStarted = HeldRequestGate()
+        let subscriptionStarted = TestGate()
         let transport = ProviderHTTPTransportStub { request in
             let path = try #require(request.url?.path)
             if path.hasSuffix("/credits") {
                 return try Self.response(request: request, statusCode: 200, body: Self.creditsJSON)
             }
-            await subscriptionStarted.open()
+            subscriptionStarted.open()
             do {
                 try await Task.sleep(for: .seconds(10))
             } catch {
@@ -360,7 +360,7 @@ struct CommandCodeUsageFetcherTests {
                 session: transport)
         }
 
-        await subscriptionStarted.wait()
+        await subscriptionStarted.waitForOpen()
         try await Task.sleep(for: .milliseconds(50))
         task.cancel()
 
@@ -497,6 +497,23 @@ struct CommandCodeUsageFetcherTests {
         #expect(CommandCodePlanCatalog.plan(forID: "unknown") == nil)
     }
 
+    #if os(macOS)
+    @Test
+    func `session keeps cookie order while preferring the production token`() throws {
+        let cookies = try ["better-auth.session_token", "commandcode_prod_.session_token"].map { name in
+            try #require(HTTPCookie(properties: [
+                .name: name,
+                .value: "fixture",
+                .domain: "commandcode.ai",
+                .path: "/",
+            ]))
+        }
+        let session = CommandCodeCookieImporter.SessionInfo(cookies: cookies, sourceLabel: "Fixture")
+        #expect(session.cookieHeader == "better-auth.session_token=fixture; commandcode_prod_.session_token=fixture")
+        #expect(session.sessionCookie?.name == "commandcode_prod_.session_token")
+    }
+    #endif
+
     @Test
     func `cookie header extracts secure session cookie`() throws {
         let raw = "_ga=GA1.2.123; __Secure-better-auth.session_token=abc123; foo=bar"
@@ -548,8 +565,8 @@ struct CommandCodeUsageFetcherTests {
                 return try Self.response(request: request, statusCode: 503, body: #"{"error":"unavailable"}"#)
             }
 
-            let snapshot = try await CommandCodeUsageFetcher._fetchUsageForTesting(
-                cookieHeader: "session=valid",
+            let snapshot = try await CommandCodeUsageFetcher.fetchUsage(
+                credential: .cookieHeader("session=valid"),
                 transport: transport,
                 subscriptionGrace: .seconds(5))
 
@@ -593,8 +610,8 @@ struct CommandCodeUsageFetcherTests {
                 return try Self.response(request: request, statusCode: 503, body: #"{"error":"unavailable"}"#)
             }
 
-            let snapshot = try await CommandCodeUsageFetcher._fetchUsageForTesting(
-                cookieHeader: "session=valid",
+            let snapshot = try await CommandCodeUsageFetcher.fetchUsage(
+                credential: .cookieHeader("session=valid"),
                 transport: transport,
                 subscriptionGrace: .seconds(5))
 

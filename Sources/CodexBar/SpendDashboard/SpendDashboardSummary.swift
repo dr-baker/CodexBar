@@ -28,29 +28,26 @@ struct SpendDashboardSummary: View {
                     value: codexBarLocalizedInteger(self.group.providers.count))
             }
 
-            if spendDashboardHasTokenMix(self.group) {
+            if self.group.tokenMix.hasAnyClass {
                 Divider()
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 92, maximum: 150), spacing: 14)],
                     alignment: .leading,
                     spacing: 10)
                 {
-                    SpendTokenMixValue(
-                        title: L("Input"),
-                        value: spendDashboardTokenMixValue(self.group.tokenMix.inputTokens))
-                    SpendTokenMixValue(
-                        title: L("Output"),
-                        value: spendDashboardTokenMixValue(self.group.tokenMix.outputTokens))
-                    SpendTokenMixValue(
-                        title: L("Cache read"),
-                        value: spendDashboardTokenMixValue(self.group.tokenMix.cacheReadTokens))
-                    SpendTokenMixValue(
-                        title: L("Cache write"),
-                        value: spendDashboardTokenMixValue(self.group.tokenMix.cacheCreationTokens))
-                    SpendTokenMixValue(
-                        title: L("Reasoning"),
-                        value: spendDashboardTokenMixValue(self.group.tokenMix.reasoningTokens))
+                    SpendTokenMixValue(title: L("Input"), value: self.group.tokenMix.inputTokens)
+                    SpendTokenMixValue(title: L("Output"), value: self.group.tokenMix.outputTokens)
+                    SpendTokenMixValue(title: L("Cache read"), value: self.group.tokenMix.cacheReadTokens)
+                    SpendTokenMixValue(title: L("Cache write"), value: self.group.tokenMix.cacheCreationTokens)
+                    SpendTokenMixValue(title: L("Reasoning"), value: self.group.tokenMix.reasoningTokens)
                 }
+            }
+
+            if let savings = self.group.cacheSavings, savings.isDisplayable {
+                Text(spendDashboardCacheSavingsText(savings, currencyCode: self.group.currencyCode))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help(spendDashboardCacheSavingsHelp(savings))
             }
 
             ViewThatFits(in: .horizontal) {
@@ -125,17 +122,33 @@ private struct SpendSummaryValue: View {
 
 private struct SpendTokenMixValue: View {
     let title: String
-    let value: String
+    let value: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(self.title)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            Text(self.value)
+            Text(self.value.map(UsageFormatter.tokenCountString) ?? "—")
                 .font(.subheadline.weight(.medium))
                 .monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+func spendDashboardCacheSavingsText(_ savings: CostUsageCacheSavings, currencyCode: String) -> String {
+    let amount = UsageFormatter.currencyString(savings.savedUSD, currencyCode: currencyCode)
+    let partial = savings.isPartial ? " · " + L("Partial estimate") : ""
+    return L("cache_savings_title") + ": ≈ " + amount + partial
+}
+
+func spendDashboardCacheSavingsHelp(_ savings: CostUsageCacheSavings) -> String {
+    let explanation = L("cache_savings_help")
+    guard savings.pricedCostUSD > 0 else { return explanation }
+    let ratio = savings.savedUSD / savings.pricedCostUSD
+    guard ratio.isFinite else { return explanation }
+    return explanation + " " + L(
+        "cache_savings_ratio",
+        String(format: "%.2f", locale: codexBarLocalizedLocale(), ratio))
 }

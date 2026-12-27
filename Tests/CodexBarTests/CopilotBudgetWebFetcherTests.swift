@@ -43,24 +43,14 @@ struct CopilotBudgetWebFetcherTests {
     }
 
     @Test
-    func `maps positive copilot budgets to extra rate windows`() {
-        let budgets: [CopilotBudgetWebFetcher.Budget] = [
-            .init(
-                id: "product-budget",
-                budgetProductSkus: ["copilot"],
-                budgetAmount: 100,
-                currentAmount: 15),
-            .init(
-                id: "agent-budget",
-                budgetProductSkus: ["copilot_agent_premium_request"],
-                budgetAmount: 20,
-                currentAmount: 5),
-            .init(
-                id: "zero-budget",
-                budgetProductSkus: ["spark_premium_request"],
-                budgetAmount: 0,
-                currentAmount: 0),
+    func `maps positive copilot budgets to extra rate windows`() throws {
+        let budgets = try JSONDecoder().decode([CopilotBudgetWebFetcher.Budget].self, from: Data("""
+        [
+          {"id":"product-budget","skus":["copilot"],"budgetAmount":100,"currentAmount":15},
+          {"id":"agent-budget","skus":["copilot_agent_premium_request"],"budgetAmount":20,"currentAmount":5},
+          {"id":"zero-budget","skus":["spark_premium_request"],"budgetAmount":0,"currentAmount":0}
         ]
+        """.utf8))
 
         let windows = CopilotBudgetWebFetcher.extraRateWindows(
             from: budgets,
@@ -71,6 +61,19 @@ struct CopilotBudgetWebFetcherTests {
         #expect(windows[0].window.usedPercent == 15)
         #expect(windows[1].window.usedPercent == 25)
         #expect(windows.allSatisfy { $0.window.resetsAt != nil })
+    }
+
+    @Test
+    func `budget aliases preserve precedence and numeric cents conversion`() throws {
+        let data = Data("""
+        {"id":42,"uuid":"ignored","skus":[{"displayName":"Spark Premium Requests"}],
+         "budget_amount":{"cents":2500},"limit":99,"current_usage":{"cents":"5"}}
+        """.utf8)
+        let budget = try JSONDecoder().decode(CopilotBudgetWebFetcher.Budget.self, from: data)
+        #expect(budget.id == "42")
+        #expect(budget.budgetProductSkus == ["Spark Premium Requests"])
+        #expect(budget.budgetAmount == 25)
+        #expect(budget.currentAmount == 5)
     }
 
     @Test
@@ -172,7 +175,10 @@ struct CopilotBudgetWebFetcherTests {
     @Test
     func `extracts github web identity from html`() throws {
         let html = """
+        <meta name="user-id" content="456">
         <meta name="octolytics-actor-id" content="123">
+        <meta name="octolytics-actor-id" content="789">
+        <meta name="analytics-user-login" content="ignored">
         <meta content = "octocat" name = "user-login">
         """
 
@@ -663,16 +669,10 @@ struct CopilotBudgetWebFetcherTests {
 
     private static func makeFetchContext(settings: ProviderSettingsSnapshot) -> ProviderFetchContext {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .app,
             sourceMode: .api,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
-            env: [:],
             settings: settings,
-            fetcher: UsageFetcher(environment: [:]),
             claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection),
             browserDetection: browserDetection)
     }
@@ -715,8 +715,7 @@ final class CopilotBudgetBindingStubURLProtocol: URLProtocol {
     }
 
     override static func canInit(with request: URLRequest) -> Bool {
-        guard self.hasHandler else { return false }
-        guard request.url?.scheme == "https" else { return false }
+        guard self.hasHandler, request.url?.scheme == "https" else { return false }
         switch (request.url?.host, request.url?.path) {
         case ("api.github.com", "/copilot_internal/user"),
              ("api.example.ghe.com", "/copilot_internal/user"),

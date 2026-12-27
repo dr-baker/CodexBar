@@ -7,7 +7,7 @@ import Testing
 @testable import CodexBarCore
 @testable import CodexBarWidget
 
-@Suite(.serialized)
+@Suite(.serialized, UserPluginRegistryFixtures())
 struct UserProviderPluginTests {
     @Test
     func `JavaScript plugin discovers approves fetches and produces a generic snapshot`() async throws {
@@ -209,11 +209,19 @@ struct UserProviderPluginTests {
         _ = try fixture.write(
             name: "first.js",
             source: Self.menuPlugin(id: "first-meter", name: "First Meter"))
-        _ = try fixture.write(
-            name: "second.js",
-            source: Self.menuPlugin(id: "second-meter", name: "Second Meter"))
-        let plugins = UserProviderPluginRegistry.refresh(
-            loader: fixture.loader(transport: RecordingTransport(responseJSON: "{}"))).compactMap(\.plugin)
+        _ = try fixture.write(name: "second.js", source: """
+        defineProvider({
+          id: "second-meter", name: "Second Meter", endpoints: ["https://second-meter.example"],
+          settings: [],
+          async fetchUsage(ctx) {
+            const response = await ctx.http.getJSON("https://second-meter.example/usage");
+            return { primary: { usedPercent: response.json.used } };
+          },
+        });
+        """)
+        let transport = UserPluginRefreshTests.GatedTransport()
+        let plugins = UserProviderPluginRegistry.refresh(loader: fixture.loader(transport: transport))
+            .compactMap(\.plugin)
         let selectedID = try #require(ProviderInstanceID(rawValue: "second-meter"))
         let selectedPlugin = try #require(plugins.first { $0.manifest.id == selectedID })
         try fixture.approvals.record(selectedPlugin.approvalBinding(settings: [:]))
@@ -255,28 +263,21 @@ struct UserProviderPluginTests {
                 isARepeat: false,
                 keyCode: 15))
             #expect(menu.performKeyEquivalent(with: event))
-            for _ in 0..<20 where controller.manualRefreshTasks[.provider(selectedID)] == nil {
-                await Task.yield()
-            }
         } else {
             controller.refreshMenuProviderNow(in: menu)
         }
 
+        try await transport.waitForRequests(1)
         #expect(controller.manualRefreshTasks[.provider(selectedID)] != nil)
         #expect(controller.manualRefreshTasks[.global] == nil)
         #expect(controller.manualRefreshTasks[.provider(.codex)] == nil)
         #expect(controller.isRefreshActionInFlight(for: menu))
 
+        await transport.finish(1, used: 12)
         await controller.manualRefreshTasks[.provider(selectedID)]?.value
         #expect(store.snapshots[selectedID]?.primary?.usedPercent == 12)
         let menuID = ObjectIdentifier(menu)
-        for _ in 0..<20 where controller.menuNeedsRefresh(menu) {
-            if let rebuild = controller.openMenuRebuildTasks[menuID] {
-                await rebuild.value
-            } else {
-                await Task.yield()
-            }
-        }
+        await expectEventually { !controller.menuNeedsRefresh(menu) }
         #expect(!controller.menuSession.isParentRebuildDeferred(menuID))
         let menuIsFresh = !controller.menuNeedsRefresh(menu)
         #expect(menuIsFresh)
@@ -874,6 +875,63 @@ struct UserProviderPluginTests {
     }
 }
 
+extension UserProviderPluginTests {
+    @Test
+    func `environment overrides shared by two plugins reach neither plugin`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        func source(id: String, secret: String) -> String {
+            """
+            defineProvider({
+              id: "\(id)",
+              name: "Environment Fixture",
+              endpoints: ["https://api.acme.test"],
+              auth: { type: "bearer", secret: "\(secret)" },
+              settings: [{ key: "\(secret)", title: "API key", type: "secure" }],
+              async fetchUsage(ctx) {
+                const response = await ctx.http.getJSON("https://api.acme.test/usage");
+                return { primary: { usedPercent: response.json.used } };
+              },
+            });
+            """
+        }
+        let environment = ["CODEXBAR_PLUGIN_ACME_USAGE_API_KEY": "fixture-secret"]
+        let transport = RecordingTransport(responseJSON: #"{"used":42}"#)
+
+        _ = try fixture.write(name: "acme.js", source: source(id: "acme", secret: "USAGE_API_KEY"))
+        let acme = try #require(fixture.loader(transport: transport).discover().first?.plugin)
+        try fixture.approvals.record(acme.approvalBinding(settings: [:]))
+        let snapshot = try await acme.fetchUsage(
+            settings: [:], secrets: [:], environment: environment, approvalStore: fixture.approvals)
+        #expect(snapshot.primary?.usedPercent == 42)
+        #expect(transport.lastRequest?.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-secret")
+
+        // `acme-usage` with `API_KEY` maps to the same variable, so it no longer identifies one plugin.
+        _ = try fixture.write(name: "acme-usage.js", source: source(id: "acme-usage", secret: "API_KEY"))
+        let plugins = fixture.loader(transport: transport).discover().compactMap(\.plugin)
+        #expect(Set(plugins.map(\.manifest.id.rawValue)) == ["acme", "acme-usage"])
+        for plugin in plugins {
+            try fixture.approvals.record(plugin.approvalBinding(settings: [:]))
+            let error = await #expect(throws: ProviderPluginError.self) {
+                _ = try await plugin.fetchUsage(
+                    settings: [:], secrets: [:], environment: environment, approvalStore: fixture.approvals)
+            }
+            #expect(error?.localizedDescription.contains("CODEXBAR_PLUGIN_ACME_USAGE_API_KEY") == true)
+        }
+        #expect(transport.requestCount == 1)
+
+        // Saved secrets are unaffected.
+        let saved = try #require(plugins.first { $0.manifest.id.rawValue == "acme" })
+        let savedSnapshot = try await saved.fetchUsage(
+            settings: [:],
+            secrets: ["USAGE_API_KEY": "saved-secret"],
+            environment: environment,
+            approvalStore: fixture.approvals)
+        #expect(savedSnapshot.primary?.usedPercent == 42)
+        #expect(transport.lastRequest?.value(forHTTPHeaderField: "Authorization") == "Bearer saved-secret")
+    }
+}
+
 @MainActor
 extension UserProviderPluginTests {
     @Test
@@ -994,81 +1052,6 @@ extension UserProviderPluginTests {
 
     @MainActor
     @Test
-    func `render default plugin placement with synthetic production menus`() throws {
-        guard let path = ProcessInfo.processInfo.environment["CODEXBAR_PLUGIN_DEFAULT_PROOF_DIR"] else { return }
-        try #require(ProcessInfo.processInfo.environment["CODEXBAR_SUPPRESS_TEST_KEYCHAIN_ACCESS"] == "1")
-        try #require(ProcessInfo.processInfo.environment["CODEXBAR_TEST_CODEX_FILE_ISOLATION"] == "1")
-        try #require(ProcessInfo.processInfo.environment["CODEXBAR_TEST_SESSION_FILE_ISOLATION"] == "1")
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        _ = try fixture.write(
-            name: "github-ratelimit.js",
-            source: Self.menuPlugin(id: "github-ratelimit", name: "GitHub Rate Limit"))
-        let plugin = try #require(UserProviderPluginRegistry.refresh(
-            loader: fixture.loader(transport: RecordingTransport(responseJSON: "{}"))).first?.plugin)
-        let previousRendering = StatusItemController.menuCardRenderingEnabled
-        StatusItemController.menuCardRenderingEnabled = true
-        defer { StatusItemController.menuCardRenderingEnabled = previousRendering }
-        let (controller, store, settings) = Self.makePluginMenuController(
-            suiteName: "UserProviderPluginTests.renderDefault",
-            selectedPluginID: .codex,
-            enabledPluginIDs: [plugin.manifest.id],
-            approvalStore: fixture.approvals)
-        defer { controller.releaseStatusItemsForTesting() }
-        settings.costUsageEnabled = false
-        settings.hidePersonalInfo = true
-        let snapshot = UsageSnapshot(
-            primary: RateWindow(usedPercent: 25, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            updatedAt: Date())
-        for provider in [UsageProvider.codex, .claude] {
-            try settings.setProviderEnabled(
-                provider: provider,
-                metadata: #require(ProviderRegistry.shared.metadata[provider]),
-                enabled: true)
-            store._setSnapshotForTesting(snapshot, provider: provider)
-        }
-        store.snapshots[plugin.manifest.id] = snapshot
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stage = plugin.manifest.topLevel ? "after" : "before"
-        var receipt: [String: [String]] = [:]
-        for selection in ["codex", "overview", "plugin"] {
-            if selection == "plugin", !plugin.manifest.topLevel { continue }
-            settings.selectedMenuProvider = selection == "plugin" ? plugin.manifest.id : .codex
-            settings.mergedMenuLastSelectedWasOverview = selection == "overview"
-            let menu = controller.makeMenu()
-            controller.populateMenu(menu, provider: nil)
-            receipt[selection + "Cards"] = Self.pluginCardIDs(in: menu)
-            receipt[selection + "Tabs"] = (menu.items.first?.view as? ProviderSwitcherView)?
-                ._test_segmentTitles() ?? []
-            // Use the actual menu's production views; no desktop capture or real provider data.
-            let rows = menu.items.compactMap(\.view)
-            let canvas = PluginMenuProofCanvas(frame: NSRect(
-                x: 0,
-                y: 0,
-                width: (rows.map(\.frame.width).max() ?? 310) + 16,
-                height: rows.reduce(16) { $0 + $1.frame.height + 4 }))
-            canvas.appearance = NSAppearance(named: .aqua)
-            canvas.wantsLayer = true
-            canvas.layer?.backgroundColor = NSColor.white.cgColor
-            var y: CGFloat = 8
-            for row in rows {
-                let wrapper = NSView(frame: NSRect(origin: NSPoint(x: 8, y: y), size: row.frame.size))
-                row.setFrameOrigin(.zero)
-                wrapper.addSubview(row)
-                canvas.addSubview(wrapper)
-                y += row.frame.height + 4
-            }
-            let png = try #require(MenuLayoutScreenshotRenderTests.pngDataWithWindow(hosting: canvas))
-            try png.write(to: directory.appendingPathComponent("\(stage)-\(selection).png"))
-        }
-        try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys, .prettyPrinted])
-            .write(to: directory.appendingPathComponent("\(stage)-menus.json"))
-    }
-
-    @MainActor
-    @Test
     func `plugin summary redraws a nonleading quota and restores the configured layout`() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -1098,19 +1081,13 @@ extension UserProviderPluginTests {
         let menu = controller.statusItem.menu
         let signature = controller.lastObservedStoreIconWorkSignature
         store.snapshots[plugin.manifest.id] = try pluginSummarySnapshot(claudeUsed: 80, codexUsed: 30, items: items)
-        for _ in 0..<1000 where controller.lastObservedStoreIconWorkSignature == signature {
-            await Task.yield()
-        }
-        #expect(controller.lastObservedStoreIconWorkSignature != signature)
+        await expectEventually { controller.lastObservedStoreIconWorkSignature != signature }
         #expect(button.accessibilityTitle()?.contains(UsageFormatter.percentString(70)) == true)
         #expect(controller.statusItem.menu === menu)
         let grouped = controller.lastObservedStoreIconWorkSignature
         controller.menuBarLayoutRenderer.removeAll()
         store.snapshots[plugin.manifest.id] = try pluginSummarySnapshot(claudeUsed: 80, codexUsed: 30, items: [])
-        for _ in 0..<1000 where controller.lastObservedStoreIconWorkSignature == grouped {
-            await Task.yield()
-        }
-        #expect(controller.lastObservedStoreIconWorkSignature != grouped)
+        await expectEventually { controller.lastObservedStoreIconWorkSignature != grouped }
         #expect(button.accessibilityTitle()?.contains("Codex") != true)
         #expect(button.accessibilityTitle()?.contains("Summary") == true)
         #expect(button.accessibilityTitle()?.contains(UsageFormatter.percentString(20)) == true)
@@ -1159,10 +1136,7 @@ extension UserProviderPluginTests {
             let iconSignature = controller.lastObservedStoreIconWorkSignature
             let menuSignature = controller.menuLocalizationSignature()
             store.snapshots[plugin.manifest.id] = snapshot(provider)
-            for _ in 0..<1000 where controller.lastObservedStoreIconWorkSignature == iconSignature {
-                await Task.yield()
-            }
-            #expect(controller.lastObservedStoreIconWorkSignature != iconSignature)
+            await expectEventually { controller.lastObservedStoreIconWorkSignature != iconSignature }
             #expect(controller.menuLocalizationSignature() != menuSignature)
             let expected = try #require(provider.flatMap { ProviderBrandIcon.image(for: $0) }
                 ?? ProviderBrandIcon.image(for: plugin))
@@ -1387,6 +1361,21 @@ extension UserProviderPluginTests {
 }
 
 extension UserProviderPluginTests {
+    @Test
+    func `plugin discovery stays in the fixture and its child tasks`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        _ = try fixture.write(name: "local.js", source: Self.javaScriptPlugin(id: "local-fixture"))
+        let loader = fixture.loader(transport: RecordingTransport(responseJSON: "{}"))
+        let plugin = try #require(UserProviderPluginRegistry.refresh(loader: loader).first?.plugin)
+        let id = plugin.manifest.id
+
+        let inherited = await Task { UserProviderPluginRegistry.plugin(for: id) }.value
+        let detached = await Task.detached { UserProviderPluginRegistry.plugin(for: id) }.value
+        #expect(inherited?.runtime === plugin.runtime)
+        #expect(detached == nil)
+    }
+
     @Test(arguments: [false, true])
     func `recovered plugin settings retain secrets without duplicating the opaque record`(opaqueNumber: Bool) throws {
         let fixture = try Fixture()
@@ -1398,15 +1387,11 @@ extension UserProviderPluginTests {
         """#
         let input = opaqueNumber ? raw.replacingOccurrences(
             of: "\"enabled\":true", with: "\"enabled\":true,\"future\":1.0000000000000000000000000001") : raw
-        // Use a distinct ID for each argument so registry state cannot pre-load the next fixture.
-        let fixtureID = opaqueNumber ? "recovered-numeric-fixture" : id.rawValue
-        var config = try CodexBarConfig.decode(from: Data(input.replacingOccurrences(
-            of: id.rawValue, with: fixtureID).utf8))
+        var config = try CodexBarConfig.decode(from: Data(input.utf8))
         #expect(config.unavailableProviders.count == 1)
-        _ = try fixture.write(name: "recover.js", source: Self.javaScriptPlugin(id: fixtureID))
+        _ = try fixture.write(name: "recover.js", source: Self.javaScriptPlugin(id: id.rawValue))
         UserProviderPluginRegistry.refresh(loader: fixture.loader(transport: RecordingTransport(responseJSON: "{}")))
-        let recoveredID = try #require(ProviderInstanceID(rawValue: fixtureID))
-        var provider = try #require(config.providerConfig(for: recoveredID))
+        var provider = try #require(config.providerConfig(for: id))
         provider.enabled = false
         config.setProviderConfig(provider)
         let saved = try config.encodedData()
@@ -1416,9 +1401,9 @@ extension UserProviderPluginTests {
         }
         let reloaded = try CodexBarConfig.decode(from: saved)
         #expect(reloaded.providers.count == (opaqueNumber ? 0 : 1))
-        #expect(reloaded.providerConfig(for: recoveredID)?.enabled == opaqueNumber)
-        #expect(reloaded.providerConfig(for: recoveredID)?.pluginSecrets == ["TOKEN": "fixture-secret"])
-        #expect(reloaded.providerConfig(for: recoveredID)?.pluginSettings == ["REGION": "west"])
+        #expect(reloaded.providerConfig(for: id)?.enabled == opaqueNumber)
+        #expect(reloaded.providerConfig(for: id)?.pluginSecrets == ["TOKEN": "fixture-secret"])
+        #expect(reloaded.providerConfig(for: id)?.pluginSettings == ["REGION": "west"])
     }
 }
 

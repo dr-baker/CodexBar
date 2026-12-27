@@ -34,7 +34,6 @@ enum TokenAccountCLIError: LocalizedError {
     case noAccounts(UsageProvider)
     case accountNotFound(UsageProvider, String)
     case indexOutOfRange(UsageProvider, Int, Int)
-    case antigravityCLIAccountSelectionUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -44,9 +43,6 @@ enum TokenAccountCLIError: LocalizedError {
             "No token account labeled '\(label)' for \(provider.rawValue)."
         case let .indexOutOfRange(provider, index, count):
             "Token account index \(index) out of range for \(provider.rawValue) (1-\(count))."
-        case .antigravityCLIAccountSelectionUnsupported:
-            "Antigravity CLI uses its local login and cannot select saved Google accounts. " +
-                "Use --source auto or --source oauth with account selection."
         }
     }
 }
@@ -91,10 +87,6 @@ struct TokenAccountCLIContext {
     {
         guard let support = TokenAccountSupportCatalog.support(for: provider) else { return [] }
         let effectiveSourceMode = sourceMode ?? self.preferredSourceMode(for: provider)
-        // Provider-specific by design: agy owns its login; saved Google accounts cannot select its local identity.
-        if provider == .antigravity, effectiveSourceMode == .cli, self.selection.usesOverride {
-            throw TokenAccountCLIError.antigravityCLIAccountSelectionUnsupported
-        }
         if !self.selection.usesOverride,
            support.passiveSourceModes.contains(effectiveSourceMode)
         {
@@ -126,8 +118,9 @@ struct TokenAccountCLIContext {
             return [data.accounts[index]]
         }
 
-        let clamped = data.clampedActiveIndex()
-        return [data.accounts[clamped]]
+        let account = data.accounts[data.clampedActiveIndex()]
+        if support.isPassive(account, cookieSource: self.providerConfig(for: provider)?.cookieSource) { return [] }
+        return [account]
     }
 
     func settingsSnapshot(
@@ -146,7 +139,7 @@ struct TokenAccountCLIContext {
             .settingsSection
             .credentialContribution(context: ProviderCredentialSettingsContext(config: config, account: account))
         else { return nil }
-        return ProviderSettingsSnapshot(contributions: [contribution])
+        return ProviderSettingsSnapshot(browserID: config?.browserID, contributions: [contribution])
     }
 
     private func makeCodexSettingsSnapshot(
@@ -359,7 +352,18 @@ private actor TokenAccountCLIWriteback {
     }
 
     func updateManual(provider: UsageProvider, token: String) {
-        try? ProviderDescriptorRegistry.descriptor(for: provider).credentials?.persistManualToken(token)
+        guard let field = ProviderDescriptorRegistry.descriptor(for: provider).credentials?.manualTokenField,
+              let token = SettingsValue.cleaned(token)
+        else { return }
+        do {
+            var config = try self.store.load() ?? .makeDefault()
+            var entry = config.providerConfig(for: provider.instanceID) ?? ProviderConfig(id: provider.instanceID)
+            entry[keyPath: field] = token
+            config.setProviderConfig(entry)
+            try self.store.save(config)
+        } catch {
+            return
+        }
     }
 
     func update(provider: UsageProvider, account: ProviderTokenAccount, token: String) {
@@ -373,5 +377,40 @@ private actor TokenAccountCLIWriteback {
             self.expectedTokens[provider, default: [:]][account.id] = token
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+}
+
+extension CodexBarCLI {
+    /// Watch and guard resolve the configured account like usage, but never write credentials back.
+    static func readOnlyFetchContext(
+        provider: UsageProvider,
+        config: CodexBarConfig,
+        verbose: Bool,
+        webTimeout: TimeInterval) throws -> ProviderFetchContext
+    {
+        let context = try TokenAccountCLIContext(
+            selection: TokenAccountCLISelection(label: nil, index: nil, allAccounts: false),
+            config: config,
+            verbose: verbose)
+        let account = try context.resolvedAccounts(for: provider).first
+        let browserDetection = BrowserDetection()
+        let env = context.environment(base: ProcessInfo.processInfo.environment, provider: provider, account: account)
+        let source = context.effectiveSourceMode(
+            base: context.preferredSourceMode(for: provider),
+            provider: provider,
+            account: account)
+        return ProviderFetchContext(
+            runtime: .cli,
+            sourceMode: source,
+            includeCredits: false,
+            webTimeout: webTimeout,
+            webDebugDumpHTML: false,
+            verbose: verbose,
+            env: env,
+            settings: context.settingsSnapshot(for: provider, account: account),
+            fetcher: context.fetcher(base: UsageFetcher(), provider: provider, env: env),
+            claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection),
+            browserDetection: browserDetection,
+            selectedTokenAccountID: account?.id)
     }
 }

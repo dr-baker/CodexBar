@@ -10,14 +10,17 @@ public protocol ProviderSettingsSectionKey: Sendable {
 public struct ProviderSettingsSnapshot: Sendable {
     private let sections: [ProviderInstanceID: any Sendable]
 
+    package let browserID: String?
     public let debugMenuEnabled: Bool
     public let debugKeepCLISessionsAlive: Bool
 
     public init(
         debugMenuEnabled: Bool = false,
         debugKeepCLISessionsAlive: Bool = false,
+        browserID: String? = nil,
         contributions: [ProviderSettingsSnapshotContribution] = [])
     {
+        self.browserID = browserID
         self.debugMenuEnabled = debugMenuEnabled
         self.debugKeepCLISessionsAlive = debugKeepCLISessionsAlive
         self.sections = Dictionary(
@@ -224,28 +227,6 @@ public struct ProviderSettingsSectionRegistration: Sendable {
         context: ProviderCredentialSettingsContext) -> ProviderSettingsSnapshotContribution?
     {
         self.credentialContributionReader(context)
-    }
-}
-
-public struct ProviderSettingsSnapshotBuilder: Sendable {
-    public var debugMenuEnabled: Bool
-    public var debugKeepCLISessionsAlive: Bool
-    private var contributions: [ProviderSettingsSnapshotContribution] = []
-
-    public init(debugMenuEnabled: Bool = false, debugKeepCLISessionsAlive: Bool = false) {
-        self.debugMenuEnabled = debugMenuEnabled
-        self.debugKeepCLISessionsAlive = debugKeepCLISessionsAlive
-    }
-
-    public mutating func apply(_ contribution: ProviderSettingsSnapshotContribution) {
-        self.contributions.append(contribution)
-    }
-
-    public func build() -> ProviderSettingsSnapshot {
-        ProviderSettingsSnapshot(
-            debugMenuEnabled: self.debugMenuEnabled,
-            debugKeepCLISessionsAlive: self.debugKeepCLISessionsAlive,
-            contributions: self.contributions)
     }
 }
 

@@ -5,7 +5,7 @@ import FoundationNetworking
 #if os(macOS)
 import SweetCookieKit
 
-private let factoryCookieImportOrder: BrowserCookieImportOrder =
+let factoryCookieImportOrder: BrowserCookieImportOrder =
     ProviderDefaults.metadata[.factory]?.browserCookieOrder ?? Browser.defaultImportOrder
 
 // MARK: - Factory Cookie Importer
@@ -13,66 +13,11 @@ private let factoryCookieImportOrder: BrowserCookieImportOrder =
 /// Imports Factory session cookies from browser cookies.
 public enum FactoryCookieImporter {
     @TaskLocal static var cookieClient = BrowserCookieClient()
-    private static let sessionCookieNames: Set<String> = [
-        "wos-session",
-        "__Secure-next-auth.session-token",
-        "next-auth.session-token",
-        "__Secure-authjs.session-token",
-        "__Host-authjs.csrf-token",
-        "authjs.session-token",
-        "session",
-        "access-token",
-    ]
+    private static let sessionCookieNames = FactoryStatusProbe.authSessionCookieNames.union([
+        "wos-session", "__Host-authjs.csrf-token", "session", "access-token",
+    ])
 
-    private static let authSessionCookieNames: Set<String> = [
-        "__Secure-next-auth.session-token",
-        "next-auth.session-token",
-        "__Secure-authjs.session-token",
-        "authjs.session-token",
-    ]
-    private static let appBaseURL = URL(string: "https://app.factory.ai")!
-    private static let authBaseURL = URL(string: "https://auth.factory.ai")!
-    private static let apiBaseURL = URL(string: "https://api.factory.ai")!
-
-    public struct SessionInfo: Sendable {
-        public let cookies: [HTTPCookie]
-        public let sourceLabel: String
-
-        public init(cookies: [HTTPCookie], sourceLabel: String) {
-            self.cookies = cookies
-            self.sourceLabel = sourceLabel
-        }
-
-        public var cookieHeader: String {
-            self.cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        }
-    }
-
-    /// Returns all Factory sessions across supported browsers.
-    public static func importSessions(
-        browserDetection: BrowserDetection,
-        logger: ((String) -> Void)? = nil) throws -> [SessionInfo]
-    {
-        let log: (String) -> Void = { msg in logger?("[factory-cookie] \(msg)") }
-        var sessions: [SessionInfo] = []
-
-        // Filter to cookie-eligible browsers to avoid unnecessary keychain prompts
-        let installedBrowsers = factoryCookieImportOrder.cookieImportCandidates(using: browserDetection)
-        for browserSource in installedBrowsers {
-            do {
-                let perSource = try self.importSessions(from: browserSource, logger: logger)
-                sessions.append(contentsOf: perSource)
-            } catch {
-                BrowserCookieAccessGate.recordIfNeeded(error)
-                log("\(browserSource.displayName) cookie import failed: \(error.localizedDescription)")
-            }
-        }
-
-        guard !sessions.isEmpty else {
-            throw FactoryStatusProbeError.noSessionCookie
-        }
-        return sessions
-    }
+    public typealias SessionInfo = BrowserCookieImportSupport.SessionInfo<FactoryCookieImporter>
 
     public static func importSessions(
         from browserSource: Browser,
@@ -96,7 +41,9 @@ public enum FactoryCookieImporter {
                     let hint = token.contains(".") ? "jwt" : "opaque"
                     log("\(source.label) access-token cookie: \(token.count) chars (\(hint))")
                 }
-                if let token = httpCookies.first(where: { self.authSessionCookieNames.contains($0.name) })?.value {
+                if let token = httpCookies
+                    .first(where: { FactoryStatusProbe.authSessionCookieNames.contains($0.name) })?.value
+                {
                     let hint = token.contains(".") ? "jwt" : "opaque"
                     log("\(source.label) session cookie: \(token.count) chars (\(hint))")
                 }
@@ -106,23 +53,6 @@ public enum FactoryCookieImporter {
             }
         }
         return sessions
-    }
-
-    /// Attempts to import Factory cookies using the standard browser import order.
-    public static func importSession(
-        browserDetection: BrowserDetection,
-        logger: ((String) -> Void)? = nil) throws -> SessionInfo
-    {
-        let sessions = try self.importSessions(browserDetection: browserDetection, logger: logger)
-        guard let first = sessions.first else {
-            throw FactoryStatusProbeError.noSessionCookie
-        }
-        return first
-    }
-
-    /// Check if Factory session cookies are available
-    public static func hasSession(browserDetection: BrowserDetection, logger: ((String) -> Void)? = nil) -> Bool {
-        (try? self.importSessions(browserDetection: browserDetection, logger: logger).isEmpty) == false
     }
 
     private static func cookieNames(from cookies: [HTTPCookie]) -> String {
@@ -135,108 +65,63 @@ public enum FactoryCookieImporter {
 
 // MARK: - Factory API Models
 
-public struct FactoryAuthResponse: Codable, Sendable {
-    public let featureFlags: FactoryFeatureFlags?
-    public let organization: FactoryOrganization?
-    public let userProfile: FactoryUserProfile?
+struct FactoryAuthResponse: Decodable {
+    let organization: FactoryOrganization?
+    let userProfile: FactoryUserProfile?
 }
 
-public struct FactoryUserProfile: Codable, Sendable {
-    public let id: String?
-    public let email: String?
+struct FactoryUserProfile: Decodable {
+    let id: String?
 }
 
-public struct FactoryFeatureFlags: Codable, Sendable {
-    public let flags: [String: Bool]?
-    public let configs: [String: AnyCodable]?
+struct FactoryOrganization: Decodable {
+    let name: String?
+    let subscription: FactorySubscription?
 }
 
-public struct FactoryOrganization: Codable, Sendable {
-    public let id: String?
-    public let name: String?
-    public let subscription: FactorySubscription?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case subscription
-    }
+struct FactorySubscription: Decodable {
+    let factoryTier: String?
+    let orbSubscription: FactoryOrbSubscription?
 }
 
-public struct FactorySubscription: Codable, Sendable {
-    public let factoryTier: String?
-    public let orbSubscription: FactoryOrbSubscription?
+struct FactoryOrbSubscription: Decodable {
+    let plan: FactoryPlan?
 }
 
-public struct FactoryOrbSubscription: Codable, Sendable {
-    public let plan: FactoryPlan?
-    public let status: String?
+struct FactoryPlan: Decodable {
+    let name: String?
 }
 
-public struct FactoryPlan: Codable, Sendable {
-    public let name: String?
-    public let id: String?
+struct FactoryUsageResponse: Decodable {
+    let usage: FactoryUsageData?
+    let userId: String?
 }
 
-public struct FactoryUsageResponse: Codable, Sendable {
-    public let usage: FactoryUsageData?
-    public let source: String?
-    public let userId: String?
+struct FactoryUsageData: Decodable {
+    let endDate: Int64?
+    let standard: FactoryTokenUsage?
+    let premium: FactoryTokenUsage?
 }
 
-public struct FactoryUsageData: Codable, Sendable {
-    public let startDate: Int64?
-    public let endDate: Int64?
-    public let standard: FactoryTokenUsage?
-    public let premium: FactoryTokenUsage?
+struct FactoryTokenUsage: Decodable {
+    let userTokens: Int64?
+    let totalAllowance: Int64?
+    let usedRatio: Double?
 }
 
-public struct FactoryTokenUsage: Codable, Sendable {
-    public let userTokens: Int64?
-    public let orgTotalTokensUsed: Int64?
-    public let totalAllowance: Int64?
-    public let usedRatio: Double?
-    public let orgOverageUsed: Int64?
-    public let basicAllowance: Int64?
-    public let orgOverageLimit: Int64?
+struct FactoryBillingLimitsResponse: Decodable {
+    let usesTokenRateLimitsBilling: Bool?
+    let limits: FactoryTokenRateLimits?
+    let extraUsageBalanceCents: Int?
+    let overagePreference: String?
 }
 
-public struct FactoryBillingLimitsResponse: Codable, Sendable {
-    public let usesTokenRateLimitsBilling: Bool
-    public let limits: FactoryTokenRateLimits?
-    public let extraUsageBalanceCents: Int
-    public let overagePreference: String?
-    public let extraUsageAllowed: Bool
-    public let tokenRateLimitsRolloutEligible: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case usesTokenRateLimitsBilling
-        case limits
-        case extraUsageBalanceCents
-        case overagePreference
-        case extraUsageAllowed
-        case tokenRateLimitsRolloutEligible
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.usesTokenRateLimitsBilling = try container
-            .decodeIfPresent(Bool.self, forKey: .usesTokenRateLimitsBilling) ?? false
-        self.limits = try container.decodeIfPresent(FactoryTokenRateLimits.self, forKey: .limits)
-        self.extraUsageBalanceCents = try container.decodeIfPresent(Int.self, forKey: .extraUsageBalanceCents) ?? 0
-        self.overagePreference = try container.decodeIfPresent(String.self, forKey: .overagePreference)
-        self.extraUsageAllowed = try container.decodeIfPresent(Bool.self, forKey: .extraUsageAllowed) ?? false
-        self.tokenRateLimitsRolloutEligible = try container
-            .decodeIfPresent(Bool.self, forKey: .tokenRateLimitsRolloutEligible) ?? false
-    }
-}
-
-public struct FactoryTokenRateLimits: Codable, Sendable {
+public struct FactoryTokenRateLimits: Decodable, Sendable {
     public let standard: FactoryLimitPool
     public let core: FactoryLimitPool?
 }
 
-public struct FactoryLimitPool: Codable, Sendable {
+public struct FactoryLimitPool: Decodable, Sendable {
     public let fiveHour: FactoryBillingWindow
     public let weekly: FactoryBillingWindow
     public let monthly: FactoryBillingWindow
@@ -248,7 +133,7 @@ public struct FactoryLimitPool: Codable, Sendable {
     }
 }
 
-public struct FactoryBillingWindow: Codable, Sendable {
+public struct FactoryBillingWindow: Decodable, Sendable {
     public let usedPercent: Double
     public let windowEnd: FlexibleFactoryDate?
     public let secondsRemaining: Double?
@@ -272,17 +157,17 @@ public struct FactoryBillingWindow: Codable, Sendable {
         return min(100, max(0, self.usedPercent))
     }
 
-    public func rateWindow(windowMinutes: Int?, title: String, now: Date) -> RateWindow {
+    public func rateWindow(windowMinutes: Int?, now: Date) -> RateWindow {
         let reset = self.resetAt(now: now)
         return RateWindow(
             usedPercent: self.effectiveUsedPercent(now: now),
             windowMinutes: windowMinutes,
             resetsAt: reset,
-            resetDescription: reset.map { FactoryStatusSnapshot.formatResetDate($0) })
+            resetDescription: reset.map(FactoryStatusSnapshot.formatResetDate))
     }
 }
 
-public struct FlexibleFactoryDate: Codable, Sendable {
+public struct FlexibleFactoryDate: Decodable, Sendable {
     public let date: Date
 
     public init(from decoder: Decoder) throws {
@@ -303,27 +188,6 @@ public struct FlexibleFactoryDate: Codable, Sendable {
         }
         throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid Factory date")
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(self.date)
-    }
-}
-
-/// Helper for encoding arbitrary JSON
-public struct AnyCodable: Codable, Sendable {
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            return
-        }
-        _ = try? container.decode([String: AnyCodable].self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encodeNil()
-    }
 }
 
 // MARK: - Factory Status Snapshot
@@ -331,24 +195,18 @@ public struct AnyCodable: Codable, Sendable {
 public struct FactoryStatusSnapshot: Sendable {
     /// Standard token usage (user)
     public let standardUserTokens: Int64
-    /// Standard token usage (org total)
-    public let standardOrgTokens: Int64
     /// Standard token allowance
     public let standardAllowance: Int64
     /// Standard usage ratio from API (0.0-1.0), preferred over manual calculation
     /// Falls back to percent-scale (0.0-100.0) when allowance is unavailable.
-    public let standardUsedRatio: Double?
+    public internal(set) var standardUsedRatio: Double?
     /// Premium token usage (user)
     public let premiumUserTokens: Int64
-    /// Premium token usage (org total)
-    public let premiumOrgTokens: Int64
     /// Premium token allowance
     public let premiumAllowance: Int64
     /// Premium usage ratio from API (0.0-1.0), preferred over manual calculation
     /// Falls back to percent-scale (0.0-100.0) when allowance is unavailable.
-    public let premiumUsedRatio: Double?
-    /// Billing period start
-    public let periodStart: Date?
+    public internal(set) var premiumUsedRatio: Double?
     /// Billing period end
     public let periodEnd: Date?
     /// Plan name
@@ -357,58 +215,12 @@ public struct FactoryStatusSnapshot: Sendable {
     public let tier: String?
     /// Organization name
     public let organizationName: String?
-    /// User email
-    public let accountEmail: String?
     /// User ID
     public let userId: String?
-    /// Raw JSON for debugging
-    public let rawJSON: String?
     /// New Factory token-rate-limits billing payload, when enabled for the account.
-    public let tokenRateLimits: FactoryTokenRateLimits?
-    public let extraUsageBalanceCents: Int?
-    public let overagePreference: String?
-
-    public init(
-        standardUserTokens: Int64,
-        standardOrgTokens: Int64,
-        standardAllowance: Int64,
-        standardUsedRatio: Double? = nil,
-        premiumUserTokens: Int64,
-        premiumOrgTokens: Int64,
-        premiumAllowance: Int64,
-        premiumUsedRatio: Double? = nil,
-        periodStart: Date?,
-        periodEnd: Date?,
-        planName: String?,
-        tier: String?,
-        organizationName: String?,
-        accountEmail: String?,
-        userId: String?,
-        rawJSON: String?,
-        tokenRateLimits: FactoryTokenRateLimits? = nil,
-        extraUsageBalanceCents: Int? = nil,
-        overagePreference: String? = nil)
-    {
-        self.standardUserTokens = standardUserTokens
-        self.standardOrgTokens = standardOrgTokens
-        self.standardAllowance = standardAllowance
-        self.standardUsedRatio = standardUsedRatio
-        self.premiumUserTokens = premiumUserTokens
-        self.premiumOrgTokens = premiumOrgTokens
-        self.premiumAllowance = premiumAllowance
-        self.premiumUsedRatio = premiumUsedRatio
-        self.periodStart = periodStart
-        self.periodEnd = periodEnd
-        self.planName = planName
-        self.tier = tier
-        self.organizationName = organizationName
-        self.accountEmail = accountEmail
-        self.userId = userId
-        self.rawJSON = rawJSON
-        self.tokenRateLimits = tokenRateLimits
-        self.extraUsageBalanceCents = extraUsageBalanceCents
-        self.overagePreference = overagePreference
-    }
+    public internal(set) var tokenRateLimits: FactoryTokenRateLimits?
+    public internal(set) var extraUsageBalanceCents: Int?
+    public internal(set) var overagePreference: String?
 
     /// Convert to UsageSnapshot for the common provider interface
     public func toUsageSnapshot() -> UsageSnapshot {
@@ -416,100 +228,72 @@ public struct FactoryStatusSnapshot: Sendable {
             return self.tokenRateLimitsUsageSnapshot(from: tokenRateLimits)
         }
 
-        // Primary: Standard tokens used (as percentage of allowance, capped reasonably)
-        let standardPercent = self.calculateUsagePercent(
-            used: self.standardUserTokens,
-            allowance: self.standardAllowance,
-            apiRatio: self.standardUsedRatio)
-
-        let primary = RateWindow(
-            usedPercent: standardPercent,
-            windowMinutes: nil,
-            resetsAt: self.periodEnd,
-            resetDescription: self.periodEnd.map { Self.formatResetDate($0) })
-
-        // Secondary: Premium tokens used
-        let premiumPercent = self.calculateUsagePercent(
-            used: self.premiumUserTokens,
-            allowance: self.premiumAllowance,
-            apiRatio: self.premiumUsedRatio)
-
-        let secondary = RateWindow(
-            usedPercent: premiumPercent,
-            windowMinutes: nil,
-            resetsAt: self.periodEnd,
-            resetDescription: self.periodEnd.map { Self.formatResetDate($0) })
-
-        // Format login method as tier + plan
-        let loginMethod: String? = {
-            var parts: [String] = []
-            if let tier = self.tier, !tier.isEmpty {
-                parts.append("Factory \(tier.capitalized)")
-            }
-            if let plan = self.planName, !plan.isEmpty, !plan.lowercased().contains("factory") {
-                parts.append(plan)
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: " - ")
-        }()
-
-        let identity = ProviderIdentitySnapshot(
-            providerID: .factory,
-            accountEmail: self.accountEmail,
-            accountOrganization: self.organizationName,
-            loginMethod: loginMethod)
+        let reset = self.periodEnd.map(Self.formatResetDate)
+        func window(used: Int64, allowance: Int64, ratio: Double?) -> RateWindow {
+            RateWindow(
+                usedPercent: self.calculateUsagePercent(used: used, allowance: allowance, apiRatio: ratio),
+                windowMinutes: nil,
+                resetsAt: self.periodEnd,
+                resetDescription: reset)
+        }
         return UsageSnapshot(
-            primary: primary,
-            secondary: secondary,
-            tertiary: nil,
-            providerCost: nil,
+            primary: window(
+                used: self.standardUserTokens, allowance: self.standardAllowance, ratio: self.standardUsedRatio),
+            secondary: window(
+                used: self.premiumUserTokens, allowance: self.premiumAllowance, ratio: self.premiumUsedRatio),
             updatedAt: Date(),
-            identity: identity)
+            identity: self.identity)
+    }
+
+    private var identity: ProviderIdentitySnapshot {
+        var parts: [String] = []
+        if let tier, !tier.isEmpty {
+            parts.append("Factory \(tier.capitalized)")
+        }
+        if let plan = self.planName, !plan.isEmpty, !plan.lowercased().contains("factory") {
+            parts.append(plan)
+        }
+        if self.tokenRateLimits != nil, let overagePreference, !overagePreference.isEmpty {
+            parts.append("Fallback: \(overagePreference)")
+        }
+        return ProviderIdentitySnapshot(
+            providerID: .factory,
+            accountEmail: nil,
+            accountOrganization: self.organizationName,
+            loginMethod: parts.isEmpty ? nil : parts.joined(separator: " - "))
+    }
+
+    public static let coreWindowIDPrefix = "factory-core-"
+
+    public static func isCoreWindowID(_ id: String) -> Bool {
+        id.hasPrefix(self.coreWindowIDPrefix)
     }
 
     private func tokenRateLimitsUsageSnapshot(from limits: FactoryTokenRateLimits) -> UsageSnapshot {
         let now = Date()
-        let primary = limits.standard.fiveHour.rateWindow(windowMinutes: 5 * 60, title: "5h", now: now)
-        let secondary = limits.standard.weekly.rateWindow(windowMinutes: 7 * 24 * 60, title: "7-day", now: now)
-        let tertiary = limits.standard.monthly.rateWindow(windowMinutes: nil, title: "Monthly", now: now)
+        let primary = limits.standard.fiveHour.rateWindow(windowMinutes: 5 * 60, now: now)
+        let secondary = limits.standard.weekly.rateWindow(windowMinutes: 7 * 24 * 60, now: now)
+        let tertiary = limits.standard.monthly.rateWindow(windowMinutes: nil, now: now)
 
         let coreWindows: [NamedRateWindow]? = if let core = limits.core, core.hasUsageData {
             [
                 NamedRateWindow(
-                    id: "factory-core-5h",
+                    id: "\(Self.coreWindowIDPrefix)5h",
                     title: "Core 5h",
-                    window: core.fiveHour.rateWindow(windowMinutes: 5 * 60, title: "Core 5h", now: now)),
+                    window: core.fiveHour.rateWindow(windowMinutes: 5 * 60, now: now)),
                 NamedRateWindow(
-                    id: "factory-core-7d",
+                    id: "\(Self.coreWindowIDPrefix)7d",
                     title: "Core 7-day",
-                    window: core.weekly.rateWindow(windowMinutes: 7 * 24 * 60, title: "Core 7-day", now: now)),
+                    window: core.weekly.rateWindow(windowMinutes: 7 * 24 * 60, now: now)),
                 NamedRateWindow(
-                    id: "factory-core-monthly",
+                    id: "\(Self.coreWindowIDPrefix)monthly",
                     title: "Core Monthly",
-                    window: core.monthly.rateWindow(windowMinutes: nil, title: "Core Monthly", now: now)),
+                    window: core.monthly.rateWindow(windowMinutes: nil, now: now)),
             ]
         } else {
             nil
         }
 
-        let loginMethod: String? = {
-            var parts: [String] = []
-            if let tier = self.tier, !tier.isEmpty {
-                parts.append("Factory \(tier.capitalized)")
-            }
-            if let plan = self.planName, !plan.isEmpty, !plan.lowercased().contains("factory") {
-                parts.append(plan)
-            }
-            if let overagePreference, !overagePreference.isEmpty {
-                parts.append("Fallback: \(overagePreference)")
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: " - ")
-        }()
-
-        let identity = ProviderIdentitySnapshot(
-            providerID: .factory,
-            accountEmail: self.accountEmail,
-            accountOrganization: self.organizationName,
-            loginMethod: loginMethod)
         let providerCost = self.extraUsageBalanceCents.map {
             ProviderCostSnapshot(
                 used: Double($0) / 100.0,
@@ -525,54 +309,26 @@ public struct FactoryStatusSnapshot: Sendable {
             extraRateWindows: coreWindows,
             providerCost: providerCost,
             updatedAt: now,
-            identity: identity)
+            identity: self.identity)
     }
 
     private func calculateUsagePercent(used: Int64, allowance: Int64, apiRatio: Double?) -> Double {
-        // Prefer API-provided ratio when available and valid.
-        // This handles plan-specific limits correctly on the server side,
-        // avoiding issues with missing/sentinel values in totalAllowance.
         let unlimitedThreshold: Int64 = 1_000_000_000_000
-        if let ratio = apiRatio,
-           !(ratio == 0 && used > 0 && allowance > 0 && allowance <= unlimitedThreshold),
-           let percent = Self.percentFromAPIRatio(ratio, allowance: allowance, unlimitedThreshold: unlimitedThreshold)
-        {
-            return percent
-        }
-
-        // Fallback: calculate from used/allowance.
-        // Treat very large allowances (> 1 trillion) as unlimited.
-        if allowance > unlimitedThreshold {
-            // For unlimited, show a token count-based pseudo-percentage (capped at 100%).
-            // Use 100M tokens as a reference point for "100%".
-            let referenceTokens: Double = 100_000_000
-            return min(100, Double(used) / referenceTokens * 100)
+        let reliable = allowance > 0 && allowance <= unlimitedThreshold
+        // Trust a reported fraction unless a zero contradicts real usage. Only accept
+        // percent-scale values when there is no reliable allowance to divide by.
+        if let ratio = apiRatio, !(ratio == 0 && used > 0 && reliable) {
+            if (-0.001...1.001).contains(ratio) {
+                return min(100, max(0, ratio * 100))
+            }
+            if !reliable, (-0.1...100.1).contains(ratio) {
+                return min(100, max(0, ratio))
+            }
         }
         guard allowance > 0 else { return 0 }
-        return min(100, Double(used) / Double(allowance) * 100)
-    }
-
-    private static func percentFromAPIRatio(
-        _ ratio: Double,
-        allowance: Int64,
-        unlimitedThreshold: Int64) -> Double?
-    {
-        guard ratio.isFinite else { return nil }
-
-        // Primary: ratio scale (0.0 - 1.0). Clamp to account for rounding.
-        if ratio >= -0.001, ratio <= 1.001 {
-            return min(100, max(0, ratio * 100))
-        }
-
-        // TODO: Confirm usedRatio contract (0.0-1.0 vs 0.0-100.0) and tighten this fallback.
-        // Secondary: percent scale (0.0 - 100.0), only when allowance is missing/unreliable.
-        // This avoids misinterpreting slightly-over-1 ratios when we can calculate locally.
-        let allowanceIsReliable = allowance > 0 && allowance <= unlimitedThreshold
-        if !allowanceIsReliable, ratio >= -0.1, ratio <= 100.1 {
-            return min(100, max(0, ratio))
-        }
-
-        return nil
+        // Unlimited plans use 100M tokens as the reference for 100%.
+        let reference = reliable ? allowance : 100_000_000
+        return min(100, Double(used) / Double(reference) * 100)
     }
 
     static func formatResetDate(_ date: Date) -> String {
@@ -587,7 +343,7 @@ public struct FactoryStatusSnapshot: Sendable {
 
 public struct FactoryStatusProbe: Sendable {
     public let baseURL: URL
-    public var timeout: TimeInterval = 15.0
+    public var timeout: TimeInterval
     private static let staleTokenCookieNames: Set<String> = [
         "access-token",
         "__recent_auth",
@@ -596,7 +352,7 @@ public struct FactoryStatusProbe: Sendable {
         "session",
         "wos-session",
     ]
-    private static let authSessionCookieNames: Set<String> = [
+    fileprivate static let authSessionCookieNames: Set<String> = [
         "__Secure-next-auth.session-token",
         "next-auth.session-token",
         "__Secure-authjs.session-token",
@@ -613,7 +369,6 @@ public struct FactoryStatusProbe: Sendable {
     private struct WorkOSAuthResponse: Decodable {
         let access_token: String
         let refresh_token: String?
-        let organization_id: String?
     }
 
     private let browserDetection: BrowserDetection
@@ -641,7 +396,7 @@ public struct FactoryStatusProbe: Sendable {
         var lastError: Error?
 
         let manualOverride = cookieHeaderOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if manualOverride?.isEmpty == false {
+        if let manualOverride, !manualOverride.isEmpty {
             guard let override = Self.manualCredentials(from: manualOverride) else {
                 throw FactoryStatusProbeError.noSessionCookie
             }
@@ -692,25 +447,22 @@ public struct FactoryStatusProbe: Sendable {
         let otherBrowsers = factoryCookieImportOrder.filter { $0 != .safari }
             .cookieImportCandidates(using: self.browserDetection)
 
-        let attempts: [() async -> FetchAttemptResult] = [
-            { await self.attemptStoredCookies(logger: log) },
-            { await self.attemptStoredBearer(logger: log) },
-            { await self.attemptStoredRefreshToken(logger: log) },
-            { await self.attemptLocalStorageTokens(logger: log) },
-            { await self.attemptBrowserCookies(logger: log, sources: [.safari]) },
-            { await self.attemptWorkOSCookies(logger: log, sources: [.safari]) },
-            { await self.attemptBrowserCookies(logger: log, sources: otherBrowsers) },
-            { await self.attemptWorkOSCookies(logger: log, sources: otherBrowsers) },
+        let attempts: [() async throws -> FactoryStatusSnapshot?] = [
+            { try await self.attemptStoredCookies(logger: log) },
+            { try await self.attemptStoredBearer(logger: log) },
+            { try await self.attemptStoredRefreshToken(logger: log) },
+            { try await self.attemptLocalStorageTokens(logger: log) },
+            { try await self.attemptBrowserCookies(logger: log, sources: [.safari]) },
+            { try await self.attemptWorkOSCookies(logger: log, sources: [.safari]) },
+            { try await self.attemptBrowserCookies(logger: log, sources: otherBrowsers) },
+            { try await self.attemptWorkOSCookies(logger: log, sources: otherBrowsers) },
         ]
 
         for attempt in attempts {
-            switch await attempt() {
-            case let .success(snapshot):
-                return snapshot
-            case let .failure(error):
+            do {
+                if let snapshot = try await attempt() { return snapshot }
+            } catch {
                 lastError = error
-            case .skipped:
-                continue
             }
         }
 
@@ -724,15 +476,11 @@ public struct FactoryStatusProbe: Sendable {
     }
 
     #if os(macOS)
-    private enum FetchAttemptResult {
-        case success(FactoryStatusSnapshot)
-        case failure(Error)
-        case skipped
-    }
+    // Each attempt returns nil when it has no credential to try.
 
     private func attemptBrowserCookies(
         logger: @escaping (String) -> Void,
-        sources: [Browser]) async -> FetchAttemptResult
+        sources: [Browser]) async throws -> FactoryStatusSnapshot?
     {
         var lastError: Error?
         for browserSource in sources {
@@ -747,7 +495,7 @@ public struct FactoryStatusProbe: Sendable {
                             provider: .factory,
                             cookieHeader: session.cookieHeader,
                             sourceLabel: session.sourceLabel)
-                        return .success(snapshot)
+                        return snapshot
                     } catch {
                         lastError = error
                         logger("Browser session fetch failed for \(session.sourceLabel): \(error.localizedDescription)")
@@ -759,16 +507,16 @@ public struct FactoryStatusProbe: Sendable {
                 lastError = error
             }
         }
-        if let lastError { return .failure(lastError) }
-        return .skipped
+        if let lastError { throw lastError }
+        return nil
     }
 
-    private func attemptStoredCookies(logger: (String) -> Void) async -> FetchAttemptResult {
+    private func attemptStoredCookies(logger: (String) -> Void) async throws -> FactoryStatusSnapshot? {
         let storedCookies = await FactorySessionStore.shared.getCookies()
-        guard !storedCookies.isEmpty else { return .skipped }
+        guard !storedCookies.isEmpty else { return nil }
         logger("Using stored session cookies")
         do {
-            return try await .success(self.fetchWithCookies(storedCookies, logger: logger))
+            return try await self.fetchWithCookies(storedCookies, logger: logger)
         } catch {
             if case FactoryStatusProbeError.notLoggedIn = error {
                 await FactorySessionStore.shared.clearCookies()
@@ -776,47 +524,41 @@ public struct FactoryStatusProbe: Sendable {
             } else {
                 logger("Stored session failed: \(error.localizedDescription)")
             }
-            return .failure(error)
+            throw error
         }
     }
 
-    private func attemptStoredBearer(logger: (String) -> Void) async -> FetchAttemptResult {
-        guard let bearerToken = await FactorySessionStore.shared.getBearerToken() else { return .skipped }
+    private func attemptStoredBearer(logger: (String) -> Void) async throws -> FactoryStatusSnapshot? {
+        guard let bearerToken = await FactorySessionStore.shared.getBearerToken() else { return nil }
         logger("Using stored Factory bearer token")
-        do {
-            return try await .success(self.fetchWithBearerToken(bearerToken, logger: logger))
-        } catch {
-            return .failure(error)
-        }
+        return try await self.fetchWithBearerToken(bearerToken, logger: logger)
     }
 
-    private func attemptStoredRefreshToken(logger: (String) -> Void) async -> FetchAttemptResult {
+    private func attemptStoredRefreshToken(logger: (String) -> Void) async throws -> FactoryStatusSnapshot? {
         guard let refreshToken = await FactorySessionStore.shared.getRefreshToken(),
               !refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
-            return .skipped
+            return nil
         }
         logger("Using stored WorkOS refresh token")
         do {
-            return try await .success(self.fetchWithWorkOSRefreshToken(
-                refreshToken,
-                organizationID: nil,
-                logger: logger))
+            return try await self.fetchWithWorkOS(.refreshToken(refreshToken, organizationID: nil), logger: logger)
         } catch {
             if self.isInvalidGrant(error) {
                 await FactorySessionStore.shared.setRefreshToken(nil)
             } else if case FactoryStatusProbeError.noSessionCookie = error {
                 await FactorySessionStore.shared.setRefreshToken(nil)
             }
-            return .failure(error)
+            throw error
         }
     }
 
-    private func attemptLocalStorageTokens(logger: @escaping (String) -> Void) async -> FetchAttemptResult {
+    private func attemptLocalStorageTokens(
+        logger: @escaping (String) -> Void) async throws -> FactoryStatusSnapshot?
+    {
         let workosTokens = FactoryLocalStorageImporter.importWorkOSTokens(
             browserDetection: self.browserDetection,
             logger: logger)
-        guard !workosTokens.isEmpty else { return .skipped }
         var lastError: Error?
         for token in workosTokens {
             guard !token.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -826,16 +568,15 @@ public struct FactoryStatusProbe: Sendable {
             if let accessToken = token.accessToken {
                 do {
                     await FactorySessionStore.shared.setBearerToken(accessToken)
-                    return try await .success(self.fetchWithBearerToken(accessToken, logger: logger))
+                    return try await self.fetchWithBearerToken(accessToken, logger: logger)
                 } catch {
                     lastError = error
                 }
             }
             do {
-                return try await .success(self.fetchWithWorkOSRefreshToken(
-                    token.refreshToken,
-                    organizationID: token.organizationID,
-                    logger: logger))
+                return try await self.fetchWithWorkOS(
+                    .refreshToken(token.refreshToken, organizationID: token.organizationID),
+                    logger: logger)
             } catch {
                 if self.isInvalidGrant(error) {
                     await FactorySessionStore.shared.setRefreshToken(nil)
@@ -843,13 +584,13 @@ public struct FactoryStatusProbe: Sendable {
                 lastError = error
             }
         }
-        if let lastError { return .failure(lastError) }
-        return .skipped
+        if let lastError { throw lastError }
+        return nil
     }
 
     private func attemptWorkOSCookies(
         logger: @escaping (String) -> Void,
-        sources: [Browser]) async -> FetchAttemptResult
+        sources: [Browser]) async throws -> FactoryStatusSnapshot?
     {
         let log: (String) -> Void = { msg in logger("[factory-workos] \(msg)") }
         var lastError: Error?
@@ -866,14 +607,8 @@ public struct FactoryStatusProbe: Sendable {
                     guard !cookies.isEmpty else { continue }
                     log("Using WorkOS cookies from \(source.label)")
                     do {
-                        let auth = try await self.fetchWorkOSAccessTokenWithCookies(
-                            cookies: cookies,
-                            logger: logger)
-                        await FactorySessionStore.shared.setBearerToken(auth.access_token)
-                        if let refreshToken = auth.refresh_token {
-                            await FactorySessionStore.shared.setRefreshToken(refreshToken)
-                        }
-                        return try await .success(self.fetchWithBearerToken(auth.access_token, logger: logger))
+                        return try await self.fetchWithWorkOS(
+                            .cookies(Self.cookieHeader(from: cookies)), logger: logger)
                     } catch {
                         lastError = error
                         log("WorkOS cookie auth failed for \(source.label): \(error.localizedDescription)")
@@ -886,23 +621,8 @@ public struct FactoryStatusProbe: Sendable {
             }
         }
 
-        if let lastError { return .failure(lastError) }
-        return .skipped
-    }
-
-    private func fetchWithWorkOSRefreshToken(
-        _ refreshToken: String,
-        organizationID: String?,
-        logger: (String) -> Void) async throws -> FactoryStatusSnapshot
-    {
-        let auth = try await self.fetchWorkOSAccessToken(
-            refreshToken: refreshToken,
-            organizationID: organizationID)
-        await FactorySessionStore.shared.setBearerToken(auth.access_token)
-        if let newRefresh = auth.refresh_token {
-            await FactorySessionStore.shared.setRefreshToken(newRefresh)
-        }
-        return try await self.fetchWithBearerToken(auth.access_token, logger: logger)
+        if let lastError { throw lastError }
+        return nil
     }
 
     private func fetchWithCookies(
@@ -947,7 +667,7 @@ public struct FactoryStatusProbe: Sendable {
                 throw error
             }
 
-            var lastError: Error? = error
+            var lastError: Error = error
             if bearerToken != nil {
                 logger("Retrying without Authorization header (HTTP 409)")
                 do {
@@ -977,14 +697,11 @@ public struct FactoryStatusProbe: Sendable {
                         baseURL: baseURL)
                 } catch let retryError as FactoryStatusProbeError {
                     switch retryError {
-                    case let .networkError(retryMessage)
-                        where retryMessage.contains("HTTP 409") &&
-                        retryMessage.localizedCaseInsensitiveContains("stale token"):
-                        lastError = retryError
-                        continue
                     case .notLoggedIn:
                         lastError = retryError
-                        continue
+                    case let .networkError(message) where message.contains("HTTP 409") &&
+                        message.localizedCaseInsensitiveContains("stale token"):
+                        lastError = retryError
                     default:
                         throw retryError
                     }
@@ -996,20 +713,12 @@ public struct FactoryStatusProbe: Sendable {
             }
             if !authOnly.isEmpty, authOnly.count < cookies.count {
                 logger("Retrying with auth session cookies only")
-                do {
-                    return try await self.fetchWithCookieHeader(
-                        Self.cookieHeader(from: authOnly),
-                        bearerToken: Self.bearerToken(from: authOnly),
-                        baseURL: baseURL)
-                } catch let retryError as FactoryStatusProbeError {
-                    lastError = retryError
-                }
+                return try await self.fetchWithCookieHeader(
+                    Self.cookieHeader(from: authOnly),
+                    bearerToken: Self.bearerToken(from: authOnly),
+                    baseURL: baseURL)
             }
-
-            if let lastError { throw lastError }
-            throw error
-        } catch {
-            throw error
+            throw lastError
         }
     }
 
@@ -1024,83 +733,66 @@ public struct FactoryStatusProbe: Sendable {
         bearerToken: String?,
         baseURL: URL) async throws -> FactoryStatusSnapshot
     {
-        // First fetch auth info to get user ID and org info
-        let authInfo = try await self.fetchAuthInfo(
-            cookieHeader: cookieHeader,
-            bearerToken: bearerToken,
-            baseURL: baseURL)
+        let authURL = baseURL.appendingPathComponent("/api/app/auth/me")
+        let authData = try await self.get(authURL, cookieHeader: cookieHeader, bearerToken: bearerToken, isAuth: true)
+        let auth: FactoryAuthResponse
+        do {
+            auth = try JSONDecoder().decode(FactoryAuthResponse.self, from: authData)
+        } catch {
+            throw Self.decodeFailure("Auth", error: error, data: authData)
+        }
+        let userId = factoryNormalizedString(auth.userProfile?.id) ?? factoryUserIdFromBearerToken(bearerToken)
 
-        let userId = factoryUserIdFromAuth(authInfo)
-            ?? factoryUserIdFromBearerToken(bearerToken)
-
-        if let billingLimits = try await self.fetchBillingLimitsIfAvailable(
-            cookieHeader: cookieHeader,
-            bearerToken: bearerToken),
-            billingLimits.usesTokenRateLimitsBilling,
-            let tokenRateLimits = billingLimits.limits
+        // Billing is optional. Only a complete enabled response replaces legacy usage.
+        let billingURL = Self.apiBaseURL.appendingPathComponent("/api/billing/limits")
+        let billing: FactoryBillingLimitsResponse?
+        let legacy: FactoryUsageResponse?
+        if let data = try? await self.get(billingURL, cookieHeader: cookieHeader, bearerToken: bearerToken),
+           let limits = try? JSONDecoder().decode(FactoryBillingLimitsResponse.self, from: data),
+           limits.usesTokenRateLimitsBilling == true, limits.limits != nil
         {
-            return self.buildTokenRateLimitsSnapshot(
-                authInfo: authInfo,
-                billingLimits: billingLimits,
-                tokenRateLimits: tokenRateLimits,
-                userId: userId)
+            billing = limits
+            legacy = nil
+        } else {
+            billing = nil
+            let url = baseURL.appendingPathComponent("/api/organization/subscription/usage")
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.queryItems = [URLQueryItem(name: "useCache", value: "true")]
+            if let userId {
+                components?.queryItems?.append(URLQueryItem(name: "userId", value: userId))
+            }
+            let data = try await self.get(components?.url ?? url, cookieHeader: cookieHeader, bearerToken: bearerToken)
+            do {
+                legacy = try JSONDecoder().decode(FactoryUsageResponse.self, from: data)
+            } catch {
+                throw Self.decodeFailure("Usage", error: error, data: data)
+            }
         }
 
-        // Fetch usage data
-        let usageData = try await self.fetchUsage(
-            cookieHeader: cookieHeader,
-            bearerToken: bearerToken,
-            userId: userId,
-            baseURL: baseURL)
-
-        return self.buildSnapshot(authInfo: authInfo, usageData: usageData, userId: userId)
+        let usage = legacy?.usage
+        return FactoryStatusSnapshot(
+            standardUserTokens: usage?.standard?.userTokens ?? 0,
+            standardAllowance: usage?.standard?.totalAllowance ?? 0,
+            standardUsedRatio: usage?.standard?.usedRatio,
+            premiumUserTokens: usage?.premium?.userTokens ?? 0,
+            premiumAllowance: usage?.premium?.totalAllowance ?? 0,
+            premiumUsedRatio: usage?.premium?.usedRatio,
+            periodEnd: usage?.endDate.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
+            planName: auth.organization?.subscription?.orbSubscription?.plan?.name,
+            tier: auth.organization?.subscription?.factoryTier,
+            organizationName: auth.organization?.name,
+            userId: userId ?? legacy?.userId,
+            tokenRateLimits: billing?.limits,
+            extraUsageBalanceCents: billing.map { $0.extraUsageBalanceCents ?? 0 },
+            overagePreference: billing?.overagePreference)
     }
 
-    private func fetchBillingLimitsIfAvailable(
-        cookieHeader: String,
-        bearerToken: String?) async throws -> FactoryBillingLimitsResponse?
-    {
-        let url = Self.apiBaseURL.appendingPathComponent("/api/billing/limits")
-        var request = URLRequest(url: url)
-        request.timeoutInterval = self.timeout
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("https://app.factory.ai", forHTTPHeaderField: "Origin")
-        request.setValue("https://app.factory.ai/", forHTTPHeaderField: "Referer")
-        request.setValue("web-app", forHTTPHeaderField: "x-factory-client")
-        if !cookieHeader.isEmpty {
-            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        }
-        if let bearerToken {
-            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await self.transport.data(for: request)
-        } catch {
-            return nil
-        }
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            return nil
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            return nil
-        }
-
-        return try? JSONDecoder().decode(FactoryBillingLimitsResponse.self, from: data)
-    }
-
-    private func fetchAuthInfo(
+    private func get(
+        _ url: URL,
         cookieHeader: String,
         bearerToken: String?,
-        baseURL: URL) async throws -> FactoryAuthResponse
+        isAuth: Bool = false) async throws -> Data
     {
-        let url = baseURL.appendingPathComponent("/api/app/auth/me")
         var request = URLRequest(url: url)
         request.timeoutInterval = self.timeout
         request.httpMethod = "GET"
@@ -1108,128 +800,48 @@ public struct FactoryStatusProbe: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("https://app.factory.ai", forHTTPHeaderField: "Origin")
         request.setValue("https://app.factory.ai/", forHTTPHeaderField: "Referer")
+        request.setValue("web-app", forHTTPHeaderField: "x-factory-client")
         if !cookieHeader.isEmpty {
             request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
-        request.setValue("web-app", forHTTPHeaderField: "x-factory-client")
         if let bearerToken {
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         }
 
         let (data, response) = try await self.transport.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
+        guard let code = (response as? HTTPURLResponse)?.statusCode else {
             throw FactoryStatusProbeError.networkError("Invalid response")
         }
-
-        if httpResponse.statusCode == 401 {
+        if code == 401 || (code == 403 && !isAuth) {
             throw FactoryStatusProbeError.notLoggedIn
         }
-
-        if httpResponse.statusCode == 403 {
-            let body = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "<binary>"
-            let snippet = body.isEmpty ? "" : ": \(body.prefix(200))"
-            throw FactoryStatusProbeError.networkError("HTTP 403 Forbidden\(snippet)")
+        guard code == 200 else {
+            let reason = code == 403 ? " Forbidden" : ""
+            throw FactoryStatusProbeError.networkError("HTTP \(code)\(reason)\(Self.errorSnippet(data))")
         }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "<binary>"
-            let snippet = body.isEmpty ? "" : ": \(body.prefix(200))"
-            throw FactoryStatusProbeError.networkError("HTTP \(httpResponse.statusCode)\(snippet)")
-        }
-
-        do {
-            let decoder = JSONDecoder()
-            return try decoder.decode(FactoryAuthResponse.self, from: data)
-        } catch {
-            let rawJSON = String(data: data, encoding: .utf8) ?? "<binary>"
-            throw FactoryStatusProbeError
-                .parseFailed("Auth decode failed: \(error.localizedDescription). Raw: \(rawJSON.prefix(200))")
-        }
+        return data
     }
 
-    private func fetchUsage(
-        cookieHeader: String,
-        bearerToken: String?,
-        userId: String?,
-        baseURL: URL) async throws -> FactoryUsageResponse
-    {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent("/api/organization/subscription/usage"),
-            resolvingAgainstBaseURL: false)
-        components?.queryItems = [
-            URLQueryItem(name: "useCache", value: "true"),
-        ]
-        if let userId {
-            components?.queryItems?.append(URLQueryItem(name: "userId", value: userId))
-        }
-        let url = components?.url ?? baseURL.appendingPathComponent("/api/organization/subscription/usage")
-        var request = URLRequest(url: url)
-        request.timeoutInterval = self.timeout
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("https://app.factory.ai", forHTTPHeaderField: "Origin")
-        request.setValue("https://app.factory.ai/", forHTTPHeaderField: "Referer")
-        if !cookieHeader.isEmpty {
-            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        }
-        request.setValue("web-app", forHTTPHeaderField: "x-factory-client")
-        if let bearerToken {
-            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-        }
+    private static func errorSnippet(_ data: Data) -> String {
+        let body = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "<binary>"
+        return body.isEmpty ? "" : ": \(body.prefix(200))"
+    }
 
-        let (data, response) = try await self.transport.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw FactoryStatusProbeError.networkError("Invalid response")
-        }
-
-        if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
-            throw FactoryStatusProbeError.notLoggedIn
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            let body = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "<binary>"
-            let snippet = body.isEmpty ? "" : ": \(body.prefix(200))"
-            throw FactoryStatusProbeError.networkError("HTTP \(httpResponse.statusCode)\(snippet)")
-        }
-
-        do {
-            let decoder = JSONDecoder()
-            return try decoder.decode(FactoryUsageResponse.self, from: data)
-        } catch {
-            let rawJSON = String(data: data, encoding: .utf8) ?? "<binary>"
-            throw FactoryStatusProbeError
-                .parseFailed("Usage decode failed: \(error.localizedDescription). Raw: \(rawJSON.prefix(200))")
-        }
+    private static func decodeFailure(_ label: String, error: Error, data: Data) -> FactoryStatusProbeError {
+        let rawJSON = String(data: data, encoding: .utf8) ?? "<binary>"
+        return .parseFailed("\(label) decode failed: \(error.localizedDescription). Raw: \(rawJSON.prefix(200))")
     }
 
     #if os(macOS)
     private static func baseURLCandidates(default baseURL: URL, cookies: [HTTPCookie]) -> [URL] {
-        let cookieDomains = Set(
-            cookies.map {
-                $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            })
-
         var candidates: [URL] = []
-        if cookieDomains.contains("auth.factory.ai") {
+        let dots = CharacterSet(charactersIn: ".")
+        if cookies.contains(where: { $0.domain.trimmingCharacters(in: dots) == "auth.factory.ai" }) {
             candidates.append(Self.authBaseURL)
         }
-        candidates.append(Self.apiBaseURL)
-        candidates.append(Self.appBaseURL)
-        candidates.append(baseURL)
-
+        candidates += [Self.apiBaseURL, Self.appBaseURL, baseURL]
         var seen = Set<String>()
-        return candidates.filter { url in
-            let key = url.absoluteString
-            if seen.contains(key) { return false }
-            seen.insert(key)
-            return true
-        }
+        return candidates.filter { seen.insert($0.absoluteString).inserted }
     }
 
     private static func bearerToken(from cookies: [HTTPCookie]) -> String? {
@@ -1249,137 +861,72 @@ public struct FactoryStatusProbe: Sendable {
         return accessToken ?? sessionToken
     }
 
-    private func fetchWorkOSAccessToken(
-        refreshToken: String,
-        organizationID: String?) async throws -> WorkOSAuthResponse
+    private enum WorkOSCredential {
+        case refreshToken(String, organizationID: String?)
+        case cookies(String)
+    }
+
+    private func fetchWithWorkOS(
+        _ credential: WorkOSCredential,
+        logger: (String) -> Void) async throws -> FactoryStatusSnapshot
     {
         var lastError: Error?
         for clientID in Self.workosClientIDs {
+            let auth: WorkOSAuthResponse
             do {
-                return try await self.fetchWorkOSAccessToken(
-                    refreshToken: refreshToken,
-                    organizationID: organizationID,
-                    clientID: clientID)
+                auth = try await self.fetchWorkOSAccessToken(credential, clientID: clientID)
             } catch {
                 lastError = error
+                if case .cookies = credential {
+                    logger("WorkOS cookie auth failed for client \(clientID): \(error.localizedDescription)")
+                }
+                continue
             }
+
+            // A successful exchange ends client-ID fallback, even if the subsequent usage read fails.
+            await FactorySessionStore.shared.setBearerToken(auth.access_token)
+            if let refreshToken = auth.refresh_token {
+                await FactorySessionStore.shared.setRefreshToken(refreshToken)
+            }
+            return try await self.fetchWithBearerToken(auth.access_token, logger: logger)
         }
-        if let lastError { throw lastError }
-        throw FactoryStatusProbeError.networkError("WorkOS auth failed")
+        throw lastError ?? FactoryStatusProbeError.networkError("WorkOS auth failed")
     }
 
     private func fetchWorkOSAccessToken(
-        refreshToken: String,
-        organizationID: String?,
+        _ credential: WorkOSCredential,
         clientID: String) async throws -> WorkOSAuthResponse
     {
-        guard let url = URL(string: "https://api.workos.com/user_management/authenticate") else {
-            throw FactoryStatusProbeError.networkError("WorkOS auth URL unavailable")
-        }
-
+        let url = URL(string: "https://api.workos.com/user_management/authenticate")!
         var request = URLRequest(url: url)
         request.timeoutInterval = self.timeout
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        var body: [String: Any] = [
-            "client_id": clientID,
-            "grant_type": "refresh_token",
-            "refresh_token": refreshToken,
-        ]
-        if let organizationID {
-            body["organization_id"] = organizationID
+        var body: [String: Any] = ["client_id": clientID, "grant_type": "refresh_token"]
+        switch credential {
+        case let .refreshToken(token, organizationID):
+            body["refresh_token"] = token
+            if let organizationID {
+                body["organization_id"] = organizationID
+            }
+        case let .cookies(header):
+            request.setValue(header, forHTTPHeaderField: "Cookie")
+            body["useCookie"] = true
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await self.transport.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
+        guard let code = (response as? HTTPURLResponse)?.statusCode else {
             throw FactoryStatusProbeError.networkError("Invalid WorkOS response")
         }
-
-        guard httpResponse.statusCode == 200 else {
-            if httpResponse.statusCode == 400, Self.isMissingWorkOSRefreshToken(data) {
+        guard code == 200 else {
+            if code == 400, Self.isMissingWorkOSRefreshToken(data) {
                 throw FactoryStatusProbeError.noSessionCookie
             }
-            let body = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "<binary>"
-            let snippet = body.isEmpty ? "" : ": \(body.prefix(200))"
-            throw FactoryStatusProbeError.networkError("WorkOS HTTP \(httpResponse.statusCode)\(snippet)")
+            throw FactoryStatusProbeError.networkError("WorkOS HTTP \(code)\(Self.errorSnippet(data))")
         }
-
-        let decoder = JSONDecoder()
-        return try decoder.decode(WorkOSAuthResponse.self, from: data)
-    }
-
-    private func fetchWorkOSAccessTokenWithCookies(
-        cookies: [HTTPCookie],
-        logger: (String) -> Void) async throws -> WorkOSAuthResponse
-    {
-        let cookieHeader = Self.cookieHeader(from: cookies)
-        guard !cookieHeader.isEmpty else {
-            throw FactoryStatusProbeError.networkError("Missing WorkOS cookies")
-        }
-
-        var lastError: Error?
-        for clientID in Self.workosClientIDs {
-            do {
-                return try await self.fetchWorkOSAccessTokenWithCookies(
-                    cookieHeader: cookieHeader,
-                    organizationID: nil,
-                    clientID: clientID)
-            } catch {
-                lastError = error
-                logger("WorkOS cookie auth failed for client \(clientID): \(error.localizedDescription)")
-            }
-        }
-        if let lastError { throw lastError }
-        throw FactoryStatusProbeError.networkError("WorkOS cookie auth failed")
-    }
-
-    private func fetchWorkOSAccessTokenWithCookies(
-        cookieHeader: String,
-        organizationID: String?,
-        clientID: String) async throws -> WorkOSAuthResponse
-    {
-        guard let url = URL(string: "https://api.workos.com/user_management/authenticate") else {
-            throw FactoryStatusProbeError.networkError("WorkOS auth URL unavailable")
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = self.timeout
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-
-        var body: [String: Any] = [
-            "client_id": clientID,
-            "grant_type": "refresh_token",
-            "useCookie": true,
-        ]
-        if let organizationID {
-            body["organization_id"] = organizationID
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-
-        let (data, response) = try await self.transport.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw FactoryStatusProbeError.networkError("Invalid WorkOS response")
-        }
-
-        guard httpResponse.statusCode == 200 else {
-            if httpResponse.statusCode == 400, Self.isMissingWorkOSRefreshToken(data) {
-                throw FactoryStatusProbeError.noSessionCookie
-            }
-            let bodyText = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "<binary>"
-            let snippet = bodyText.isEmpty ? "" : ": \(bodyText.prefix(200))"
-            throw FactoryStatusProbeError.networkError("WorkOS HTTP \(httpResponse.statusCode)\(snippet)")
-        }
-
-        let decoder = JSONDecoder()
-        return try decoder.decode(WorkOSAuthResponse.self, from: data)
+        return try JSONDecoder().decode(WorkOSAuthResponse.self, from: data)
     }
 
     private func isInvalidGrant(_ error: Error) -> Bool {
@@ -1390,75 +937,12 @@ public struct FactoryStatusProbe: Sendable {
     }
 
     static func isMissingWorkOSRefreshToken(_ data: Data) -> Bool {
-        guard let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
-            return false
-        }
-        guard let description = json["error_description"] as? String else { return false }
+        guard let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
+              let description = json["error_description"] as? String else { return false }
         return description.localizedCaseInsensitiveContains("missing refresh token")
     }
 
     #endif
-
-    private func buildSnapshot(
-        authInfo: FactoryAuthResponse,
-        usageData: FactoryUsageResponse,
-        userId: String?) -> FactoryStatusSnapshot
-    {
-        let usage = usageData.usage
-
-        let periodStart: Date? = usage?.startDate.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-        let periodEnd: Date? = usage?.endDate.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-
-        return FactoryStatusSnapshot(
-            standardUserTokens: usage?.standard?.userTokens ?? 0,
-            standardOrgTokens: usage?.standard?.orgTotalTokensUsed ?? 0,
-            standardAllowance: usage?.standard?.totalAllowance ?? 0,
-            standardUsedRatio: usage?.standard?.usedRatio,
-            premiumUserTokens: usage?.premium?.userTokens ?? 0,
-            premiumOrgTokens: usage?.premium?.orgTotalTokensUsed ?? 0,
-            premiumAllowance: usage?.premium?.totalAllowance ?? 0,
-            premiumUsedRatio: usage?.premium?.usedRatio,
-            periodStart: periodStart,
-            periodEnd: periodEnd,
-            planName: authInfo.organization?.subscription?.orbSubscription?.plan?.name,
-            tier: authInfo.organization?.subscription?.factoryTier,
-            organizationName: authInfo.organization?.name,
-            accountEmail: nil, // Email is in JWT, not in auth response body
-            userId: userId ?? usageData.userId,
-            rawJSON: nil)
-    }
-
-    private func buildTokenRateLimitsSnapshot(
-        authInfo: FactoryAuthResponse,
-        billingLimits: FactoryBillingLimitsResponse,
-        tokenRateLimits: FactoryTokenRateLimits,
-        userId: String?) -> FactoryStatusSnapshot
-    {
-        FactoryStatusSnapshot(
-            standardUserTokens: 0,
-            standardOrgTokens: 0,
-            standardAllowance: 0,
-            standardUsedRatio: nil,
-            premiumUserTokens: 0,
-            premiumOrgTokens: 0,
-            premiumAllowance: 0,
-            premiumUsedRatio: nil,
-            periodStart: nil,
-            periodEnd: nil,
-            planName: authInfo.organization?.subscription?.orbSubscription?.plan?.name,
-            tier: authInfo.organization?.subscription?.factoryTier,
-            organizationName: authInfo.organization?.name,
-            accountEmail: nil,
-            userId: userId,
-            rawJSON: nil,
-            tokenRateLimits: tokenRateLimits,
-            extraUsageBalanceCents: billingLimits.extraUsageBalanceCents,
-            overagePreference: billingLimits.overagePreference)
-    }
-}
-
-private func factoryUserIdFromAuth(_ auth: FactoryAuthResponse) -> String? {
-    factoryNormalizedString(auth.userProfile?.id)
 }
 
 private func factoryUserIdFromBearerToken(_ token: String?) -> String? {

@@ -199,8 +199,7 @@ struct AntigravityLocalPublicationTests {
     }
 
     private static func store(root: URL, provider selectedProvider: UsageProvider = .antigravity) throws -> UsageStore {
-        let suite = "AntigravityLocalPublicationTests-\(UUID())"
-        let defaults = try #require(UserDefaults(testSuite: suite))
+        let defaults = InMemoryUserDefaults()
         defaults.set(true, forKey: "providerDetectionCompleted")
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -219,7 +218,6 @@ struct AntigravityLocalPublicationTests {
             ampCookieStore: InMemoryCookieHeaderStore(),
             copilotTokenStore: InMemoryCopilotTokenStore(),
             tokenAccountStore: InMemoryTokenAccountStore(),
-            antigravityOAuthCredentialsStore: .init(fileURL: root.appendingPathComponent("no-credentials.json")),
             performInitialProviderDetection: false)
         settings._test_managedCodexAccountStoreURL = root.appendingPathComponent("accounts.json")
         let environment = ["HOME": root.path, "CODEX_HOME": root.appendingPathComponent("codex").path]
@@ -229,10 +227,8 @@ struct AntigravityLocalPublicationTests {
         settings.costUsageEnabled = true
         settings.refreshFrequency = .manual
         settings.openAIWebAccessEnabled = false
-        for provider in UsageProvider.allCases {
-            let metadata = try #require(ProviderRegistry.shared.metadata[provider])
-            settings.setProviderEnabled(provider: provider, metadata: metadata, enabled: provider == selectedProvider)
-        }
+        try #require(UsageProvider.allCases.allSatisfy { ProviderRegistry.shared.metadata[$0] != nil })
+        enableTestProviders([selectedProvider], settings: settings)
         let store = UsageStore(
             fetcher: UsageFetcher(environment: environment),
             browserDetection: BrowserDetection(homeDirectory: root.path, cacheTTL: 0),

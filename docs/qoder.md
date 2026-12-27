@@ -34,8 +34,21 @@ CodexBar requests:
 - `GET https://qoder.com/api/v2/me/usages/big_model_credits`
 - `GET https://qoder.com.cn/api/v2/me/usages/big_model_credits`
 
+When the merged member quota is empty, CodexBar also requests:
+
+- `GET https://qoder.com/sash/api/v2/me/usage`
+- `GET https://qoder.com.cn/sash/api/v2/me/usage`
+
+For `displayMode: "qoder"`, both Teams and enterprise accounts can supply `orgResourcePackage` directly.
+For `displayMode: "enterprise"`, CodexBar reads only
+`shared_quota.quota_summary` from `/api/v1/me/organization-shared-usages/big_model_credits` on the same site. It never
+shows `organization_pool`. If a balance is available, `/api/v1/me/userplan` supplies `next_refresh_date` or `end_date`.
+Optional failures keep the member summary and any balance already found.
+
 The selected site controls the `Origin` and `Referer` headers. Automatic mode imports Qoder cookies in the shared browser order
-and caches valid cookie headers. Invalid cached sessions are skipped so a fresh browser cookie can be retried.
+and caches valid cookie headers. A redirect to the same site's HTTPS login or sign-in page counts as an expired session, including when
+the HTTP client has already followed it. Other redirects retain their HTTP error and cached cookies.
+Invalid cached sessions are skipped so a fresh browser cookie can be retried.
 The bundled JavaScript provider performs HTTP requests and quota parsing on both QuickJS and JavaScriptCore. Browser
 profiles are tried in order with separate caches for each domain. The successful candidate's source and site are kept
 for the source label and usage-dashboard action.
@@ -43,8 +56,11 @@ for the source label and usage-dashboard action.
 ## Display
 
 - Shows used credits, total credits, and usage percentage.
+- Shows the organization resource package as the secondary `Balance` window when member credits are empty.
+- When an organization balance is available, marks the empty plan as exhausted. A positive balance wins over stale used/capacity counters.
+- `isQuotaExceeded` marks the organization balance exhausted only when no remaining counter is available or it is zero.
 - Merges `totalQuota` with `sharedQuota` when Qoder returns both.
-- Uses `nextResetAt` when the API includes a reset timestamp.
+- Uses `refreshAt` / `expiresAt` in Qoder display mode or the plan date in enterprise display mode, falling back to `nextResetAt`. Zero and negative timestamps are treated as missing.
 - Token-cost history is not supported.
 
 ## CLI Usage

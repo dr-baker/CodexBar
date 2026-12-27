@@ -40,7 +40,7 @@ enum DeepSeekTransportTestSupport {
     }
 
     static func project(_ resolution: DeepSeekPlatformTokenImporter.Resolution) async throws -> UsageSnapshot {
-        try await DeepSeekProviderDescriptor._loadPlatformUsageForTesting(
+        try await DeepSeekProviderDescriptor.loadPlatformUsage(
             context: self.context(),
             operations: .init(
                 fetchUsage: { _, _, _ in Self.balance() },
@@ -52,11 +52,11 @@ enum DeepSeekTransportTestSupport {
         cache: DeepSeekPlatformValidationCache,
         selectedProfileID: String? = nil) async -> DeepSeekPlatformTokenImporter.Resolution
     {
-        await DeepSeekPlatformTokenImporter._resolvePlatformBalanceForTesting(
+        await DeepSeekPlatformTokenImporter.resolve(
             candidates: [candidate],
             selectedProfileID: selectedProfileID,
             cache: cache,
-            validate: { _ in Self.balance() })
+            validate: { _ in .balance(Self.balance()) })
     }
 
     static func failedResolution(
@@ -67,19 +67,19 @@ enum DeepSeekTransportTestSupport {
         error: Error = ProviderTransportRegressionSupport.urlError()) async
         -> DeepSeekPlatformTokenImporter.Resolution
     {
-        await DeepSeekPlatformTokenImporter._resolvePlatformBalanceForTesting(
+        await DeepSeekPlatformTokenImporter.resolve(
             candidates: candidates,
             selectedProfileID: selectedProfileID,
             requiresExplicitSelection: requiresExplicitSelection,
             cache: cache,
             validate: { _ in
-                try await DeepSeekUsageFetcher._fetchPlatformUsageForTesting(
+                try await .balance(DeepSeekUsageFetcher.fetchWithSummary(
                     includeOptionalUsage: false,
                     fetchBalance: { throw error },
                     fetchSummary: {
                         Issue.record("Optional usage should not run")
                         throw DeepSeekUsageError.parseFailed("unexpected optional request")
-                    })
+                    }))
             })
     }
 

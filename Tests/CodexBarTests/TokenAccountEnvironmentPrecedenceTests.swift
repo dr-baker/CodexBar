@@ -107,12 +107,9 @@ struct ZaiTokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `zai CLI settings snapshot uses selected team account scope`() throws {
-        let account = ProviderTokenAccount(
-            id: UUID(),
+        let account = fixtureTokenAccount(
             label: "Team",
             token: "account-token",
-            addedAt: 0,
-            lastUsed: nil,
             usageScope: " team ",
             organizationID: " org-account ",
             workspaceID: " proj-account ")
@@ -137,12 +134,9 @@ struct ZaiTokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `zai CLI personal account scope clears inherited team context`() throws {
-        let account = ProviderTokenAccount(
-            id: UUID(),
+        let account = fixtureTokenAccount(
             label: "Personal",
             token: "account-token",
-            addedAt: 0,
-            lastUsed: nil,
             usageScope: "personal")
         let config = CodexBarConfig(providers: [
             ProviderConfig(id: .zai),
@@ -168,7 +162,7 @@ struct ZaiTokenAccountEnvironmentPrecedenceTests {
 struct TokenAccountEnvironmentPrecedenceTests {
     @Test
     func `token account environment overrides config API key in app environment builder`() {
-        let settings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-app")
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-app")
         settings.zaiAPIToken = "config-token"
         settings.addTokenAccount(provider: .zai, label: "Account 1", token: "account-token")
 
@@ -185,7 +179,7 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `deepseek token account injects environment in app environment builder`() {
-        let settings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-deepseek-app")
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-deepseek-app")
         settings.addTokenAccount(provider: .deepseek, label: "Account 1", token: "account-token")
 
         let env = ProviderRegistry.makeEnvironment(
@@ -206,12 +200,10 @@ struct TokenAccountEnvironmentPrecedenceTests {
             ])
         let selection = TokenAccountCLISelection(label: nil, index: nil, allAccounts: false)
         let tokenContext = try TokenAccountCLIContext(selection: selection, config: config, verbose: false)
-        let account = ProviderTokenAccount(
-            id: UUID(),
+        let account = fixtureTokenAccount(
             label: "Account 1",
             token: "account-token",
-            addedAt: Date().timeIntervalSince1970,
-            lastUsed: nil)
+            addedAt: Date().timeIntervalSince1970)
 
         let env = tokenContext.environment(base: [:], provider: .zai, account: account)
 
@@ -224,12 +216,10 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let config = CodexBarConfig(providers: [])
         let selection = TokenAccountCLISelection(label: nil, index: nil, allAccounts: false)
         let tokenContext = try TokenAccountCLIContext(selection: selection, config: config, verbose: false)
-        let account = ProviderTokenAccount(
-            id: UUID(),
+        let account = fixtureTokenAccount(
             label: "Account 1",
             token: "account-token",
-            addedAt: Date().timeIntervalSince1970,
-            lastUsed: nil)
+            addedAt: Date().timeIntervalSince1970)
 
         let env = tokenContext.environment(base: [:], provider: .deepseek, account: account)
 
@@ -241,19 +231,15 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "Primary",
-                    token: "session=account-token",
-                    addedAt: 0,
-                    lastUsed: nil),
+                    token: "session=account-token"),
             ],
             activeIndex: 0)
         let config = CodexBarConfig(
             providers: [
                 ProviderConfig(
                     id: .ollama,
-                    cookieSource: .auto,
                     tokenAccounts: accounts),
             ])
         let selection = TokenAccountCLISelection(label: nil, index: nil, allAccounts: false)
@@ -285,15 +271,12 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `app snapshot override resolves cookie account without mutating stored selection`() throws {
-        let settings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-cookie-override-app")
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-cookie-override-app")
         settings.cursorCookieSource = .auto
         settings.cursorCookieHeader = "configured=true"
-        let account = ProviderTokenAccount(
-            id: UUID(),
+        let account = fixtureTokenAccount(
             label: "Override",
-            token: "account=true",
-            addedAt: 0,
-            lastUsed: nil)
+            token: "account=true")
 
         let snapshot = ProviderRegistry.makeSettingsSnapshot(
             provider: .cursor,
@@ -304,6 +287,79 @@ struct TokenAccountEnvironmentPrecedenceTests {
         #expect(cursorSettings.cookieSource == .manual)
         #expect(cursorSettings.manualCookieHeader == "account=true")
         #expect(settings.tokenAccounts(for: .cursor).isEmpty)
+    }
+
+    @Test(StepFunCacheFixtures())
+    func `StepFun app and CLI keep the password out of manual credentials`() throws {
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-stepfun")
+        settings.stepfunUsername = "user@example.invalid"
+        settings.stepfunPassword = "fixture-password"
+        let config = settings.configSnapshot
+        let auto = try self.stepfunSnapshot(config)
+        #expect(auto.cookieSource == .auto)
+        #expect(auto.manualToken.isEmpty)
+        #expect(auto.username == settings.stepfunUsername)
+        #expect(auto.password == settings.stepfunPassword)
+        let app = settings.stepfunSettingsSnapshot(tokenOverride: nil)
+        #expect(app.password == auto.password)
+        #expect(app.manualToken == auto.manualToken)
+
+        settings.stepfunCookieSource = .manual
+        let manual = try self.stepfunSnapshot(settings.configSnapshot)
+        #expect(manual.cookieSource == .manual)
+        #expect(manual.manualToken.isEmpty)
+        #expect(manual.password == settings.stepfunPassword)
+
+        let updated = CodexBarCLI.configSettingCookie(
+            config, provider: .stepfun, cookieHeader: "Oasis-Token=fixture", enableProvider: true)
+        let entry = try #require(updated.providerConfig(for: .stepfun))
+        #expect(entry.cookieHeader == settings.stepfunPassword)
+        #expect(entry.region == "Oasis-Token=fixture")
+        #expect(entry.sanitizedForDump().region == "[REDACTED]")
+        #expect(try self.stepfunSnapshot(updated).manualToken == "Oasis-Token=fixture")
+        let (cleared, fields) = CodexBarCLI.configClearingCredential(
+            updated,
+            provider: .stepfun,
+            fields: [.cookieHeader])
+        #expect(fields == [.cookieHeader])
+        #expect(try self.stepfunSnapshot(cleared).manualToken.isEmpty)
+        #expect(try self.stepfunSnapshot(cleared).password == settings.stepfunPassword)
+        let (noLogin, _) = CodexBarCLI.configClearingCredential(cleared, provider: .stepfun, fields: [.apiKey])
+        #expect(try self.stepfunSnapshot(noLogin).manualToken.isEmpty)
+    }
+
+    @Test
+    func `StepFun CLI region edits cannot move a saved password to another site`() throws {
+        let json = """
+        {"id":"stepfun","stepfunRegion":"intl","apiKey":"user@example.invalid","cookieHeader":"mainland"}
+        """
+        var entry = try JSONDecoder().decode(ProviderConfig.self, from: Data(json.utf8))
+        let international = try self.stepfunSnapshot(CodexBarConfig(providers: [entry]))
+        #expect(international.region == .international)
+        #expect(international.password.isEmpty)
+        entry.stepfunRegion = .chinaMainland
+        #expect(try self.stepfunSnapshot(CodexBarConfig(providers: [entry])).password == "mainland")
+        entry.stepfunRegion = .international
+        entry.stepfunPassword = "international"
+        #expect(try self.stepfunSnapshot(CodexBarConfig(providers: [entry])).password == "international")
+        entry.stepfunRegion = .chinaMainland
+        #expect(try self.stepfunSnapshot(CodexBarConfig(providers: [entry])).password.isEmpty)
+    }
+
+    @Test
+    func `StepFun retains legacy CLI manual cookies without a username`() throws {
+        let config = CodexBarConfig(providers: [
+            ProviderConfig(id: .stepfun, cookieHeader: "Oasis-Token=legacy", cookieSource: .manual),
+        ])
+        let snapshot = try self.stepfunSnapshot(config)
+        #expect(snapshot.manualToken == "Oasis-Token=legacy")
+        #expect(snapshot.password.isEmpty)
+    }
+
+    private func stepfunSnapshot(_ config: CodexBarConfig) throws -> StepFunProviderSettings {
+        let selection = TokenAccountCLISelection(label: nil, index: nil, allAccounts: false)
+        let context = try TokenAccountCLIContext(selection: selection, config: config, verbose: false)
+        return try #require(context.settingsSnapshot(for: .stepfun, account: nil)?.stepfun)
     }
 
     @Test
@@ -325,12 +381,10 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `stepfun CLI token account overrides region manual token`() throws {
-        let account = ProviderTokenAccount(
-            id: UUID(),
+        let account = fixtureTokenAccount(
             label: "StepFun",
             token: "account-token",
-            addedAt: Date().timeIntervalSince1970,
-            lastUsed: nil)
+            addedAt: Date().timeIntervalSince1970)
         let config = CodexBarConfig(
             providers: [
                 ProviderConfig(
@@ -353,7 +407,7 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `claude OAuth token account overrides environment in app environment builder`() {
-        let settings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-claude-app")
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-claude-app")
         settings.addTokenAccount(provider: .claude, label: "OAuth", token: "Bearer sk-ant-oat-account-token")
 
         let env = ProviderRegistry.makeEnvironment(
@@ -368,7 +422,7 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `claude session account strips ambient admin api credentials in app environment builder`() {
-        let settings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-claude-admin-strip-app")
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-claude-admin-strip-app")
         settings.claudeAdminAPIKey = "sk-ant-admin-config"
         settings.addTokenAccount(provider: .claude, label: "Session", token: "sk-ant-session-token")
 
@@ -390,7 +444,7 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
     @Test
     func `claude session key selection carries organization id in app settings snapshot`() throws {
-        let settings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-claude-org-app")
+        let settings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-claude-org-app")
         settings.addTokenAccount(
             provider: .claude,
             label: "Team",
@@ -409,12 +463,9 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "Primary",
-                    token: "Bearer sk-ant-oat-account-token",
-                    addedAt: 0,
-                    lastUsed: nil),
+                    token: "Bearer sk-ant-oat-account-token"),
             ],
             activeIndex: 0)
         let config = CodexBarConfig(
@@ -440,12 +491,9 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "Primary",
-                    token: "Bearer sk-ant-oat-account-token",
-                    addedAt: 0,
-                    lastUsed: nil),
+                    token: "Bearer sk-ant-oat-account-token"),
             ],
             activeIndex: 0)
         let config = CodexBarConfig(
@@ -467,12 +515,9 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "Primary",
-                    token: "sk-ant-session-token",
-                    addedAt: 0,
-                    lastUsed: nil),
+                    token: "sk-ant-session-token"),
             ],
             activeIndex: 0)
         let config = CodexBarConfig(
@@ -501,70 +546,21 @@ struct TokenAccountEnvironmentPrecedenceTests {
         #expect(env[ClaudeOAuthCredentialsStore.environmentTokenKey] == nil)
     }
 
-    @Test
-    func `claude OAuth token selection promotes auto source mode in CLI`() throws {
-        let account = ProviderTokenAccount(
-            id: UUID(),
-            label: "Primary",
-            token: "Bearer sk-ant-oat-account-token",
-            addedAt: 0,
-            lastUsed: nil)
+    @Test(arguments: [
+        ("Bearer sk-ant-oat-account-token", ProviderSourceMode.auto, ProviderSourceMode.oauth),
+        ("Bearer sk-ant-oat-account-token", .cli, .oauth),
+        ("sk-ant-session-token", .cli, .web),
+    ])
+    func `claude selected credentials choose their CLI source`(
+        token: String, base: ProviderSourceMode, expected: ProviderSourceMode) throws
+    {
+        let account = fixtureTokenAccount(label: "Primary", token: token)
         let config = CodexBarConfig(providers: [ProviderConfig(id: .claude)])
-        let tokenContext = try TokenAccountCLIContext(
+        let context = try TokenAccountCLIContext(
             selection: TokenAccountCLISelection(label: nil, index: nil, allAccounts: false),
             config: config,
             verbose: false)
-
-        let effectiveSourceMode = tokenContext.effectiveSourceMode(
-            base: .auto,
-            provider: .claude,
-            account: account)
-
-        #expect(effectiveSourceMode == .oauth)
-    }
-
-    @Test
-    func `claude OAuth token selection reroutes explicit CLI source to OAuth in CLI`() throws {
-        let account = ProviderTokenAccount(
-            id: UUID(),
-            label: "Primary",
-            token: "Bearer sk-ant-oat-account-token",
-            addedAt: 0,
-            lastUsed: nil)
-        let config = CodexBarConfig(providers: [ProviderConfig(id: .claude)])
-        let tokenContext = try TokenAccountCLIContext(
-            selection: TokenAccountCLISelection(label: nil, index: nil, allAccounts: false),
-            config: config,
-            verbose: false)
-
-        let effectiveSourceMode = tokenContext.effectiveSourceMode(
-            base: .cli,
-            provider: .claude,
-            account: account)
-
-        #expect(effectiveSourceMode == .oauth)
-    }
-
-    @Test
-    func `claude session key selection reroutes explicit CLI source to Web in CLI`() throws {
-        let account = ProviderTokenAccount(
-            id: UUID(),
-            label: "Primary",
-            token: "sk-ant-session-token",
-            addedAt: 0,
-            lastUsed: nil)
-        let config = CodexBarConfig(providers: [ProviderConfig(id: .claude)])
-        let tokenContext = try TokenAccountCLIContext(
-            selection: TokenAccountCLISelection(label: nil, index: nil, allAccounts: false),
-            config: config,
-            verbose: false)
-
-        let effectiveSourceMode = tokenContext.effectiveSourceMode(
-            base: .cli,
-            provider: .claude,
-            account: account)
-
-        #expect(effectiveSourceMode == .web)
+        #expect(context.effectiveSourceMode(base: base, provider: .claude, account: account) == expected)
     }
 
     @Test
@@ -572,18 +568,12 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "OAuth",
-                    token: "Bearer sk-ant-oat-account-token",
-                    addedAt: 0,
-                    lastUsed: nil),
-                ProviderTokenAccount(
-                    id: UUID(),
+                    token: "Bearer sk-ant-oat-account-token"),
+                fixtureTokenAccount(
                     label: "Session",
-                    token: "sk-ant-session-token",
-                    addedAt: 0,
-                    lastUsed: nil),
+                    token: "sk-ant-session-token"),
             ],
             activeIndex: 0)
         let config = CodexBarConfig(
@@ -772,19 +762,15 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "Primary",
-                    token: "sk-ant-session-token",
-                    addedAt: 0,
-                    lastUsed: nil),
+                    token: "sk-ant-session-token"),
             ],
             activeIndex: 0)
         let config = CodexBarConfig(
             providers: [
                 ProviderConfig(
                     id: .claude,
-                    cookieSource: .auto,
                     tokenAccounts: accounts),
             ])
         let selection = TokenAccountCLISelection(label: nil, index: nil, allAccounts: false)
@@ -803,12 +789,9 @@ struct TokenAccountEnvironmentPrecedenceTests {
         let accounts = ProviderTokenAccountData(
             version: 1,
             accounts: [
-                ProviderTokenAccount(
-                    id: UUID(),
+                fixtureTokenAccount(
                     label: "Team",
                     token: "sk-ant-session-token",
-                    addedAt: 0,
-                    lastUsed: nil,
                     organizationID: " org-team "),
             ],
             activeIndex: 0)
@@ -905,7 +888,7 @@ struct TokenAccountEnvironmentPrecedenceTests {
             accountId: "acct-live")
         defer { try? FileManager.default.removeItem(at: ambientHome) }
 
-        let appSettings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-codex-live-only")
+        let appSettings = testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-codex-live-only")
         appSettings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
             email: "live@example.com",
             codexHomePath: ambientHome.path,
@@ -928,16 +911,21 @@ struct TokenAccountEnvironmentPrecedenceTests {
         }
     }
 
-    @Test
-    func `codex known owners match between app and CLI when managed and live identities are the same`() throws {
+    @Test(arguments: [
+        ("shared@example.com", "acct-shared", "shared@example.com", "acct-shared"),
+        ("live@example.com", "acct-live", "managed@example.com", "acct-managed"),
+    ])
+    func `codex known owners match between app and CLI for managed and live identities`(
+        liveEmail: String, liveID: String, managedEmail: String, managedID: String) throws
+    {
         let ambientHome = Self.makeTempCodexHome(
-            email: "shared@example.com",
+            email: liveEmail,
             plan: "pro",
-            accountId: "acct-shared")
+            accountId: liveID)
         let managedHome = Self.makeTempCodexHome(
-            email: "shared@example.com",
+            email: managedEmail,
             plan: "pro",
-            accountId: "acct-shared")
+            accountId: managedID)
         defer {
             try? FileManager.default.removeItem(at: ambientHome)
             try? FileManager.default.removeItem(at: managedHome)
@@ -945,68 +933,19 @@ struct TokenAccountEnvironmentPrecedenceTests {
 
         let managedAccount = ManagedCodexAccount(
             id: UUID(),
-            email: "shared@example.com",
+            email: managedEmail,
             managedHomePath: managedHome.path,
             createdAt: 1,
             updatedAt: 2,
             lastAuthenticatedAt: 3)
-        let appSettings = Self.makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-codex-same-identity")
+        let appSettings =
+            testSettingsStore(suiteName: "TokenAccountEnvironmentPrecedenceTests-codex-identity-\(liveID)")
         appSettings._test_activeManagedCodexAccount = managedAccount
         appSettings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
-            email: "shared@example.com",
+            email: liveEmail,
             codexHomePath: ambientHome.path,
             observedAt: Date(),
-            identity: .providerAccount(id: "acct-shared"))
-        defer {
-            appSettings._test_activeManagedCodexAccount = nil
-            appSettings._test_liveSystemCodexAccount = nil
-        }
-        let appStore = Self.makeUsageStore(settings: appSettings)
-
-        try Self.withCLIKnownOwnerFixtures(
-            ambientHome: ambientHome,
-            managedAccounts: [managedAccount])
-        { managedStoreURL in
-            let rawCLIOwners = try Self.codexCLIKnownOwners(
-                ambientHome: ambientHome,
-                managedStoreURL: managedStoreURL)
-            let cliOwners = try #require(rawCLIOwners)
-            let appOwners = appStore.codexDashboardKnownOwnerCandidates()
-
-            #expect(Self.knownOwnerMultiset(appOwners) == Self.knownOwnerMultiset(cliOwners))
-        }
-    }
-
-    @Test
-    func `codex known owners match between app and CLI when managed and live identities differ`() throws {
-        let ambientHome = Self.makeTempCodexHome(
-            email: "live@example.com",
-            plan: "pro",
-            accountId: "acct-live")
-        let managedHome = Self.makeTempCodexHome(
-            email: "managed@example.com",
-            plan: "pro",
-            accountId: "acct-managed")
-        defer {
-            try? FileManager.default.removeItem(at: ambientHome)
-            try? FileManager.default.removeItem(at: managedHome)
-        }
-
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
-            email: "managed@example.com",
-            managedHomePath: managedHome.path,
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 3)
-        let appSettings = Self
-            .makeSettingsStore(suite: "TokenAccountEnvironmentPrecedenceTests-codex-different-identities")
-        appSettings._test_activeManagedCodexAccount = managedAccount
-        appSettings._test_liveSystemCodexAccount = ObservedSystemCodexAccount(
-            email: "live@example.com",
-            codexHomePath: ambientHome.path,
-            observedAt: Date(),
-            identity: .providerAccount(id: "acct-live"))
+            identity: .providerAccount(id: liveID))
         defer {
             appSettings._test_activeManagedCodexAccount = nil
             appSettings._test_liveSystemCodexAccount = nil
@@ -1029,30 +968,6 @@ struct TokenAccountEnvironmentPrecedenceTests {
 }
 
 extension TokenAccountEnvironmentPrecedenceTests {
-    fileprivate static func makeSettingsStore(suite: String) -> SettingsStore {
-        let defaults = UserDefaults(testSuite: suite)!
-        defaults.removeTestDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-
-        return SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore(),
-            codexCookieStore: InMemoryCookieHeaderStore(),
-            claudeCookieStore: InMemoryCookieHeaderStore(),
-            cursorCookieStore: InMemoryCookieHeaderStore(),
-            opencodeCookieStore: InMemoryCookieHeaderStore(),
-            factoryCookieStore: InMemoryCookieHeaderStore(),
-            minimaxCookieStore: InMemoryMiniMaxCookieStore(),
-            minimaxAPITokenStore: InMemoryMiniMaxAPITokenStore(),
-            kimiTokenStore: InMemoryKimiTokenStore(),
-            augmentCookieStore: InMemoryCookieHeaderStore(),
-            ampCookieStore: InMemoryCookieHeaderStore(),
-            copilotTokenStore: InMemoryCopilotTokenStore(),
-            tokenAccountStore: InMemoryTokenAccountStore())
-    }
-
     fileprivate static func makeUsageStore(settings: SettingsStore) -> UsageStore {
         UsageStore(
             fetcher: UsageFetcher(environment: [:]),
@@ -1191,4 +1106,23 @@ extension TokenAccountEnvironmentPrecedenceTests {
         #expect(after.subscriptionRenewsAt == before.subscriptionRenewsAt)
         #expect(after.updatedAt == before.updatedAt)
     }
+}
+
+private func fixtureTokenAccount(
+    label: String,
+    token: String,
+    addedAt: TimeInterval = 0,
+    usageScope: String? = nil,
+    organizationID: String? = nil,
+    workspaceID: String? = nil) -> ProviderTokenAccount
+{
+    ProviderTokenAccount(
+        id: UUID(),
+        label: label,
+        token: token,
+        addedAt: addedAt,
+        lastUsed: nil,
+        usageScope: usageScope,
+        organizationID: organizationID,
+        workspaceID: workspaceID)
 }

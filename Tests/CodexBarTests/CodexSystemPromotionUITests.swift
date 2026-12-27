@@ -105,9 +105,7 @@ struct CodexSystemPromotionUITests {
         let descriptor = MenuDescriptor.build(
             provider: .codex,
             store: container.usageStore,
-            settings: container.settings,
             account: UsageFetcher().loadAccountInfo(),
-            managedCodexAccountCoordinator: ManagedCodexAccountCoordinator(),
             codexAccountPromotionCoordinator: CodexAccountPromotionCoordinator(
                 service: container.makeService()),
             updateReady: false)
@@ -145,9 +143,7 @@ struct CodexSystemPromotionUITests {
         let descriptor = MenuDescriptor.build(
             provider: .codex,
             store: container.usageStore,
-            settings: container.settings,
             account: UsageFetcher().loadAccountInfo(),
-            managedCodexAccountCoordinator: ManagedCodexAccountCoordinator(),
             codexAccountPromotionCoordinator: CodexAccountPromotionCoordinator(
                 service: container.makeService()),
             updateReady: false)

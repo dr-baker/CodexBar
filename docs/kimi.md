@@ -23,7 +23,7 @@ Code subscription credentials.
 - Displays membership from the API/CLI usage response, with the active web subscription title as a fallback
 - Detects the installed Kimi CLI version, including standalone installs outside the GUI app PATH
 - Enriches Code API/CLI usage with the monthly membership pool when a web session is available
-- Automatic menu-bar usage prioritizes an exhausted monthly Total usage pool over reset Code windows; explicit window selections remain authoritative
+- Automatic menu-bar usage prioritizes a current exhausted Total usage pool over Code windows. It also shows a known current monthly pool on its own when the subscription lapses. Expired pools are ignored and explicit window selections remain authoritative.
 - When a known monthly Total usage pool is exhausted, the menu card marks shorter Code windows as blocked by the monthly limit and omits their pace forecasts. Raw API percentages and explicit menu-bar selections remain available; unknown or expired monthly limits do not block the card.
 - API-key, Kimi Code CLI, automatic cookie, and manual cookie authentication methods
 - Multiple labeled web accounts through the shared token-account editor
@@ -72,9 +72,12 @@ the 5-hour, weekly, and monthly Total usage windows they provide. When reliable 
 the same duration and reset time (within two seconds), the more-exhausted reading wins, even when a
 monthly pool is present or weekly counts are absent. Equal readings retain the ratio pool's precision
 and metadata; mismatched or unknown reset periods never borrow counts. Missing windows stay absent,
-and ratio percentages do not imply request counts. The monthly Total usage pool is available directly
-from the Code API in the menu and CLI output, without requiring browser authentication; optional web
-enrichment cannot replace it. Legacy rate-limit counts remain available when no 5-hour ratio is reported.
+and ratio percentages do not imply request counts. The monthly Total usage pool appears in the menu and
+CLI output whenever the Code API reports it (`limit_month_total`) or a web session supplies it; the API
+pool needs no browser session, and optional web enrichment cannot replace a reported API pool. When
+neither source reports the pool, the menu card says Total usage is unavailable and points to signing in
+through a browser or the Kimi Desktop app, instead of implying that the Code windows are all that
+remains. Legacy rate-limit counts remain available when no 5-hour ratio is reported.
 Numeric legacy fields outside the integer range decode safely; unusable request counts do not create quota windows.
 
 ### Method 2: Kimi Code CLI
@@ -159,8 +162,10 @@ For advanced users or when automatic import fails:
 6. Copy the `kimi-auth` cookie value (JWT token). On kimi.ai, copy `access_token` from **Local Storage** instead.
 7. Paste it into the "Auth Token" field in CodexBar
 
+Explicit Web requests identify **Cookie source** when it is Off or the Manual header is unusable.
 Manual mode never imports Desktop or browser credentials, including when the token field is empty or invalid.
-An explicit cookie environment variable can still supply the web token.
+An explicit cookie environment variable can supply the web token only when the Manual field is blank.
+An unreadable nonempty entry stops the web request so another account cannot take its place.
 
 ### Multiple Web Accounts
 
@@ -171,10 +176,11 @@ use the shared multi-account display controls. The CLI supports `--account <labe
 Manual account cookies use HTTP directly and do not require browser-cookie import support.
 
 Saved accounts use the web usage source with their own manual cookie, even when **Usage source** is
-Auto or API key and **Cookie source** is Automatic or Off. These overrides apply only to the fetch;
-your saved source preferences and single-account credentials are preserved. Removing the final account
-restores those preferences. Invalid or expired account cookies fail for that account without importing
-another browser/Desktop session or falling back to an environment credential.
+Auto or API key. Switching **Cookie source** to Automatic leaves those accounts saved but inactive.
+Selecting an account in Settings switches Automatic to Manual. With no cookie source in the config file,
+the saved account remains active. Explicit CLI account selectors still use the requested cookie.
+Invalid or expired account cookies fail for that account without importing another browser/Desktop
+session or falling back to an environment credential.
 
 All saved Kimi accounts use the provider's selected **Region**. Add accounts issued for that region;
 the account list does not support mixing China and International credentials. Accounts and labels use
@@ -187,6 +193,9 @@ Alternatively, set the `KIMI_AUTH_TOKEN` environment variable:
 ```bash
 export KIMI_AUTH_TOKEN="jwt-token-here"
 ```
+
+Auto and Web accept `KIMI_MANUAL_COOKIE` or `KIMI_AUTH_TOKEN` (also `kimi_auth_token`) on Linux without browser
+import. A quoted JWT works like an unquoted one. A manual environment cookie takes priority over the token.
 
 ## Authentication Priority
 
@@ -206,7 +215,8 @@ does not inspect Kimi Desktop or browser cookies.
 
 **Note**: Browser cookie import requires Full Disk Access permission.
 
-Setting **Cookie source** to **Off** prevents browser import on every Kimi path. Context-free token resolution is
+Setting **Cookie source** to **Off** disables web environment tokens and browser import on every Kimi path.
+Code API keys and the official CLI credential remain available. Context-free token resolution is
 limited to explicit environment values; only the provider's settings-aware web strategy may inspect browsers.
 
 ## API Details
@@ -300,6 +310,14 @@ All tiers have a rate limit of 200 requests per 5 hours.
 
 ### "Failed to parse Kimi usage data"
 - The API response format may have changed. Please report this issue.
+
+### "Total usage is unavailable"
+- The shared monthly pool is neither in the Code API response (`limit_month_total`) nor available from a web
+  session, so CodexBar cannot say how much of it remains. The Code windows can read as fully available while
+  requests are still refused by the monthly limit.
+- Add a Kimi session so the pool is reported: sign in to Kimi Desktop, or set Cookie source to Manual and paste
+  the `kimi-auth` token from a signed-in browser.
+- An API key alone cannot read the web membership statistics; those endpoints accept only a `kimi-auth` web token.
 
 ## Implementation
 

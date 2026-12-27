@@ -185,20 +185,6 @@ struct MiniMaxEndpointOverrideSettingsTests {
 }
 
 struct MiniMaxProviderStrategyTests {
-    private struct StubClaudeFetcher: ClaudeUsageFetching {
-        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-            throw ClaudeUsageError.parseFailed("stub")
-        }
-
-        func debugRawProbe(model _: String) async -> String {
-            "stub"
-        }
-
-        func detectVersion() -> String? {
-            nil
-        }
-    }
-
     @Test
     func `app can reimport browser cookies in background while CLI remains explicit`() {
         let appContext = self.makeContext(runtime: .app)
@@ -227,18 +213,11 @@ struct MiniMaxProviderStrategyTests {
         cookieSource: ProviderCookieSource = .auto) -> ProviderFetchContext
     {
         let env: [String: String] = [:]
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: runtime,
             sourceMode: .web,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
-            settings: .make(minimax: .init(cookieSource: cookieSource, manualCookieHeader: nil)),
-            fetcher: UsageFetcher(environment: env),
-            claudeFetcher: StubClaudeFetcher(),
-            browserDetection: BrowserDetection(cacheTTL: 0))
+            settings: .make(minimax: .init(cookieSource: cookieSource, manualCookieHeader: nil)))
     }
 }
 
@@ -253,7 +232,7 @@ struct MiniMaxCookieHeaderTests {
     }
 
     @Test
-    func `invalid API key web errors trigger session recovery`() throws {
+    func `invalid API key web errors trigger session recovery`() {
         let data = Data(#"{"base_resp":{"status_code":1001,"status_msg":" INVALID API KEY \n"}}"#.utf8)
         #expect(throws: MiniMaxUsageError.invalidCredentials) {
             try MiniMaxUsageParser.parseCodingPlanRemains(data: data)
@@ -335,8 +314,8 @@ struct MiniMaxNumericParsingTests {
 
         let remains = try JSONDecoder().decode(MiniMaxModelRemains.self, from: data)
 
-        #expect(remains.currentIntervalTotalCount == nil)
-        #expect(remains.currentIntervalRemainingPercent == 75)
+        #expect(remains.interval.total == nil)
+        #expect(remains.interval.remainingPercent == 75)
     }
 
     @Test(arguments: [
@@ -353,7 +332,7 @@ struct MiniMaxNumericParsingTests {
 
         let remains = try JSONDecoder().decode(MiniMaxModelRemains.self, from: data)
 
-        #expect(remains.currentIntervalTotalCount == expected)
+        #expect(remains.interval.total == expected)
     }
 
     @Test(arguments: ["minutes", "hours", "days"])
@@ -373,6 +352,20 @@ struct MiniMaxNumericParsingTests {
 }
 
 struct MiniMaxUsageParserTests {
+    @Test
+    func `multi service quotas keep equal ranks in input order and ignore padded percentages`() throws {
+        let data = Data(#"""
+        {"data":{"services":[
+          {"service_type":"Image","window_type":"Today","time_range":"A","usage":1,"limit":4,"percent":" 80 "},
+          {"service_type":"Video","window_type":"Today","time_range":"B","usage":1,"limit":4,"percent":"80"},
+          {"service_type":"Text Generation","window_type":"Weekly","time_range":"C","usage":1,"limit":2}
+        ]}}
+        """#.utf8)
+        let snapshot = try MiniMaxUsageParser.parseCodingPlanRemains(data: data)
+        #expect(snapshot.orderedQuotaServices.map(\.displayName) == ["Text Generation", "Image", "Video"])
+        #expect(snapshot.orderedQuotaServices.map(\.percent) == [50, 25, 80])
+    }
+
     @Test
     func `signed out check ignores login copy inside scripts`() {
         let html = """
@@ -416,64 +409,20 @@ struct MiniMaxUsageParserTests {
         #expect(MiniMaxUsageFetcher.looksSignedOut(html: html))
     }
 
-    @Test
-    func `parses planName from concrete fields in remains response`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-
-        // 1. plan_name
-        let jsonPlanName = """
-        {
-          "base_resp": { "status_code": 0 },
-          "plan_name": "MiniMax Star",
-          "model_remains": [{"model_name": "abab6.5"}]
-        }
+    @Test(arguments: [
+        (#""plan_name": "MiniMax Star""#, "MiniMax Star"),
+        (#""current_plan_title": "Coding Plan Pro""#, "Coding Plan Pro"),
+        (#""current_subscribe_title": "Max""#, "Max"),
+        (#""combo_title": "Combo Star""#, "Combo Star"),
+        (#""current_combo_card": {"title": "Card Title"}"#, "Card Title"),
+    ])
+    func `parses planName from concrete fields in remains response`(field: String, expected: String) throws {
+        let json = """
+        {"base_resp":{"status_code":0},\(field),"model_remains":[{"model_name":"abab6.5"}]}
         """
-        let snapshot1 = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(jsonPlanName.utf8), now: now)
-        #expect(snapshot1.planName == "MiniMax Star")
-
-        // 2. current_plan_title
-        let jsonCurrentPlan = """
-        {
-          "base_resp": { "status_code": 0 },
-          "current_plan_title": "Coding Plan Pro",
-          "model_remains": [{"model_name": "abab6.5"}]
-        }
-        """
-        let snapshot2 = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(jsonCurrentPlan.utf8), now: now)
-        #expect(snapshot2.planName == "Coding Plan Pro")
-
-        // 3. current_subscribe_title
-        let jsonSubscribe = """
-        {
-          "base_resp": { "status_code": 0 },
-          "current_subscribe_title": "Max",
-          "model_remains": [{"model_name": "abab6.5"}]
-        }
-        """
-        let snapshot3 = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(jsonSubscribe.utf8), now: now)
-        #expect(snapshot3.planName == "Max")
-
-        // 4. combo_title
-        let jsonCombo = """
-        {
-          "base_resp": { "status_code": 0 },
-          "combo_title": "Combo Star",
-          "model_remains": [{"model_name": "abab6.5"}]
-        }
-        """
-        let snapshot4 = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(jsonCombo.utf8), now: now)
-        #expect(snapshot4.planName == "Combo Star")
-
-        // 5. current_combo_card.title
-        let jsonComboCard = """
-        {
-          "base_resp": { "status_code": 0 },
-          "current_combo_card": { "title": "Card Title" },
-          "model_remains": [{"model_name": "abab6.5"}]
-        }
-        """
-        let snapshot5 = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(jsonComboCard.utf8), now: now)
-        #expect(snapshot5.planName == "Card Title")
+        let snapshot = try MiniMaxUsageParser.parseCodingPlanRemains(
+            data: Data(json.utf8), now: Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(snapshot.planName == expected)
     }
 
     @Test
@@ -528,8 +477,8 @@ struct MiniMaxUsageParserTests {
         #expect(usage.primary?.resetDescription == "1000 prompts / 5 hours")
     }
 
-    @Test
-    func `parses coding plan remains response`() throws {
+    @Test(arguments: [false, true])
+    func `parses coding plan remains directly or from next data`(nextData: Bool) throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let start = 1_700_000_000_000
         let end = start + 5 * 60 * 60 * 1000
@@ -549,7 +498,17 @@ struct MiniMaxUsageParserTests {
         }
         """
 
-        let snapshot = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(json.utf8), now: now)
+        let snapshot: MiniMaxUsageSnapshot
+        if nextData {
+            let html = """
+            <html>
+              <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"data":\(json)}}}</script>
+            </html>
+            """
+            snapshot = try MiniMaxUsageParser.parse(html: html, now: now)
+        } else {
+            snapshot = try MiniMaxUsageParser.parseCodingPlanRemains(data: Data(json.utf8), now: now)
+        }
         let expectedReset = Date(timeIntervalSince1970: TimeInterval(end) / 1000)
 
         #expect(snapshot.planName == "Max")
@@ -750,50 +709,6 @@ struct MiniMaxUsageParserTests {
     }
 
     @Test
-    func `parses coding plan from next data`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let start = 1_700_000_000_000
-        let end = start + 5 * 60 * 60 * 1000
-        let json = """
-        {
-          "props": {
-            "pageProps": {
-              "data": {
-                "base_resp": { "status_code": 0 },
-                "current_subscribe_title": "Max",
-                "model_remains": [
-                  {
-                    "current_interval_total_count": 1000,
-                    "current_interval_usage_count": 250,
-                    "start_time": \(start),
-                    "end_time": \(end),
-                    "remains_time": 240000
-                  }
-                ]
-              }
-            }
-          }
-        }
-        """
-        let html = """
-        <html>
-          <script id="__NEXT_DATA__" type="application/json">\(json)</script>
-        </html>
-        """
-
-        let snapshot = try MiniMaxUsageParser.parse(html: html, now: now)
-        let expectedReset = Date(timeIntervalSince1970: TimeInterval(end) / 1000)
-
-        #expect(snapshot.planName == "Max")
-        #expect(snapshot.availablePrompts == 1000)
-        #expect(snapshot.currentPrompts == 750)
-        #expect(snapshot.remainingPrompts == 250)
-        #expect(snapshot.windowMinutes == 300)
-        #expect(snapshot.usedPercent == 75)
-        #expect(snapshot.resetsAt == expectedReset)
-    }
-
-    @Test
     func `parses HTML with used prefix and reset time`() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
@@ -904,8 +819,8 @@ struct MiniMaxUsageParserTests {
         }
         """
 
-        let summary = try MiniMaxBillingHistoryParser.parse(
-            data: Data(json.utf8),
+        let summary = try MiniMaxBillingHistoryParser.aggregate(
+            records: MiniMaxBillingHistoryParser.decodePayload(data: Data(json.utf8)).chargeRecords,
             now: now,
             calendar: calendar)
 
@@ -938,8 +853,8 @@ struct MiniMaxUsageParserTests {
         }
         """
 
-        let summary = try MiniMaxBillingHistoryParser.parse(
-            data: Data(json.utf8),
+        let summary = try MiniMaxBillingHistoryParser.aggregate(
+            records: MiniMaxBillingHistoryParser.decodePayload(data: Data(json.utf8)).chargeRecords,
             now: now,
             calendar: calendar)
 
@@ -995,8 +910,8 @@ struct MiniMaxUsageParserTests {
         }
         """
 
-        let summary = try MiniMaxBillingHistoryParser.parse(
-            data: Data(json.utf8),
+        let summary = try MiniMaxBillingHistoryParser.aggregate(
+            records: MiniMaxBillingHistoryParser.decodePayload(data: Data(json.utf8)).chargeRecords,
             now: now,
             calendar: calendar)
 
@@ -1058,7 +973,7 @@ struct MiniMaxUsageParserTests {
     }
 
     @Test
-    func `web usage fetch keeps paginating billing history until 30 day cutoff`() async throws {
+    func `web usage fetch keeps paginating short billing pages without a total until 30 day cutoff`() async throws {
         let now = try #require(ISO8601DateFormatter().date(from: "2026-05-17T12:00:00Z"))
         let transport = ProviderHTTPTransportStub { request in
             let url = try #require(request.url)
@@ -1073,7 +988,7 @@ struct MiniMaxUsageParserTests {
                 .first { $0.name == "page" }?
                 .value ?? "1"
             let recordDay = page == "3" ? "2026-04-17" : "2026-05-17"
-            let records = (0..<100)
+            let records = (0..<2)
                 .map { _ in
                     """
                     {"consume_token":1,"ymd":"\(recordDay)","method":"chat","model":"MiniMax-M1"}
@@ -1083,7 +998,6 @@ struct MiniMaxUsageParserTests {
             let body = """
             {
               "base_resp": { "status_code": 0 },
-              "total_cnt": 250,
               "charge_records": [\(records)]
             }
             """
@@ -1099,7 +1013,7 @@ struct MiniMaxUsageParserTests {
 
         let billingRequests = await transport.requests().filter { $0.url?.path == "/account/amount" }
         #expect(billingRequests.count == 3)
-        #expect(snapshot.billingSummary?.last30DaysTokens == 200)
+        #expect(snapshot.billingSummary?.last30DaysTokens == 4)
     }
 
     @Test
@@ -1203,6 +1117,47 @@ struct MiniMaxUsageParserTests {
         }
     }
 
+    @Test(arguments: [4, 20100])
+    func `short intermediate pages keep going and capped history never shows partial totals`(
+        total: Int) async throws
+    {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let count = total == 4 ? 2 : 100
+        let record = #"{"consume_token":1,"created_at":1800000000,"method":"chat","model":"example"}"#
+        let records = Array(repeating: record, count: count).joined(separator: ",")
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            let body = url.path.contains("coding-plan")
+                ? Self.codingPlanJSON
+                : #"{"base_resp":{"status_code":0},"total_cnt":\#(total),"charge_records":[\#(records)]}"#
+            return Self.httpResponse(url: url, body: body, contentType: "application/json")
+        }
+        let snapshot = try await MiniMaxUsageFetcher.fetchUsage(
+            cookieHeader: "HERTZ-SESSION=abc", region: .global, environment: [:], session: transport, now: now)
+        let requests = await transport.requests().filter { $0.url?.path == "/account/amount" }
+        #expect(requests.count == (total == 4 ? 2 : 200))
+        #expect(snapshot.currentPrompts == 2)
+        #expect(snapshot.billingSummary?.last30DaysTokens == (total == 4 ? 4 : nil))
+    }
+
+    @Test
+    func `zero timestamps and blank dates use the next billing date without ending pagination`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-05-17T12:00:00Z"))
+        let json = """
+        {"charge_records":[
+          {"consume_token":750,"created_at":0,"ymd":"2026-05-17","method":"chat","model":"example"},
+          {"consume_token":200,"ymd":"  ","consume_time":"2026-05-16 09:00:00","method":"chat","model":"example"}
+        ]}
+        """
+        let records = try MiniMaxBillingHistoryParser.decodePayload(data: Data(json.utf8)).chargeRecords
+        #expect(!MiniMaxBillingHistoryParser.containsRecordBefore30DayWindow(records, now: now, calendar: calendar))
+        let summary = MiniMaxBillingHistoryParser.aggregate(records: records, now: now, calendar: calendar)
+        #expect(summary.todayTokens == 750)
+        #expect(summary.last30DaysTokens == 950)
+    }
+
     private static let codingPlanJSON = """
     {
       "base_resp": { "status_code": 0 },
@@ -1257,8 +1212,10 @@ struct MiniMaxAPIRegionTests {
             "https://proxy.example.test/billing?custom=3&page=2&limit=100&aggregate=false#section")
         for region in MiniMaxAPIRegion.allCases {
             #expect(region.dashboardURL == region.codingPlanURL)
-            #expect(MiniMaxUsageFetcher.resolveCodingPlanRefererURL(region: region, environment: [:]) ==
-                region.codingPlanRefererURL)
+            let referer = MiniMaxUsageFetcher.resolveCodingPlanRefererURL(region: region, environment: [:])
+            #expect(referer.host == region.codingPlanURL.host)
+            #expect(referer.path == region.codingPlanURL.path)
+            #expect(referer.query == nil)
         }
     }
 

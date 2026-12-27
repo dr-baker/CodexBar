@@ -3,16 +3,6 @@ import Foundation
 struct OMPSessionRootResolver: Sendable {
     static func sessionRoots(
         environment: [String: String],
-        fileManager: FileManager = .default) -> [URL]
-    {
-        self.sessionRoots(
-            environment: environment,
-            baseDirectory: self.currentDirectory(fileManager: fileManager),
-            fileManager: fileManager)
-    }
-
-    static func sessionRoots(
-        environment: [String: String],
         baseDirectory: URL?,
         fileManager: FileManager = .default) -> [URL]
     {
@@ -27,43 +17,22 @@ struct OMPSessionRootResolver: Sendable {
         baseDirectory: URL?,
         fileManager: FileManager = .default) -> [OMPSessionResolvedRoot]
     {
-        guard let profile = activeProfile(in: environment) else {
-            // `nil` is the valid default profile. An invalid profile is
-            // represented separately so a malformed environment fails closed.
-            guard self.profileValueIsValid(in: environment) else { return [] }
-            return self.defaultProfileRoots(
+        switch self.normalizedProfile(environment["OMP_PROFILE"] ?? environment["PI_PROFILE"]) {
+        case .invalid:
+            []
+        case .default:
+            self.defaultProfileRoots(
                 environment: environment,
                 baseDirectory: baseDirectory,
                 fileManager: fileManager)
                 .map { OMPSessionResolvedRoot(url: $0, layout: .projectDirectories) }
+        case let .named(profile):
+            Self.namedProfileRoots(
+                profile: profile,
+                environment: environment,
+                baseDirectory: baseDirectory,
+                fileManager: fileManager)
         }
-
-        return Self.namedProfileRoots(
-            profile: profile,
-            environment: environment,
-            baseDirectory: baseDirectory,
-            fileManager: fileManager)
-    }
-
-    static func defaultProfileSessionRoots(
-        environment: [String: String],
-        fileManager: FileManager = .default) -> [URL]
-    {
-        self.defaultProfileSessionRoots(
-            environment: environment,
-            baseDirectory: self.currentDirectory(fileManager: fileManager),
-            fileManager: fileManager)
-    }
-
-    static func defaultProfileSessionRoots(
-        environment: [String: String],
-        baseDirectory: URL?,
-        fileManager: FileManager = .default) -> [URL]
-    {
-        self.defaultProfileRoots(
-            environment: self.sanitizedDefaultEnvironment(environment),
-            baseDirectory: baseDirectory,
-            fileManager: fileManager)
     }
 
     /// A named OMP profile is rooted at HOME (and optionally an absolute XDG directory), so it
@@ -235,47 +204,23 @@ struct OMPSessionRootResolver: Sendable {
         }
     }
 
-    private static func profileValueIsValid(in environment: [String: String]) -> Bool {
-        let value = if let omp = environment["OMP_PROFILE"] {
-            omp
-        } else {
-            environment["PI_PROFILE"]
-        }
-        if case .invalid = Self.normalizedProfile(value) {
-            return false
-        }
-        return true
-    }
-
-    private static func activeProfile(in environment: [String: String]) -> String? {
-        let value = if let omp = environment["OMP_PROFILE"] {
-            omp
-        } else {
-            environment["PI_PROFILE"]
-        }
-        guard case let .named(profile) = Self.normalizedProfile(value) else { return nil }
-        return profile
-    }
-
-    private enum ProfileValue {
+    enum ProfileValue {
         case `default`
         case named(String)
         case invalid
     }
 
-    private static func normalizedProfile(_ value: String?) -> ProfileValue {
+    static func normalizedProfile(_ value: String?) -> ProfileValue {
         let normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if normalized.isEmpty || normalized == "default" {
             return .default
         }
 
-        let scalars = Array(normalized.unicodeScalars)
+        let scalars = normalized.unicodeScalars
         guard let first = scalars.first,
               scalars.count <= 64,
               Self.isASCIIAlphaNumeric(first),
               scalars.dropFirst().allSatisfy(Self.isProfileTailScalar),
-              normalized != ".",
-              normalized != "..",
               !normalized.hasSuffix("."),
               !Self.isWindowsReservedProfileName(normalized)
         else { return .invalid }
@@ -359,19 +304,6 @@ struct OMPSessionRootResolver: Sendable {
         return home
             .appendingPathComponent(".local", isDirectory: true)
             .appendingPathComponent("share", isDirectory: true)
-    }
-
-    private static func sanitizedDefaultEnvironment(_ environment: [String: String]) -> [String: String] {
-        // A process with an inaccessible environment must not inherit
-        // process-specific config, custom roots, XDG roots, or profile
-        // selectors from the scanner's ambient environment. HOME is the only
-        // input needed to identify the standard default profile root.
-        guard let home = environment["HOME"] else { return [:] }
-        return ["HOME": home]
-    }
-
-    private static func currentDirectory(fileManager: FileManager) -> URL {
-        URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
     }
 
     private static func sessionRoot(agentRoot: URL) -> URL? {

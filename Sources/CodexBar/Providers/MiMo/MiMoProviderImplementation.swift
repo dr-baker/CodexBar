@@ -13,16 +13,9 @@ struct MiMoProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings[providerConfig: .mimo, field: .apiKey]
-        _ = settings[providerConfig: .mimo, field: .region]
-        _ = settings.miMoCookieSource
-        _ = settings.miMoCookieHeader
-    }
-
-    @MainActor
     func settingsPickers(context: ProviderSettingsContext) -> [ProviderSettingsPickerDescriptor] {
         [
+            context.apiWebSourcePicker(apiTitle: "API"),
             ProviderSettingsPickerDescriptor(
                 id: "mimo-api-region",
                 title: "API region",
@@ -41,7 +34,7 @@ struct MiMoProviderImplementation: ProviderImplementation {
                 subtitles: {
                     .init(
                         auto: L("Automatic imports browser cookies from Xiaomi MiMo."),
-                        manual: L("Paste a Cookie header from %@.", "platform.xiaomimimo.com"),
+                        manual: L("Paste a Cookie header from %@.", "mimo.mi.com"),
                         off: L("%@ cookies are disabled.", "Xiaomi MiMo"))
                 },
                 trailingText: {
@@ -76,7 +69,7 @@ struct MiMoProviderImplementation: ProviderImplementation {
                     ProviderSettingsActionDescriptor.openURL(
                         id: "mimo-open-balance",
                         title: "Open MiMo Balance",
-                        url: URL(string: "https://platform.xiaomimimo.com/#/console/balance")),
+                        url: URL(string: "https://mimo.mi.com/platform/console/balance")),
                 ],
                 isVisible: { context.settings.miMoCookieSource == .manual }),
         ]
@@ -84,7 +77,7 @@ struct MiMoProviderImplementation: ProviderImplementation {
 
     @MainActor
     func runLoginFlow(context _: ProviderLoginContext) async -> Bool {
-        let loginURL = "https://platform.xiaomimimo.com/api/v1/genLoginUrl?currentPath=%2F%23%2Fconsole%2Fbalance"
+        let loginURL = "https://mimo.mi.com/api/v1/genLoginUrl?currentPath=%2Fplatform%2Fconsole%2Fbalance"
         guard let url = URL(string: loginURL) else {
             return false
         }

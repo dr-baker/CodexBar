@@ -6,7 +6,6 @@ struct UsageCommandContext {
     let format: OutputFormat
     let includeCredits: Bool
     var sourceModeOverride: ProviderSourceMode?
-    let antigravityPlanDebug: Bool
     let augmentDebug: Bool
     let webDebugDumpHTML: Bool
     let webTimeout: TimeInterval
@@ -21,12 +20,7 @@ struct UsageCommandContext {
     let browserDetection: BrowserDetection
     /// A verifier-only route that invokes the same app provider pipeline while retaining CLI JSON output.
     var providerRuntime: ProviderRuntime = .cli
-    /// True for long-lived hosts (`codexbar serve`) that keep warm provider
-    /// helper sessions (such as the managed Antigravity `agy` process) alive
-    /// between fetches instead of resetting after each one-shot fetch.
-    var persistCLISessions: Bool = false
-    var persistentCLISessionIdleWindow: TimeInterval?
-    var cardsLayout: Bool = false
+    var cardLayout: CLICardLayout?
     var sourceLabelSuffix = ""
     /// Serves the menu bar app's cached usage after a locked-keychain fetch failure (SSH sessions, opt-in).
     var usageCacheFallback: (@Sendable (UsageProvider, _ lockedKeychainObserved: Bool, _ terminalError: Error)
@@ -47,7 +41,7 @@ struct UsageCommandOutput {
     var exitCode: ExitCode = .success
 }
 
-private struct UsageSuccessRenderInput {
+private struct UsageRenderInput {
     let provider: UsageProvider
     let accountLabel: String?
     let cacheAccountKey: String?
@@ -56,14 +50,13 @@ private struct UsageSuccessRenderInput {
     let status: ProviderStatusPayload?
     let usage: UsageSnapshot
     let credits: CreditsSnapshot?
-    let antigravityPlanInfo: AntigravityPlanInfoSummary?
     let dashboard: OpenAIDashboardSnapshot?
     let effectiveSourceMode: ProviderSourceMode
     let command: UsageCommandContext
     let diagnostic: String?
     let notes: [String]
-    /// Set when the usage came from the menu bar app's cache: seconds since its fetch.
     var ageSeconds: Int?
+    var error: ProviderErrorPayload?
 }
 
 extension UsageCommandOutput {
@@ -87,25 +80,32 @@ extension CodexBarCLI {
         let setup = Self.usageFetchSetup(values: values, providers: providerList, output: output)
         let command = setup.command.withUsageCacheFallback(config: config)
         let tokenContext = setup.tokenContext(config: config, output: output)
-        let appAutoVerifier = command.providerRuntime == .app
-        let includeStatus = setup.includeStatus
         let result = await Self.collectUsageOutputs(providers: providerList) { provider in
             await Self.fetchSingleProviderUsageOutput(
                 provider: provider,
-                includeStatus: includeStatus,
-                appAutoVerifier: appAutoVerifier,
+                includeStatus: setup.includeStatus,
                 tokenContext: tokenContext,
                 command: command)
         }
 
-        Self.printUsageOutput(
-            format: command.format,
-            toonRequested: output.toonRequested,
-            sections: result.sections,
-            payload: result.payload,
-            pretty: output.pretty)
+        switch output.format {
+        case .text:
+            if !result.sections.isEmpty { print(result.sections.joined(separator: "\n\n")) }
+        case .json:
+            if output.toonRequested {
+                print(ToonFormatter.encode(result.payload))
+            } else {
+                Self.printJSON(result.payload, pretty: output.pretty)
+            }
+        }
+        await Self.finishUsageCommand(code: result.exitCode, output: output)
+    }
 
-        Self.exit(code: result.exitCode, output: output, kind: result.exitCode == .success ? .runtime : .provider)
+    static func finishUsageCommand(code: ExitCode, output: CLIOutputPreferences) async -> Never {
+        // Deliver the result before waiting. Exiting now would close the PTY during Claude's save.
+        fflush(nil)
+        await TTYCommandRunner.waitForPendingExits()
+        exit(code: code, output: output, kind: code == .success ? .runtime : .provider)
     }
 
     /// Bound provider I/O while preserving the sequential command's output and failure precedence.
@@ -130,16 +130,16 @@ extension CodexBarCLI {
             for index in 0..<next {
                 enqueue(index)
             }
-            var results: [(Int, UsageCommandOutput, String)] = []
-            for await result in group {
-                results.append(result)
+            var results = [(UsageCommandOutput, String)?](repeating: nil, count: providers.count)
+            for await (index, result, diagnostics) in group {
+                results[index] = (result, diagnostics)
                 if next < providers.count {
                     enqueue(next)
                     next += 1
                 }
             }
             var output = UsageCommandOutput()
-            for (_, result, diagnostics) in results.sorted(by: { $0.0 < $1.0 }) {
+            for case let (result, diagnostics)? in results {
                 Self.writeStderr(diagnostics)
                 output.merge(result)
             }
@@ -150,11 +150,11 @@ extension CodexBarCLI {
     static func fetchSingleProviderUsageOutput(
         provider: UsageProvider,
         includeStatus: Bool,
-        appAutoVerifier: Bool,
         tokenContext: TokenAccountCLIContext,
         command: UsageCommandContext) async -> UsageCommandOutput
     {
         let status = includeStatus ? await Self.fetchStatus(for: provider) : nil
+        let appAutoVerifier = command.providerRuntime == .app
         if appAutoVerifier {
             // Background app Auto intentionally launches the opaque Claude owner CLI only after a successful
             // user-initiated fetch has established this process's account-scoped availability marker. Recreate
@@ -191,9 +191,16 @@ extension CodexBarCLI {
                 let usage = active.snapshot
             {
                 let diagnostic = active.error.map(CLIClaudeSwapText.sanitizeDiagnostic)
+                let now = Date()
+                var notes = diagnostic.map { [$0] } ?? []
+                let age = active.usesLastKnownUsage ? max(0, Int(now.timeIntervalSince(usage.updatedAt))) : nil
+                if age != nil {
+                    notes.append(CLICardsRenderer.lastKnownUsageNote(capturedAt: usage.updatedAt, now: now))
+                }
+                let unavailable = active.usesLastKnownUsage && !usage.hasRateLimitWindows && usage.providerCost == nil
                 var result = UsageCommandOutput()
-                Self.appendSuccessRenderOutput(
-                    UsageSuccessRenderInput(
+                Self.appendUsageRenderOutput(
+                    UsageRenderInput(
                         provider: provider,
                         accountLabel: CLIClaudeSwapText.sanitizeLabel(active.displayLabel),
                         cacheAccountKey: nil,
@@ -202,12 +209,14 @@ extension CodexBarCLI {
                         status: status,
                         usage: usage,
                         credits: nil,
-                        antigravityPlanInfo: nil,
                         dashboard: nil,
                         effectiveSourceMode: .auto,
                         command: command,
                         diagnostic: diagnostic,
-                        notes: diagnostic.map { [$0] } ?? []),
+                        notes: notes,
+                        ageSeconds: age,
+                        error: unavailable ? Self.makeErrorPayload(
+                            code: .failure, message: diagnostic ?? "Usage unavailable.", kind: .provider) : nil),
                     output: &result)
                 return result
             }
@@ -229,27 +238,6 @@ extension CodexBarCLI {
     /// decoder that ignores unrecognized `--format` values.
     static func resolveUsageOutputPreferences(from values: ParsedValues) -> CLIOutputPreferences {
         CLIOutputPreferences.from(values: values, allowsToon: true)
-    }
-
-    private static func printUsageOutput(
-        format: OutputFormat,
-        toonRequested: Bool,
-        sections: [String],
-        payload: [ProviderPayload],
-        pretty: Bool)
-    {
-        if toonRequested {
-            print(ToonFormatter.encode(payload))
-            return
-        }
-        switch format {
-        case .text:
-            if !sections.isEmpty {
-                print(sections.joined(separator: "\n\n"))
-            }
-        case .json:
-            printJSON(payload, pretty: pretty)
-        }
     }
 
     static func appAutoVerifierArgumentError(
@@ -305,8 +293,9 @@ extension CodexBarCLI {
                 for: provider,
                 sourceMode: command.sourceModeOverride ?? tokenContext.preferredSourceMode(for: provider))
         } catch {
-            return Self.usageOutputForAccountResolutionError(
+            return Self.usageFailure(
                 provider: provider,
+                source: command.sourceModeOverride ?? .auto,
                 status: status,
                 command: command,
                 error: error)
@@ -332,40 +321,57 @@ extension CodexBarCLI {
         }
     }
 
-    private static func usageOutputForAccountResolutionError(
+    private static func usageFailure(
         provider: UsageProvider,
+        account: (label: String?, cacheKey: String?) = (nil, nil),
+        source: ProviderSourceMode,
         status: ProviderStatusPayload?,
         command: UsageCommandContext,
-        error: Error) -> UsageCommandOutput
+        error: Error,
+        kind: CLIErrorKind = .provider,
+        attempts: [ProviderFetchAttempt]? = nil) -> UsageCommandOutput
     {
         var output = UsageCommandOutput()
-        output.exitCode = .failure
+        // Only completed provider attempts carry mapped exit codes and account-qualified diagnostics.
+        output.exitCode = attempts == nil ? .failure : Self.mapError(error)
         if command.format == .json {
             output.payload.append(Self.makeProviderErrorPayload(
                 provider: provider,
-                account: nil,
-                source: (command.sourceModeOverride?.rawValue ?? "auto") + command.sourceLabelSuffix,
+                account: account.label,
+                cacheAccountKey: account.cacheKey,
+                source: source.rawValue + command.sourceLabelSuffix,
                 status: status,
                 error: error,
-                kind: .provider))
-        } else if command.cardsLayout {
+                kind: kind))
+        } else if command.cardLayout != nil {
             output.cardFailures.append(CLICardFailure(
                 provider: provider,
-                accountLabel: nil,
+                accountLabel: account.label,
                 message: error.localizedDescription))
         } else if !command.jsonOnly {
-            Self.writeStderr("Error: \(error.localizedDescription)\n")
+            if attempts != nil, let label = account.label {
+                Self.writeStderr("Error (\(provider.rawValue) - \(label)): \(error.localizedDescription)\n")
+            } else {
+                Self.writeStderr("Error: \(error.localizedDescription)\n")
+            }
+            if let attempts,
+               let summary = Self.kiloAutoFallbackSummary(provider: provider, sourceMode: source, attempts: attempts)
+               ?? Self.antigravityAutoFallbackSummary(provider: provider, sourceMode: source, attempts: attempts)
+            {
+                Self.writeStderr("\(summary)\n")
+            }
         }
         return output
     }
 
-    private static func appendSuccessRenderOutput(
-        _ input: UsageSuccessRenderInput,
+    private static func appendUsageRenderOutput(
+        _ input: UsageRenderInput,
         output: inout UsageCommandOutput)
     {
+        if input.error != nil { output.exitCode = .failure }
         switch input.command.format {
         case .text:
-            if input.command.cardsLayout {
+            if let layout = input.command.cardLayout {
                 output.cards.append(CLICardsRenderer.makeCard(CLICardBuildInput(
                     provider: input.provider,
                     snapshot: input.usage,
@@ -376,7 +382,7 @@ extension CodexBarCLI {
                     useColor: input.command.useColor,
                     resetStyle: input.command.resetStyle,
                     weeklyWorkDays: input.command.weeklyWorkDays,
-                    now: Date())))
+                    now: Date()), layout: layout))
             } else {
                 var text = CLIRenderer.renderText(
                     provider: input.provider,
@@ -408,9 +414,9 @@ extension CodexBarCLI {
                 status: input.status,
                 usage: input.usage,
                 credits: input.credits,
-                antigravityPlanInfo: input.antigravityPlanInfo,
+                antigravityPlanInfo: nil,
                 openaiDashboard: input.dashboard,
-                error: nil,
+                error: input.error,
                 diagnostic: input.diagnostic,
                 pace: CLIRenderer.providerPacePayload(
                     provider: input.provider, snapshot: input.usage, weeklyWorkDays: input.command.weeklyWorkDays))
@@ -419,7 +425,6 @@ extension CodexBarCLI {
         }
     }
 
-    // swiftlint:disable:next function_body_length
     private static func fetchUsageOutput(
         provider: UsageProvider,
         account: ProviderTokenAccount?,
@@ -470,19 +475,20 @@ extension CodexBarCLI {
             tokenAccountTokenUpdater: tokenContext.tokenUpdater(for: account),
             providerManualTokenUpdater: tokenContext.manualTokenUpdater(),
             settingsWriter: Self.pluginSettingsWriter(provider: provider, config: tokenContext.config),
-            persistsCLISessions: Self.persistsCLISessions(provider: provider, command: command),
-            persistentCLISessionIdleWindow: command.persistentCLISessionIdleWindow,
             resolvedCLIVersion: resolvedCLIVersion)
         #if !os(macOS)
         if await Self.sourceModeRequiresWebSupport(provider: provider, context: fetchContext) {
-            return Self.webSourceUnsupportedOutput(
+            return Self.usageFailure(
                 provider: provider,
-                account: (
-                    label: account?.label ?? codexVisibleAccount?.menuDisplayName,
-                    cacheKey: cacheAccountKey),
-                source: effectiveSourceMode.rawValue + command.sourceLabelSuffix,
+                account: (account?.label ?? codexVisibleAccount?.menuDisplayName, cacheAccountKey),
+                source: effectiveSourceMode,
                 status: status,
-                command: command)
+                command: command,
+                error: NSError(domain: "CodexBarCLI", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Error: selected source requires web support and is only supported on macOS.",
+                ]),
+                kind: .runtime)
         }
         #endif
         let (outcome, lockedKeychainObserved) = await CLIUsageCache.observingLockedKeychain {
@@ -494,9 +500,6 @@ extension CodexBarCLI {
 
         switch outcome.result {
         case let .success(result):
-            let antigravityPlanInfo = await Self.fetchAntigravityPlanInfoIfNeeded(
-                provider: provider,
-                command: command)
             await Self.emitAugmentDebugIfNeeded(provider: provider, command: command)
 
             var usage = result.usage.scoped(to: provider)
@@ -515,7 +518,8 @@ extension CodexBarCLI {
                     context: fetchContext)
             }
 
-            let shouldDetectVersion = Self.shouldDetectVersion(provider: provider, result: result)
+            let shouldDetectVersion = Self.shouldDetectVersion(
+                provider: provider, result: result, cardLayout: command.cardLayout)
             let version = Self.normalizeVersion(
                 raw: shouldDetectVersion
                     ? (resolvedCLIVersion
@@ -528,8 +532,8 @@ extension CodexBarCLI {
                 resolvedSourceLabel: source,
                 dataConfidence: usage.dataConfidence) + (result.diagnostic.map { [$0] } ?? [])
 
-            Self.appendSuccessRenderOutput(
-                UsageSuccessRenderInput(
+            Self.appendUsageRenderOutput(
+                UsageRenderInput(
                     provider: provider,
                     accountLabel: account?.label ?? codexVisibleAccount?.menuDisplayName,
                     cacheAccountKey: cacheAccountKey,
@@ -538,7 +542,6 @@ extension CodexBarCLI {
                     status: status,
                     usage: usage,
                     credits: result.credits,
-                    antigravityPlanInfo: antigravityPlanInfo,
                     dashboard: dashboard,
                     effectiveSourceMode: effectiveSourceMode,
                     command: command,
@@ -556,8 +559,8 @@ extension CodexBarCLI {
                 let source = "codexbar-app" + command.sourceLabelSuffix
                 let appNote = "Cached by the CodexBar app (the keychain was unavailable here). "
                     + UsageFormatter.updatedString(from: usage.updatedAt)
-                Self.appendSuccessRenderOutput(
-                    UsageSuccessRenderInput(
+                Self.appendUsageRenderOutput(
+                    UsageRenderInput(
                         provider: provider,
                         accountLabel: nil,
                         cacheAccountKey: nil,
@@ -566,7 +569,6 @@ extension CodexBarCLI {
                         status: status,
                         usage: usage,
                         credits: nil,
-                        antigravityPlanInfo: nil,
                         dashboard: nil,
                         effectiveSourceMode: effectiveSourceMode,
                         command: command,
@@ -580,111 +582,30 @@ extension CodexBarCLI {
                     output: &output)
                 break
             }
-            output.exitCode = Self.mapError(error)
-            if command.format == .json {
-                output.payload.append(Self.makeProviderErrorPayload(
-                    provider: provider,
-                    account: account?.label ?? codexVisibleAccount?.menuDisplayName,
-                    cacheAccountKey: cacheAccountKey,
-                    source: effectiveSourceMode.rawValue + command.sourceLabelSuffix,
-                    status: status,
-                    error: error,
-                    kind: .provider))
-            } else if command.cardsLayout {
-                output.cardFailures.append(CLICardFailure(
-                    provider: provider,
-                    accountLabel: account?.label ?? codexVisibleAccount?.menuDisplayName,
-                    message: error.localizedDescription))
-            } else if !command.jsonOnly {
-                if let accountLabel = account?.label ?? codexVisibleAccount?.menuDisplayName {
-                    Self.writeStderr(
-                        "Error (\(provider.rawValue) - \(accountLabel)): \(error.localizedDescription)\n")
-                } else {
-                    Self.writeStderr("Error: \(error.localizedDescription)\n")
-                }
-                let autoFallbackSummary = Self.kiloAutoFallbackSummary(
-                    provider: provider,
-                    sourceMode: effectiveSourceMode,
-                    attempts: outcome.attempts)
-                    ?? Self.antigravityAutoFallbackSummary(
-                        provider: provider,
-                        sourceMode: effectiveSourceMode,
-                        attempts: outcome.attempts)
-                if let summary = autoFallbackSummary {
-                    Self.writeStderr("\(summary)\n")
-                }
-            }
+            return Self.usageFailure(
+                provider: provider,
+                account: (account?.label ?? codexVisibleAccount?.menuDisplayName, cacheAccountKey),
+                source: effectiveSourceMode,
+                status: status,
+                command: command,
+                error: error,
+                attempts: outcome.attempts)
         }
 
-        return await Self.finishUsageOutput(output, provider: provider, command: command)
-    }
-
-    static func shouldDetectVersion(provider: UsageProvider, result: ProviderFetchResult) -> Bool {
-        let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
-        guard descriptor.cli.versionDetector != nil else { return false }
-        guard result.strategyKind != .webDashboard else { return false }
-        // Provider-specific by design: Claude OAuth is in-process and has no CLI version to report.
-        return !(provider == .claude && result.strategyKind == .oauth)
-    }
-
-    private static func holdsAntigravitySession(
-        provider: UsageProvider,
-        command: UsageCommandContext) -> Bool
-    {
-        self.holdsAntigravityCLISessionForPlanDebug(
-            provider: provider,
-            planDebugEnabled: command.antigravityPlanDebug,
-            jsonOnly: command.jsonOnly,
-            persistsCLISessions: command.persistCLISessions)
-    }
-
-    private static func persistsCLISessions(
-        provider: UsageProvider,
-        command: UsageCommandContext) -> Bool
-    {
-        command.persistCLISessions || self.holdsAntigravitySession(provider: provider, command: command)
-    }
-
-    static func holdsAntigravityCLISessionForPlanDebug(
-        provider: UsageProvider,
-        planDebugEnabled: Bool,
-        jsonOnly: Bool,
-        persistsCLISessions: Bool) -> Bool
-    {
-        // Provider-specific by design: --antigravity-plan-debug interrogates its persistent helper session.
-        provider == .antigravity
-            && planDebugEnabled
-            && !jsonOnly
-            && !persistsCLISessions
-    }
-
-    private static func finishUsageOutput(
-        _ output: UsageCommandOutput,
-        provider: UsageProvider,
-        command: UsageCommandContext) async -> UsageCommandOutput
-    {
-        if self.holdsAntigravitySession(provider: provider, command: command) {
-            await ProviderCLISessionLifecycle.shutdownPersistentSessions()
-        }
         return output
     }
 
-    private static func fetchAntigravityPlanInfoIfNeeded(
+    static func shouldDetectVersion(
         provider: UsageProvider,
-        command: UsageCommandContext) async -> AntigravityPlanInfoSummary?
+        result: ProviderFetchResult,
+        cardLayout: CLICardLayout? = nil) -> Bool
     {
-        // Provider-specific by design: --antigravity-plan-debug requests its plan-only diagnostic.
-        guard command.antigravityPlanDebug,
-              provider == .antigravity,
-              !command.jsonOnly
-        else {
-            return nil
-        }
-        let info = try? await AntigravityStatusProbe().fetchPlanInfoSummary()
-        if command.format == .text, let info {
-            Self.printAntigravityPlanInfo(info)
-        }
-        return info
+        // Cards omit the version. Codex still resolves its User-Agent before the fetch.
+        guard cardLayout == nil else { return false }
+        let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
+        guard descriptor.cli.versionDetector != nil, result.strategyKind != .webDashboard else { return false }
+        // Provider-specific by design: Claude OAuth is in-process and has no CLI version to report.
+        return !(provider == .claude && result.strategyKind == .oauth)
     }
 
     private static func emitAugmentDebugIfNeeded(
@@ -699,40 +620,6 @@ extension CodexBarCLI {
             Self.writeStderr("Augment API responses:\n\(dump)\n")
         }
         #endif
-    }
-
-    private static func webSourceUnsupportedOutput(
-        provider: UsageProvider,
-        account: (label: String?, cacheKey: String?),
-        source: String,
-        status: ProviderStatusPayload?,
-        command: UsageCommandContext) -> UsageCommandOutput
-    {
-        var output = UsageCommandOutput()
-        let error = NSError(
-            domain: "CodexBarCLI",
-            code: 1,
-            userInfo: [NSLocalizedDescriptionKey:
-                "Error: selected source requires web support and is only supported on macOS."])
-        output.exitCode = .failure
-        if command.format == .json {
-            output.payload.append(Self.makeProviderErrorPayload(
-                provider: provider,
-                account: account.label,
-                cacheAccountKey: account.cacheKey,
-                source: source,
-                status: status,
-                error: error,
-                kind: .runtime))
-        } else if command.cardsLayout {
-            output.cardFailures.append(CLICardFailure(
-                provider: provider,
-                accountLabel: account.label,
-                message: error.localizedDescription))
-        } else if !command.jsonOnly {
-            Self.writeStderr("Error: \(error.localizedDescription)\n")
-        }
-        return output
     }
 
     static func usageCacheAccountKey(
@@ -770,6 +657,7 @@ extension CodexBarCLI {
         context: ProviderFetchContext) async -> Bool
     {
         let descriptor = ProviderDescriptorRegistry.descriptor(for: provider)
+        guard context.sourceMode.usesWeb, !descriptor.fetchPlan.hasDirectWebSource(context) else { return false }
         if descriptor.cli.isBrowserSupportExempt(
             sourceMode: context.sourceMode,
             environment: context.env,
@@ -777,19 +665,13 @@ extension CodexBarCLI {
         {
             return false
         }
-        switch context.sourceMode {
-        case .web:
-            return true
-        case .auto:
-            guard descriptor.fetchPlan.sourceModes.contains(.web) else { return false }
-            let strategies = await descriptor.fetchPlan.pipeline.resolveStrategies(context)
-            for strategy in strategies where strategy.kind != .web && strategy.kind != .webDashboard {
-                if await strategy.isAvailable(context) { return false }
-            }
-            return true
-        case .cli, .oauth, .api:
-            return false
+        if context.sourceMode == .web { return true }
+        guard descriptor.fetchPlan.sourceModes.contains(.web) else { return false }
+        let strategies = await descriptor.fetchPlan.pipeline.resolveStrategies(context)
+        for strategy in strategies where strategy.kind != .web && strategy.kind != .webDashboard {
+            if await strategy.isAvailable(context) { return false }
         }
+        return true
     }
 }
 

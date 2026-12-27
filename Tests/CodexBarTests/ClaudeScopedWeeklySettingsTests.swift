@@ -7,53 +7,27 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct ClaudeScopedWeeklySettingsTests {
-    private final class ObservationFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-
-        func set() {
-            self.lock.lock()
-            self.value = true
-            self.lock.unlock()
-        }
-
-        func get() -> Bool {
-            self.lock.lock()
-            defer { self.lock.unlock() }
-            return self.value
-        }
-    }
-
     @Test
-    func `Claude model scoped widget usage defaults off persists and refreshes only menus`() async throws {
+    func `Claude model scoped widget usage defaults off persists and refreshes only menus`() async {
         let suite = "ClaudeScopedWeeklySettingsTests-claude-model-scoped-widget-usage-visible"
-        let defaults = try #require(UserDefaults(testSuite: suite))
-        defaults.removeTestDomain(forName: suite)
+        let defaults = InMemoryUserDefaults()
         let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = testSettingsStore(userDefaults: defaults, configStore: configStore)
 
         #expect(store.claudeModelScopedWeeklyUsageVisible == false)
         let backgroundRevision = store.backgroundWorkSettingsRevision
-        let menuDidChange = ObservationFlag()
+        let menuDidChange = LockIsolated(false)
         withObservationTracking {
             _ = store.menuObservationToken
         } onChange: {
-            menuDidChange.set()
+            menuDidChange.setValue(true)
         }
         store.claudeModelScopedWeeklyUsageVisible = true
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(store.backgroundWorkSettingsRevision == backgroundRevision)
-        #expect(menuDidChange.get())
+        #expect(menuDidChange.value)
 
-        let reloaded = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let reloaded = testSettingsStore(userDefaults: defaults, configStore: configStore)
         #expect(reloaded.claudeModelScopedWeeklyUsageVisible)
     }
 }

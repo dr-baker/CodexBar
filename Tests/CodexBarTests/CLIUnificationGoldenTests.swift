@@ -7,6 +7,111 @@ struct CLIUnificationGoldenTests {
     private static let now = Date(timeIntervalSince1970: 1_700_000_000)
 
     @Test
+    func `brief cards format only the first visible metric`() {
+        let input = CLICardBuildInput(
+            provider: .codex,
+            snapshot: Self.snapshot(
+                primary: Self.window(used: 25, minutes: 300),
+                secondary: Self.window(used: 75, minutes: 10080)),
+            credits: nil,
+            source: "fixture",
+            status: nil,
+            notes: ["hidden note"],
+            useColor: false,
+            resetStyle: .countdown,
+            weeklyWorkDays: nil,
+            now: Self.now)
+        let full = CLICardsRenderer.makeCard(input)
+        let brief = CLICardsRenderer.makeCard(input, layout: .brief)
+        #expect(full.metrics.count > 1)
+        #expect(brief.metrics.count == 1)
+        #expect(brief.infoLines.isEmpty)
+        #expect(CLICardsBriefRenderer.makeRows(cards: [brief]) == CLICardsBriefRenderer.makeRows(cards: [full]))
+    }
+
+    @Test
+    func `brief table preserves narrow borders and active account clipping byte for byte`() {
+        let row = CLICardsBriefRow(
+            providerName: "Kiro",
+            sourceLabel: "cli",
+            planBadge: nil,
+            accountLabel: "Work",
+            isActive: true,
+            accountProblem: nil,
+            metricLabel: "Session",
+            usedPercent: 50,
+            resetLabel: "2h",
+            resetAt: nil)
+        let output = CLICardsBriefRenderer.render(
+            rows: [row], failures: [], terminalWidth: 46, useColor: false, now: Self.now)
+        let expected = """
+        codexbar • AI Usage & Limits
+        Next reset: Kiro in 2h
+
+        ┌──────────┬──────────────────────┬──────────┐
+        │ Provider │ Usage                │    Reset │
+        ├──────────┼──────────────────────┼──────────┤
+        │ [active] │ 50% ████████░░░░░░░░ │       2h │
+        └──────────┴──────────────────────┴──────────┘
+        """
+        #expect(output.utf8.elementsEqual(expected.utf8))
+    }
+
+    @Test
+    func `missing and placeholder primary windows preserve fallback and note output`() {
+        let placeholder = RateWindow(
+            usedPercent: 0,
+            windowMinutes: 300,
+            resetsAt: nil,
+            resetDescription: nil,
+            isSyntheticPlaceholder: true)
+        let context = RenderContext(
+            header: "fixture",
+            status: nil,
+            useColor: false,
+            resetStyle: .countdown,
+            notes: ["  fixture note \n", " \t "])
+        for primary in [nil, placeholder] {
+            let snapshot = UsageSnapshot(
+                primary: primary,
+                secondary: Self.window(used: 20, minutes: nil),
+                tertiary: Self.window(used: 30, minutes: nil),
+                providerCost: ProviderCostSnapshot(
+                    used: 2,
+                    limit: 10,
+                    currencyCode: "Quota",
+                    period: "Monthly",
+                    updatedAt: Self.now),
+                updatedAt: Self.now)
+            let text = CLIRenderer.renderText(
+                provider: .codex,
+                snapshot: snapshot,
+                credits: nil,
+                context: context,
+                now: Self.now)
+            #expect(text == """
+            == fixture ==
+            Quota: 2.0 / 10.0
+            Weekly: 80% left [=========---]
+            Note: fixture note
+            """)
+            let extras = CLIRenderer.collectCardExtraLines(
+                provider: .codex,
+                snapshot: snapshot,
+                context: context)
+            #expect(extras == (primary == nil ? ["Quota: 2.0 / 10.0"] : []))
+        }
+        let info = CLIRenderer.collectCardInfoLines(
+            provider: .codex,
+            snapshot: Self.snapshot(),
+            credits: CreditsSnapshot(remaining: 42, events: [], updatedAt: Self.now),
+            notes: context.notes,
+            useColor: false,
+            now: Self.now)
+        #expect(info == ["Credits: 42 left", "Note: fixture note"])
+    }
+
+    @Test
     func `affected provider text output golden`() {
         let output = Self.textFixtures.map { fixture in
             CLIRenderer.renderText(
@@ -100,6 +205,37 @@ struct CLIUnificationGoldenTests {
         Resets in 5h
         """
         #expect(output == expected)
+    }
+
+    @Test
+    func `long token counts use the space next to the cards`() {
+        let detail = "Total tokens this billing period: 123,456,789"
+        let card = CLICardModel(
+            provider: .codex,
+            title: "Codex",
+            sourceLabel: "cli",
+            infoLines: [detail],
+            metrics: [],
+            extraLines: [],
+            statusLine: nil)
+        let short = CLICardModel(
+            provider: .claude,
+            title: "Claude",
+            sourceLabel: "api",
+            infoLines: ["Tokens: 123"],
+            metrics: [],
+            extraLines: [],
+            statusLine: nil)
+        for width in [80, 120, 200] {
+            let output = CLICardsRenderer.render(
+                cards: [card, short], failures: [], terminalWidth: width, useColor: false)
+            let lines = output.split(separator: "\n")
+            #expect(lines.allSatisfy { $0.count <= width })
+            let expected = width == 80
+                ? "│ Total tokens this billing period: … │  │ Tokens:                         123 │"
+                : "│ Total tokens this billing period: 123,456,789 │  │ Tokens:                                   123 │"
+            #expect(lines.contains(Substring(expected)))
+        }
     }
 
     @Test

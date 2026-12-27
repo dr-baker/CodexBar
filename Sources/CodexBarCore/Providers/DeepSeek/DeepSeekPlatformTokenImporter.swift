@@ -14,6 +14,12 @@ enum DeepSeekPlatformTokenImporter {
         let detailedUsageState: DeepSeekDetailedUsageState
         let selectedTransportError: DeepSeekPlatformTransportError?
 
+        static let unavailable = Self(profiles: [], selectedSummary: nil, detailedUsageState: .unavailable)
+        static let webSessionRequired = Self(
+            profiles: [],
+            selectedSummary: nil,
+            detailedUsageState: .webSessionRequired)
+
         init(
             profiles: [DeepSeekPlatformProfile],
             selectedSummary: DeepSeekUsageSummary?,
@@ -29,10 +35,9 @@ enum DeepSeekPlatformTokenImporter {
         }
     }
 
-    private struct PlatformSessionData: Sendable {
-        let summary: DeepSeekUsageSummary?
-        let balance: DeepSeekUsageSnapshot?
-        let detailedUsageState: DeepSeekDetailedUsageState
+    enum PlatformSessionData: Sendable {
+        case summary(DeepSeekUsageSummary, state: DeepSeekDetailedUsageState = .available)
+        case balance(DeepSeekUsageSnapshot)
     }
 
     private enum ValidationOutcome: Sendable {
@@ -65,39 +70,22 @@ enum DeepSeekPlatformTokenImporter {
     {
         #if os(macOS)
         let candidates = self.importTokens(browserDetection: browserDetection, logger: logger)
-        guard !Task.isCancelled else {
-            return Resolution(profiles: [], selectedSummary: nil, detailedUsageState: .unavailable)
-        }
         return await self.resolve(
             candidates: candidates,
-            selection: DeepSeekSettingsReader.ProfileSelection(
-                profileID: selectedProfileID,
-                requiresExplicitSelection: requiresExplicitSelection),
+            selectedProfileID: selectedProfileID,
+            requiresExplicitSelection: requiresExplicitSelection,
             logger: logger,
             cache: self.validationCache,
             validate: { token in
                 if includePlatformBalance {
-                    let snapshot = try await DeepSeekUsageFetcher.fetchPlatformUsage(
+                    return try await .balance(DeepSeekUsageFetcher.fetchPlatformUsage(
                         platformToken: token,
-                        includeOptionalUsage: includeOptionalUsage)
-                    return PlatformSessionData(
-                        summary: snapshot.usageSummary,
-                        balance: snapshot,
-                        detailedUsageState: snapshot.detailedUsageState)
+                        includeOptionalUsage: includeOptionalUsage))
                 }
-                return try await PlatformSessionData(
-                    summary: DeepSeekUsageFetcher.fetchUsageSummary(platformToken: token),
-                    balance: nil,
-                    detailedUsageState: .available)
+                return try await .summary(DeepSeekUsageFetcher.fetchUsageSummary(platformToken: token))
             })
         #else
-        _ = selectedProfileID
-        _ = requiresExplicitSelection
-        _ = includePlatformBalance
-        _ = includeOptionalUsage
-        _ = browserDetection
-        _ = logger
-        return Resolution(profiles: [], selectedSummary: nil, detailedUsageState: .webSessionRequired)
+        return .webSessionRequired
         #endif
     }
 
@@ -136,26 +124,29 @@ enum DeepSeekPlatformTokenImporter {
 
     #endif
 
-    private static func resolve(
+    static func resolve(
         candidates: [TokenInfo],
-        selection: DeepSeekSettingsReader.ProfileSelection,
-        logger: (@Sendable (String) -> Void)?,
+        selectedProfileID: String? = nil,
+        requiresExplicitSelection: Bool = false,
+        logger: (@Sendable (String) -> Void)? = nil,
         cache: DeepSeekPlatformValidationCache,
         validate: @escaping @Sendable (String) async throws -> PlatformSessionData) async -> Resolution
     {
         guard !Task.isCancelled else {
-            return Resolution(profiles: [], selectedSummary: nil, detailedUsageState: .unavailable)
+            return .unavailable
         }
         guard !candidates.isEmpty else {
-            return Resolution(profiles: [], selectedSummary: nil, detailedUsageState: .webSessionRequired)
+            return .webSessionRequired
         }
 
+        let selection = DeepSeekSettingsReader.ProfileSelection(
+            profileID: selectedProfileID, requiresExplicitSelection: requiresExplicitSelection)
         let now = Date()
         var lookups: [String: DeepSeekPlatformValidationCache.Lookup] = [:]
         var candidatesToValidate: [TokenInfo] = []
         for candidate in candidates {
             guard !Task.isCancelled else {
-                return Resolution(profiles: [], selectedSummary: nil, detailedUsageState: .unavailable)
+                return .unavailable
             }
             let lookup = await cache.lookup(candidate: candidate, now: now)
             lookups[candidate.id] = lookup
@@ -194,11 +185,11 @@ enum DeepSeekPlatformTokenImporter {
             validate: validate)
         outcomes.append(contentsOf: remainingOutcomes)
         guard !Task.isCancelled else {
-            return Resolution(profiles: [], selectedSummary: nil, detailedUsageState: .unavailable)
+            return .unavailable
         }
         await self.record(outcomes: outcomes, cache: cache, now: now)
 
-        var statusByID = self.resolvedStatuses(candidates: candidates, lookups: lookups, outcomes: outcomes)
+        var statusByID = self.resolvedStatuses(lookups: lookups, outcomes: outcomes)
         for candidate in deferredCandidates {
             if let lastKnownStatus = lookups[candidate.id]?.lastKnownStatus {
                 statusByID[candidate.id] = lastKnownStatus
@@ -207,12 +198,21 @@ enum DeepSeekPlatformTokenImporter {
         var validCandidates = candidates.filter { statusByID[$0.id] == true }
         var sessionDataByID = self.sessionDataByID(outcomes: outcomes)
 
-        if validCandidates.count == 1, sessionDataByID[validCandidates[0].id] == nil {
-            let candidate = validCandidates[0]
-            let refresh = await self.validate(candidates: [candidate], logger: logger, validate: validate)
+        // A lone profile is checked even before it is chosen, so that the picker never offers an expired one.
+        if let candidate = self.selectedCandidate(candidates: validCandidates, selection: selection)
+            ?? (validCandidates.count == 1 ? validCandidates[0] : nil),
+            sessionDataByID[candidate.id] == nil
+        {
+            var refresh = await self.validate(candidates: [candidate], logger: logger, validate: validate)
+            if case .invalid? = refresh.first?.outcome {
+                let invalidSiblings = validCandidates
+                    .filter { $0.id != candidate.id && $0.token == candidate.token }
+                    .map { ValidationResult(candidate: $0, outcome: .invalid) }
+                refresh.append(contentsOf: invalidSiblings)
+            }
             await self.record(outcomes: refresh, cache: cache, now: now)
             outcomes.append(contentsOf: refresh)
-            statusByID = self.resolvedStatuses(candidates: candidates, lookups: lookups, outcomes: outcomes)
+            statusByID = self.resolvedStatuses(lookups: lookups, outcomes: outcomes)
             validCandidates = candidates.filter { statusByID[$0.id] == true }
             sessionDataByID = self.sessionDataByID(outcomes: outcomes)
         }
@@ -248,20 +248,24 @@ enum DeepSeekPlatformTokenImporter {
                 selectedTransportError: transport)
         }
 
-        if let sessionData = sessionDataByID[selected.id] {
+        switch sessionDataByID[selected.id] {
+        case let .summary(summary, state):
+            return Resolution(profiles: profiles, selectedSummary: summary, detailedUsageState: state)
+        case let .balance(balance):
             return Resolution(
                 profiles: profiles,
-                selectedSummary: sessionData.summary,
-                selectedBalance: sessionData.balance?.withPlatformBalanceOwner(
+                selectedSummary: balance.usageSummary,
+                selectedBalance: balance.withPlatformBalanceOwner(
                     DeepSeekPlatformBalanceOwner(profileID: selected.id, token: selected.token)),
-                detailedUsageState: sessionData.detailedUsageState)
+                detailedUsageState: balance.detailedUsageState)
+        case nil:
+            return Resolution(
+                profiles: profiles,
+                selectedSummary: nil,
+                detailedUsageState: .unavailable,
+                selectedTransportError: self.selectedTransportError(
+                    candidate: selected, outcomes: outcomes, statusByID: statusByID))
         }
-        return Resolution(
-            profiles: profiles,
-            selectedSummary: nil,
-            detailedUsageState: .unavailable,
-            selectedTransportError: self.selectedTransportError(
-                candidate: selected, outcomes: outcomes, statusByID: statusByID))
     }
 
     private static func selectedCandidate(
@@ -272,7 +276,8 @@ enum DeepSeekPlatformTokenImporter {
         if let selectedProfileID = selection.profileID {
             return candidates.first(where: { $0.id == selectedProfileID })
         }
-        return candidates.count == 1 ? candidates[0] : nil
+        guard let first = candidates.first else { return nil }
+        return candidates.allSatisfy { $0.token == first.token } ? first : nil
     }
 
     private static func selectedTransportError(
@@ -347,13 +352,10 @@ enum DeepSeekPlatformTokenImporter {
     }
 
     private static func resolvedStatuses(
-        candidates: [TokenInfo],
         lookups: [String: DeepSeekPlatformValidationCache.Lookup],
         outcomes: [ValidationResult]) -> [String: Bool]
     {
-        var statusByID = Dictionary(uniqueKeysWithValues: candidates.compactMap { candidate in
-            lookups[candidate.id]?.freshStatus.map { (candidate.id, $0) }
-        })
+        var statusByID = lookups.compactMapValues(\.freshStatus)
         for result in outcomes {
             switch result.outcome {
             case .valid:
@@ -395,7 +397,7 @@ enum DeepSeekPlatformTokenImporter {
         }
     }
 
-    private static func extractUserToken(from rawValue: String) -> String? {
+    static func extractUserToken(from rawValue: String) -> String? {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -430,56 +432,6 @@ enum DeepSeekPlatformTokenImporter {
     private static func isPlausibleToken(_ value: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.count >= 20 && !trimmed.contains(where: \.isWhitespace)
-    }
-
-    static func _extractUserTokenForTesting(_ rawValue: String) -> String? {
-        self.extractUserToken(from: rawValue)
-    }
-
-    static func _resolveForTesting(
-        candidates: [TokenInfo],
-        selectedProfileID: String?,
-        requiresExplicitSelection: Bool = false,
-        detailedUsageState: DeepSeekDetailedUsageState = .available,
-        cache: DeepSeekPlatformValidationCache? = nil,
-        validate: @escaping @Sendable (String) async throws -> DeepSeekUsageSummary) async -> Resolution
-    {
-        await self.resolve(
-            candidates: candidates,
-            selection: DeepSeekSettingsReader.ProfileSelection(
-                profileID: selectedProfileID,
-                requiresExplicitSelection: requiresExplicitSelection),
-            logger: nil,
-            cache: cache ?? DeepSeekPlatformValidationCache(validityTTL: 0),
-            validate: { token in
-                try await PlatformSessionData(
-                    summary: validate(token),
-                    balance: nil,
-                    detailedUsageState: detailedUsageState)
-            })
-    }
-
-    static func _resolvePlatformBalanceForTesting(
-        candidates: [TokenInfo],
-        selectedProfileID: String? = nil,
-        requiresExplicitSelection: Bool = false,
-        cache: DeepSeekPlatformValidationCache,
-        validate: @escaping @Sendable (String) async throws -> DeepSeekUsageSnapshot) async -> Resolution
-    {
-        await self.resolve(
-            candidates: candidates,
-            selection: DeepSeekSettingsReader.ProfileSelection(
-                profileID: selectedProfileID,
-                requiresExplicitSelection: requiresExplicitSelection),
-            logger: nil,
-            cache: cache,
-            validate: { token in
-                let balance = try await validate(token)
-                return PlatformSessionData(
-                    summary: balance.usageSummary,
-                    balance: balance,
-                    detailedUsageState: balance.detailedUsageState)
-            })
     }
 }
 

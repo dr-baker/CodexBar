@@ -15,8 +15,8 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
 
 ## Settings source picker
 
-- **Auto**: Grok CLI, then SuperGrok OAuth CLI-proxy, then browser cookies, then bearer gRPC.
-- **Grok CLI**: `grok agent stdio` only.
+- **Auto**: ACP billing, then SuperGrok OAuth CLI-proxy, then browser cookies, then bearer gRPC, then CLI command recovery.
+- **Grok CLI**: `grok agent stdio`, then `grok usage --json` when ACP billing is unavailable.
 - **SuperGrok OAuth**: `~/.grok/auth.json` or a pasted bearer / `GROK_OAUTH_TOKEN`. CLI-proxy credits, then bearer gRPC. No cookies.
 - **Browser cookies**: grok.com Cookie header / supported-browser import. No OAuth bearer.
 - Token accounts classify at fetch time: bearer → OAuth, `Cookie:` / `name=value` → cookies, `xai-` management keys rejected.
@@ -25,7 +25,7 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
 ## Data sources + fallback order
 
 1) **`~/.grok/auth.json` (primary identity source)**
-   - Reads `email`, `team_id`, `first_name`/`last_name`, plan-hint (`auth_mode`),
+   - Reads `email`, `team_id`, plan-hint (`auth_mode`),
      and the optional `principal_type` for the identity row in the menu.
    - Team principals are recognized on the CLI and web billing paths. Until Grok
      exposes a supported team usage surface, CodexBar keeps the identity row and
@@ -45,12 +45,27 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
      active period can restore the weekly Credits window; the ACP period, plan, and prepaid balance
      stay authoritative, and failed, slow, or absent enrichment leaves usage unknown without
      dropping the wallet. Missing or expired `auth.json` tokens skip the retry entirely.
-   - If the extension returns `-32601`, personal/unknown principals continue to the web fallback,
-     while a team principal degrades to identity-only with the unsupported-team-usage diagnostic.
+   - In **Grok CLI** mode, personal or unknown principals fall back from extension error `-32601` to
+     `grok usage --json` on the same binary. Known Team principals retain the supported identity-only fallback;
+     the command response does not establish ownership of team quota.
+     **Auto** keeps the existing ACP, OAuth, and browser source order so working accounts retain their source.
+     Only after those sources fail does a final CLI retry recheck ACP and allow command recovery. If that retry
+     also fails, the prior billing diagnostic remains authoritative. A `{"status":"modelEndpoint"}` response
+     has no quota. In CLI mode or after a missing-credentials error in Auto, CodexBar explains how to use
+     SuperGrok OAuth with an explicit token or Browser cookies. It does not assume a separate subscription
+     token file belongs to the selected CLI account. Grok still owns renewal and sign-out.
+     The command's JSON object is used only when `status` is `ok`, `usedPercent` is a finite number between 0 and 100,
+     and `partialFailure` is JSON null. `period: weekly` sets a 10080-minute window; any other
+     period keeps a reported `resetsAt` and does not invent a duration or reset. The command has
+     closed stdin, a 15-second deadline, and a 128 KiB output limit. CodexBar still reads `auth.json`
+     for identity but does not write or renew it; the CLI owns authentication for this command,
+     so an expired cached bearer can still show the CLI's own quota. A missing command, non-zero exit, or unusable
+     payload leaves the original RPC error in place: personal/unknown principals continue to the
+     web fallback, while a team principal degrades to identity-only with the unsupported-team-usage diagnostic.
    - Missing methods are classified by JSON-RPC code `-32601`, independently of
      the error message. The team fallback retains local token history even when
      the CLI changes its wording; other RPC errors remain failures.
-   - A terminal CLI billing failure returns before scanning local session history or probing the CLI version, so the provider fallback does not wait for data that would be discarded. Successful billing and the established identity-only team fallback retain local history and plan enrichment.
+   - A terminal CLI billing failure returns before scanning local session history, so the provider fallback does not wait for data that would be discarded. Successful billing and the established identity-only team fallback retain local history and plan enrichment. Usage fetching does not probe the CLI version; settings retain the separate version detector.
    - After a successful RPC billing result (or the identity-only team fallback),
      CodexBar still GETs `/v1/settings` for `subscription_tier_display` so the
      billed plan is not lost just because the CLI route succeeded first. The
@@ -161,13 +176,34 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
      above. This keeps billing visible when
      `grok agent stdio` returns `Method not found`.
 5) **Local session signals** (informational fallback)
-   - Quota fetches scan `~/.grok/sessions/<encoded-cwd>/<session-id>/` for the last 30 local calendar days,
-     including today. Turns and files dated outside that window are excluded so daily buckets and aggregate totals agree.
-   - Discovery stops at each session directory and reads only its direct `usage.json` and `signals.json`; artifact
-     subtrees are not traversed, and nested files do not count as sessions. Quota enrichment and billing-failure
-     fallback share this bounded scan.
-   - `usage.json` is preferred because it records every turn: each turn's `totalTokens` and models count on the day
-     of its `endedAt`. Its `costUsdTicks` is not read, so Grok still shows no dollars.
+   - Quota fetches scan the last 30 local calendar days, including today, under
+     `~/.grok/agent-host/sessions/<session-id>/` and `~/.grok/sessions/<encoded-cwd>/<session-id>/`.
+     Both layouts share one scan budget. Discovery stops at each session directory and skips artifacts.
+   - The scanner reads direct `usage.json` files and supports agent-host turns with only per-model counters.
+     It counts identical turns from a migrated session once. Legacy sessions also support `signals.json`
+     and use `summary.json` to identify linked subagents. Grok folds subagent usage into the parent.
+     CodexBar estimates overlap when the next parent turn ends within 30 minutes of the linked child
+     and the models and token counts fit. This keeps midnight from splitting a single charge while
+     avoiding matches to a parent session resumed much later.
+     If only the child has a price, its estimate accompanies the parent's tokens. For nested subagents,
+     a priced ancestor covers all turns folded into it, even through an unpriced intermediate turn. Possible overlaps
+     remain partial even across longer gaps because the ledger does not identify individual folds.
+   - Each completed turn in `usage.json` contributes its tokens, models and API-equivalent cost on the day
+     of its `endedAt`. The menu, Usage & Spend and `codexbar cost --provider grok` estimate token costs at
+     [public API rates](https://docs.grok.com/developers/pricing) for Grok 4.5, 4.6 and 4.7, including their
+     `-build` IDs. The CLI's `costUsdTicks` can reflect discounts and is excluded from this estimate.
+   - [Custom prices](model-pricing.md) override the shared Grok and Cursor rates. Use the recorded model
+     (bare or prefixed with `grok/`) or the base API name (bare or prefixed with `xai/`). Missing rates for
+     consumed token classes leave the turn unpriced. An explicit `cacheWrite` rate prices cache creation.
+   - Cached reads are part of input and reasoning is part of output. Only a single model call can establish
+     the 200k prompt tier. Without a custom price, an aggregate at or above that threshold stays unpriced
+     unless it represents one call. Service tiers and tool fees can make the actual API cost higher.
+   - Unknown models, invalid token splits and legacy signals retain their tokens without an invented price.
+     Mixed histories show a partial estimate. Multi-model turns require a complete per-model split.
+   - Each refresh checks file identity, size and timestamps, reusing unchanged turns in memory until prices
+     change or the cache evicts them. `--refresh` bypasses reuse. The scanner limits discovery to 20,000 entries,
+     checks a five-second budget between entries, and reads at most 8 MiB per file and 64 MiB per pass.
+     Skipped or malformed records and the CLI's `usageIsIncomplete` flag mark the history as partial.
    - Without a readable `usage.json`, the session falls back to `signals.json`: `totalTokensBeforeCompaction`,
      `contextTokensUsed`, `modelsUsed`, and its modification time. That figure undercounts sessions that compacted.
 
@@ -178,11 +214,12 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
 - Top-level keys are OIDC scope URLs. CodexBar prefers entries under
   `https://auth.x.ai::<client-id>` (SuperGrok), falling back to
   `https://accounts.x.ai/sign-in` (legacy session).
-- Required fields per entry: `key` (bearer token), `refresh_token`, `expires_at`,
-  `auth_mode`, `email`, `team_id`, `user_id`, `first_name`/`last_name`.
+- Required field per entry: `key` (bearer token). Optional identity and expiry fields are
+  `expires_at`, `auth_mode`, `email`, and `team_id`. CodexBar does not retain refresh tokens or unused identity metadata.
   `principal_type` is optional because older auth files do not include it.
-- Tokens are issued by `grok login` and expire after ~7 days; refresh is handled by
-  the CLI itself (CodexBar does not refresh; it just reads the cached credential).
+- Tokens are issued by `grok login`; CodexBar respects their stored `expires_at` rather than
+  assuming a fixed lifetime. The CLI owns renewal. CodexBar only reads the cached credential;
+  the usage-command fallback above can recover quota when that cached bearer has expired.
 - If `auth.json` is missing or expired, paste a SuperGrok bearer into Grok token
   accounts or set `GROK_OAUTH_TOKEN`. Cookie-shaped values and `xai-` management
   keys are rejected. The pasted token uses the same CLI-proxy credits URL.
@@ -297,7 +334,7 @@ The grok.com billing gRPC-web endpoint remains a best-effort fallback.
     CLI-proxy web route. Otherwise "SuperGrok" for OIDC and the raw `auth_mode`
     for other login modes.
 
-## Local fallback (`~/.grok/sessions/`)
+## Local fallback
 
 Each session directory contains `signals.json` with fields like:
 
@@ -313,16 +350,15 @@ Each session directory contains `signals.json` with fields like:
 }
 ```
 
-CodexBar aggregates these into a `GrokLocalSessionSummary` (session count, total
-tokens, last session time, primary model, per-day token buckets) and exposes it for
-diagnostics even when the RPC path is unavailable.
+CodexBar aggregates the local records into daily buckets with tokens, available API equivalents, session counts
+and observed models. Cost coverage counts each completed turn or, for legacy signals, one unpriced session.
 
 The token-history chart lists the observed models for the selected day. These
 rows contain names only: local signals do not provide a per-model token or cost
-split, so the chart keeps the token total at the day level. The same fallback
+split, so the chart keeps totals at the day level. The same fallback
 applies to other providers whose daily history contains names without a breakdown.
 
-Those local daily token buckets also feed the shared Usage & Spend catalog so an
+Those local daily buckets also feed the shared Usage & Spend catalog so an
 enabled Grok subscription is counted instead of omitted. SuperGrok/X Premium+
 credits remain a quota window on the usage bar; they are never converted into
 dollars. Local session scans run on the dedicated background usage-scan queue;
@@ -386,3 +422,5 @@ Unit contract: [official Grok billing source](https://github.com/xai-org/grok-bu
 The menu bar layout **Balance** element displays this reported prepaid wallet alongside the weekly quota.
 It follows **Show optional credits and extra usage**, including for a retained snapshot. Reported zero remains
 `$0.00`; missing balance stays unavailable. Automatic percentage text continues to show the subscription quota.
+
+When only a prepaid wallet is reported, automatic percentage and progress-bar layouts show its amount and refresh when the balance changes. A reported quota still takes precedence.

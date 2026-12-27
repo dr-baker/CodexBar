@@ -131,7 +131,7 @@ public struct LocalAgentSessionScanner: Sendable {
     }
 
     private typealias RolloutCandidate = (url: URL, modifiedAt: Date)
-    private struct Rollout: Sendable {
+    struct Rollout: Sendable {
         let url: URL
         let modifiedAt: Date
         let metadata: CodexRolloutMetadata
@@ -252,7 +252,9 @@ public struct LocalAgentSessionScanner: Sendable {
             now: now, codexHomeDirectory: codexHomeDirectory, directoryBudget: &directoryBudget) : []
         let rollouts = enrichRollouts ? self.codexRollouts(
             candidates: candidates,
-            matchingCWDs: includeUnmatchedCodexRollouts ? nil : codexCWDs,
+            matchingCWDs: codexCWDs,
+            includeUnmatched: includeUnmatchedCodexRollouts,
+            now: now,
             directoryBudget: &directoryBudget) : []
         let threadMetadata = rollouts.isEmpty ? [:] : Self.codexThreadMetadata(
             rollouts: rollouts,
@@ -298,18 +300,18 @@ public struct LocalAgentSessionScanner: Sendable {
     public func piSessionProcessContexts(
         environment: [String: String] = ProcessInfo.processInfo.environment) async -> [PiSessionProcessContext]
     {
-        let allProcesses = await self.processRecords(environment: environment)
+        let allProcesses = await self.processRecords(environment: environment, piOnly: true)
         // Provider-specific by design: only Pi processes provide project roots for Pi history resolution.
         // Keep every process through context resolution first so duplicate processes do not consume the
         // process budget before an older process with a distinct session root is considered.
         let processes = AgentSessionCorrelation.newestProcessesFirst(
-            AgentPSOutputParser.agentProcesses(from: allProcesses)
-                .filter { AgentPSOutputParser.provider(for: $0) == .pi })
+            allProcesses.filter { AgentPSOutputParser.provider(for: $0) == .pi })
         guard !processes.isEmpty, self.config.maxProcessCount > 0 else { return [] }
 
         let cwdByPID = await self.cwdByPID(processes.map(\.pid), environment: environment)
         var seen = Set<String>()
-        let distinctContexts: [PiSessionProcessContext] = processes.compactMap { process in
+        var distinctContexts: [PiSessionProcessContext] = []
+        for process in processes {
             let workingDirectory = cwdByPID[process.pid]
                 .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             // Keep unresolved selectors so missing CWD evidence cannot turn unknown history into zero.
@@ -319,17 +321,16 @@ public struct LocalAgentSessionScanner: Sendable {
                 workingDirectory: workingDirectory,
                 selectorEnvironment: process.piSelectorEnvironment)
             let key = PiFamilySessionScanner.processRootSelectorKey(context)
-            guard seen.insert(key).inserted else { return nil }
-            return context
+            guard seen.insert(key).inserted else { continue }
+            distinctContexts.append(context)
+            if distinctContexts.count == self.config.maxProcessCount { break }
         }
-        return distinctContexts
-            .prefix(max(0, self.config.maxProcessCount))
-            .sorted {
-                $0.workingDirectory?.path == $1.workingDirectory?.path
-                    ? $0.command < $1.command
-                    : ($0.workingDirectory?.path ?? "<unresolved-cwd>") <
-                    ($1.workingDirectory?.path ?? "<unresolved-cwd>")
-            }
+        return distinctContexts.sorted {
+            $0.workingDirectory?.path == $1.workingDirectory?.path
+                ? $0.command < $1.command
+                : ($0.workingDirectory?.path ?? "<unresolved-cwd>") <
+                ($1.workingDirectory?.path ?? "<unresolved-cwd>")
+        }
     }
 
     public static func shouldScanSessionMetadata(
@@ -340,32 +341,30 @@ public struct LocalAgentSessionScanner: Sendable {
         hasAgentProcesses || includeFileOnlySessions || hasTrustedCodexAppServer
     }
 
-    private static func codexThreadMetadata(
+    static func codexThreadMetadata(
         rollouts: [Rollout],
         codexHomeDirectory: URL,
-        environment: [String: String])
+        environment: [String: String],
+        fileManager: FileManager = .default)
         -> [String: CodexThreadMetadata]
     {
         let sessionIDs = Set(rollouts.map(\.metadata.sessionID))
         let indexedNames = CodexThreadMetadataReader.indexedThreadNames(
             codexHomeDirectory: codexHomeDirectory,
             sessionIDs: sessionIDs)
-        var groups: [String: (reader: CodexThreadMetadataReader, sessionIDs: Set<String>)] = [:]
-        for rollout in rollouts {
-            let resolvedWorkingDirectory = rollout.metadata.cwd.map {
-                URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
-            }
-            let reader = CodexThreadMetadataReader(
-                codexHomeDirectory: codexHomeDirectory,
-                environment: environment,
-                resolvedWorkingDirectory: resolvedWorkingDirectory)
-            let key = reader.databaseURL.path
-            groups[key, default: (reader, [])].sessionIDs.insert(rollout.metadata.sessionID)
+        var groups: [URL: Set<String>] = [:]
+        // Relative SQLite homes depend on the project. Absolute homes share one directory listing.
+        let resolveHome = CodexThreadMetadataReader.sqliteHomeResolver(
+            codexHomeDirectory: codexHomeDirectory, environment: environment)
+        for (cwd, rollouts) in Dictionary(grouping: rollouts, by: \.metadata.cwd) {
+            let home = resolveHome(cwd.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL })
+            groups[home, default: []].formUnion(rollouts.map(\.metadata.sessionID))
         }
-
         var metadata: [String: CodexThreadMetadata] = [:]
-        for group in groups.values {
-            metadata.merge(group.reader.metadata(for: group.sessionIDs, indexedNames: indexedNames)) { _, latest in
+        for (home, ids) in groups {
+            let url = CodexThreadMetadataReader.databaseURL(sqliteHomeDirectory: home, fileManager: fileManager)
+            let reader = CodexThreadMetadataReader(databaseURL: url)
+            metadata.merge(reader.metadata(for: ids, indexedNames: indexedNames)) { _, latest in
                 latest
             }
         }
@@ -468,7 +467,7 @@ public struct LocalAgentSessionScanner: Sendable {
             .filter { seen.insert("\($0.host):\($0.id)").inserted }
     }
 
-    private func processRecords(environment: [String: String]) async -> [AgentProcessRecord] {
+    private func processRecords(environment: [String: String], piOnly: Bool = false) async -> [AgentProcessRecord] {
         if let processOutputProvider = self.processOutputProvider {
             let records = await AgentPSOutputParser.parse(processOutputProvider(environment))
             guard let processEnvironmentProvider = self.processEnvironmentProvider else { return records }
@@ -482,7 +481,7 @@ public struct LocalAgentSessionScanner: Sendable {
         }
         #if canImport(Darwin)
         return DarwinProcessEnumerator.allPIDs().compactMap { pid in
-            Self.darwinProcessRecord(pid: pid)
+            Self.darwinProcessRecord(pid: pid, piOnly: piOnly)
         }
         #else
         let records = await AgentPSOutputParser.parse(self.processOutput(environment: environment))
@@ -503,14 +502,17 @@ public struct LocalAgentSessionScanner: Sendable {
     /// and the executable path is only the fallback command when argv is unavailable.
     static func darwinProcessRecord(
         pid: Int32,
+        piOnly: Bool = false,
         bsdInfo: (Int32) -> (ppid: Int32, startTime: Date)? = DarwinProcessEnumerator.bsdInfo,
-        processArguments: (Int32) -> (arguments: [String], piSelectorEnvironment: [String: String]?)? =
-            DarwinProcessEnumerator.argumentsWithPiSelectorEnvironment,
+        processArguments: (Int32) -> Data? = DarwinProcessEnumerator.procArgs2Data,
         executablePath: (Int32) -> String? = DarwinProcessEnumerator.executablePath) -> AgentProcessRecord?
     {
         guard let bsdInfo = bsdInfo(pid) else { return nil }
-        let processArguments = processArguments(pid)
-        let arguments = processArguments?.arguments
+        let data = processArguments(pid)
+        let arguments = data.flatMap(DarwinProcessEnumerator.parseProcArgs2Arguments)
+        let isPi = arguments.flatMap(AgentPSOutputParser.piDialect(arguments:)) != nil
+        // Reuse the selector check before joining unrelated argv. Unreadable argv still needs the path fallback.
+        if piOnly, arguments != nil, !isPi { return nil }
         guard let command = arguments?.joined(separator: " ") ?? executablePath(pid) else { return nil }
         return AgentProcessRecord(
             pid: pid,
@@ -518,7 +520,7 @@ public struct LocalAgentSessionScanner: Sendable {
             startedAt: bsdInfo.startTime,
             command: command,
             arguments: arguments,
-            piSelectorEnvironment: processArguments?.piSelectorEnvironment)
+            piSelectorEnvironment: isPi ? data.flatMap { DarwinProcessEnumerator.parseProcArgs2Environment($0) } : nil)
     }
     #endif
 
@@ -599,22 +601,27 @@ public struct LocalAgentSessionScanner: Sendable {
 
     private func codexRollouts(
         candidates: [RolloutCandidate],
-        matchingCWDs: [String]?,
+        matchingCWDs: [String],
+        includeUnmatched: Bool,
+        now: Date,
         directoryBudget: inout DirectoryMetadataScanBudget) -> [Rollout]
     {
-        var remainingCWDs = matchingCWDs ?? []
+        var remainingCWDs = matchingCWDs
         var rollouts: [Rollout] = []
         for candidate in candidates {
             guard directoryBudget.hasTimeRemaining() else { break }
+            // Newest first. Once every live CWD has a match, only file-only rows can still qualify.
+            if remainingCWDs.isEmpty,
+               !includeUnmatched || now.timeIntervalSince(candidate.modifiedAt) > self.config.fileOnlyWindow
+            {
+                break
+            }
             guard let metadata = self.rolloutMetadataReader(candidate.url) else { continue }
             rollouts.append(Rollout(url: candidate.url, modifiedAt: candidate.modifiedAt, metadata: metadata))
             if let index = remainingCWDs.firstIndex(where: {
                 AgentSessionCorrelation.codexWorkingDirectoriesMatch(metadata.cwd, $0)
             }) {
                 remainingCWDs.remove(at: index)
-                if matchingCWDs != nil, remainingCWDs.isEmpty {
-                    break
-                }
             }
         }
         return rollouts

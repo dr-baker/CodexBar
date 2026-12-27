@@ -16,6 +16,14 @@ struct CostUsageClaudeReportContextTests {
         _ = try fixture.env.writeClaudeProjectFile(relativePath: "legacy.jsonl", contents: contents)
         _ = fixture.loadLegacy(days: 365)
         if narrowRewrite {
+            // Up to 0.88.3 a command left no certificate, so a shorter one replaced the stored window.
+            var cache = CostUsageClaudeCacheIO.load(provider: .claude, cacheRoot: fixture.env.cacheRoot)
+            cache.windowScope = nil
+            _ = try CostUsageClaudeCacheIO.save(
+                provider: .claude,
+                cache: cache,
+                cacheRoot: fixture.env.cacheRoot,
+                calendar: fixture.options.calendar)
             _ = try fixture.write(path: "changed.jsonl", day: fixture.now, id: "changed", input: 3)
         }
         _ = fixture.loadLegacy(days: 30)
@@ -91,7 +99,7 @@ struct CostUsageClaudeReportContextTests {
         #expect(report.summary?.totalInputTokens == 10)
         #expect(work.transcriptParses == 1)
         #expect(work.incrementalTranscriptParses == 0)
-        try fixture.expectColdOracle(report, days: 7)
+        try fixture.expectColdOracle(report, context: context, days: 7)
     }
 
     @Test(arguments: [false, true])
@@ -116,7 +124,7 @@ struct CostUsageClaudeReportContextTests {
             #expect(report.summary?.totalInputTokens == expected)
             #expect(work.transcriptParses == 1)
             #expect(work.incrementalTranscriptParses == 1)
-            try fixture.expectColdOracle(report, days: days)
+            try fixture.expectColdOracle(report, context: context, days: days)
         }
         #expect(try fixture.load(context: .regular, days: 30, cold: cold).1.transcriptParses == 0)
         #expect(try fixture.load(context: .spendDashboard, days: 365, cold: cold).1.transcriptParses == 0)
@@ -140,7 +148,7 @@ struct CostUsageClaudeReportContextTests {
         #expect(wideAgain.data == wide.data)
         #expect(wideAgain.summary == wide.summary)
         try fixture.expectColdOracle(narrowAgain, days: 30)
-        try fixture.expectColdOracle(wideAgain, days: 365)
+        try fixture.expectColdOracle(wideAgain, context: .spendDashboard, days: 365)
     }
 
     @Test(arguments: [CostUsageReportContext.regular, .spendDashboard])
@@ -158,12 +166,12 @@ struct CostUsageClaudeReportContextTests {
         #expect(work.transcriptParses == 1)
         #expect(work.incrementalTranscriptParses == 0)
         #expect(report.summary?.totalInputTokens == (context == .regular ? 30 : 60))
-        try fixture.expectColdOracle(report, days: days)
+        try fixture.expectColdOracle(report, context: context, days: days)
 
         try FileManager.default.removeItem(at: file)
         let (deleted, _) = try fixture.load(context: context, days: days, cold: true)
         #expect(deleted.data.isEmpty)
-        try fixture.expectColdOracle(deleted, days: days)
+        try fixture.expectColdOracle(deleted, context: context, days: days)
     }
 
     @Test(arguments: [CostUsageReportContext.regular, .spendDashboard])
@@ -184,7 +192,7 @@ struct CostUsageClaudeReportContextTests {
         #expect(nextWork.incrementalTranscriptParses == 0)
         let (later, _) = try fixture.load(context: context, days: 30, until: fixture.day(2), cold: true)
         #expect(later.summary?.totalInputTokens == 30)
-        try fixture.expectColdOracle(later, days: 30, until: fixture.day(2))
+        try fixture.expectColdOracle(later, context: context, days: 30, until: fixture.day(2))
         #expect(CostUsageClaudeFileStamp.read(at: file) == stamp)
         #expect(try Data(contentsOf: file) == Data(contents.utf8))
     }
@@ -259,6 +267,79 @@ struct CostUsageClaudeReportContextTests {
         #expect(work == CostUsageScanner.ClaudeScanWorkMetrics())
     }
 
+    @Test
+    func `inventory skips unrelated files before constructing URLs`() throws {
+        let fixture = try Fixture()
+        defer { fixture.env.cleanup() }
+        _ = try fixture.write(path: "project/kept.JSONL", day: fixture.now, id: "kept", input: 7)
+        _ = try fixture.write(path: "project/.hidden.jsonl", day: fixture.now, id: "hidden", input: 19)
+        for index in 0..<32 {
+            _ = try fixture.env.writeClaudeProjectFile(relativePath: "project/asset-\(index).txt", contents: "asset")
+        }
+        let recorder = CostUsageScanner.ClaudeScanWorkRecorder()
+        let report = CostUsageScanner.withClaudeScanWorkRecorderForTesting(recorder) {
+            fixture.loadLegacy(days: 30)
+        }
+        #expect(report.summary?.totalInputTokens == 7)
+        #expect(recorder.inventoryURLCount == 2)
+
+        _ = try fixture.write(path: "project/Example.app/skip.jsonl", day: fixture.now, id: "package", input: 23)
+        #expect(fixture.loadLegacy(days: 30).summary?.totalInputTokens == 7)
+    }
+
+    @Test(arguments: [CostUsageReportContext.regular, .spendDashboard])
+    func `a lost report is rebuilt from the cached rows`(context: CostUsageReportContext) throws {
+        var fixture = try Fixture()
+        defer { fixture.env.cleanup() }
+        // The same response in two files: which copy wins depends on the rows kept for this window.
+        _ = try fixture.write(path: "project/old.jsonl", day: fixture.day(-12), id: "shared", input: 5)
+        _ = try fixture.write(path: "project/new.jsonl", day: fixture.day(-2), id: "shared", input: 5)
+        _ = try fixture.write(path: "project/today.jsonl", day: fixture.now, id: "today", input: 7)
+        let (original, first) = try fixture.load(context: context, days: 10)
+        #expect(first.transcriptParses == 3)
+
+        try fixture.removeReport(context: context)
+        let (rebuilt, work) = try fixture.load(context: context, days: 10, cold: true)
+        #expect(rebuilt.data == original.data)
+        #expect(work.transcriptParses == 0)
+
+        // The next day moves the window. Only the file at its edge can hold rows that were left out before.
+        try fixture.removeReport(context: context)
+        let (moved, rollover) = try fixture.load(context: context, days: 11, until: fixture.day(1), cold: true)
+        #expect(rollover.transcriptParses <= 1)
+        try fixture.expectColdOracle(moved, context: context, days: 11, until: fixture.day(1))
+
+        // Rows are only complete for the roots they were read from.
+        try fixture.removeReport(context: context)
+        let more = fixture.env.root.appendingPathComponent("more")
+        fixture.options.claudeProjectsRoots = [fixture.env.claudeProjectsRoot, more]
+        let (_, other) = try fixture.load(context: context, days: 11, until: fixture.day(1), cold: true)
+        #expect(other.transcriptParses == 3)
+    }
+
+    @Test
+    func `a report older than its cache reads only what changed since`() throws {
+        let fixture = try Fixture()
+        defer { fixture.env.cleanup() }
+        for index in 0..<4 {
+            _ = try fixture.write(path: "project/\(index).jsonl", day: fixture.now, id: "\(index)", input: 1)
+        }
+        _ = try fixture.load(context: .spendDashboard, days: 30)
+        let files = fixture.reportFiles(context: .spendDashboard)
+        let saved = files.map { try? Data(contentsOf: $0) }
+        _ = try fixture.write(path: "project/3.jsonl", day: fixture.now, id: "3", input: 20)
+        let (current, _) = try fixture.load(context: .spendDashboard, days: 30)
+
+        // The app quit after it saved the rows and before it saved the report.
+        for (file, data) in zip(files, saved) {
+            if let data { try data.write(to: file) } else { try? FileManager.default.removeItem(at: file) }
+        }
+        let (recovered, work) = try fixture.load(context: .spendDashboard, days: 30, cold: true)
+        #expect(recovered.data == current.data)
+        #expect(recovered.summary?.totalInputTokens == 23)
+        #expect(work.transcriptParses <= 1)
+    }
+
     struct Fixture {
         let env: CostUsageTestEnvironment
         let now: Date
@@ -278,8 +359,9 @@ struct CostUsageClaudeReportContextTests {
             self.options.calendar.date(byAdding: .day, value: offset, to: self.now)!
         }
 
+        /// The command line has no context.
         func load(
-            context: CostUsageReportContext,
+            context: CostUsageReportContext?,
             days: Int,
             until: Date? = nil,
             cold: Bool = false,
@@ -289,7 +371,7 @@ struct CostUsageClaudeReportContextTests {
                 CostUsageScanner.evictClaudeReportMemoForTesting(
                     provider: .claude,
                     cacheRoot: self.env.cacheRoot,
-                    reportContext: context)
+                    reportContext: context ?? .regular)
             }
             var options = self.options
             if let cacheRoot { options.cacheRoot = cacheRoot }
@@ -309,6 +391,20 @@ struct CostUsageClaudeReportContextTests {
             return (report, recorder.snapshot())
         }
 
+        func reportFiles(context: CostUsageReportContext) -> [URL] {
+            let cache = CostUsageClaudeCacheIO.cacheFileURL(
+                provider: .claude, cacheRoot: self.env.cacheRoot, reportContext: context)
+            let report = CostUsageClaudeReportMemo.reportMemoFileURL(
+                cacheFileURL: cache.standardizedFileURL.resolvingSymlinksInPath())
+            return [report, report.appendingPathExtension("metadata")]
+        }
+
+        func removeReport(context: CostUsageReportContext) throws {
+            for file in self.reportFiles(context: context) where FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
+        }
+
         func loadLegacy(days: Int, cacheRoot: URL? = nil) -> CostUsageDailyReport {
             var options = self.options
             if let cacheRoot { options.cacheRoot = cacheRoot }
@@ -320,13 +416,18 @@ struct CostUsageClaudeReportContextTests {
                 options: options)
         }
 
-        func expectColdOracle(_ report: CostUsageDailyReport, days: Int, until: Date? = nil) throws {
+        func expectColdOracle(
+            _ report: CostUsageDailyReport,
+            context: CostUsageReportContext? = .regular,
+            days: Int,
+            until: Date? = nil) throws
+        {
             let root = self.env.root.appendingPathComponent("oracle-\(UUID().uuidString)")
             let (oracle, _) = try self.load(context: .regular, days: days, until: until, cacheRoot: root)
             #expect(report.data == oracle.data)
             #expect(report.summary == oracle.summary)
             #expect(report.hourly == oracle.hourly)
-            #expect(report.quotaSlices == oracle.quotaSlices)
+            #expect(report.quotaSlices == (context == .spendDashboard ? [] : oracle.quotaSlices))
         }
 
         func write(path: String, day: Date, id: String, input: Int) throws -> URL {

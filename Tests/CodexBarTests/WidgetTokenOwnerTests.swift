@@ -172,7 +172,7 @@ struct WidgetTokenOwnerTests {
             loginMethod: "Pro",
             rawText: nil)
         let snapshots = [original, original.withAccountIdentity("verified-owner"), original].map {
-            ClaudeOAuthFetchStrategy._snapshotForTesting(from: $0).withAccountLabel(account.label, for: .claude)
+            ClaudeOAuthFetchStrategy.snapshot(from: $0).withAccountLabel(account.label, for: .claude)
         }
         var cloudNames: [[String]] = []
         var hookIDs: [String?] = []
@@ -196,6 +196,40 @@ struct WidgetTokenOwnerTests {
         let decoded = try JSONDecoder().decode(ProviderIdentitySnapshot.self, from: encoded[1])
         #expect(decoded.widgetAccountOwnerID == nil)
         #expect(snapshots[1].identity?.scoped(to: UsageProvider.codex).widgetAccountOwnerID == nil)
+    }
+
+    @Test
+    func `retired Antigravity accounts cannot publish cached or ambient quota as per account usage`() throws {
+        let (settings, store) = self.makeStore()
+        settings.setProviderEnabled(
+            provider: .antigravity,
+            metadata: AntigravityProviderDescriptor.descriptor.metadata,
+            enabled: true)
+        settings.accountWidgetsEnabled = true
+        let retired = ProviderTokenAccount(
+            id: UUID(), label: "Retired Google account", token: "synthetic-retired", addedAt: 0, lastUsed: nil)
+        let usage = try AntigravityStatusProbe.parseQuotaSummaryResponse(
+            Data(antigravityQuotaSummaryJSON().utf8)).toUsageSnapshot()
+        let oldUsage = usage.withAccountLabel("retired@example.test", for: .antigravity)
+        store.cacheTokenAccountSnapshot(
+            provider: .antigravity,
+            account: retired,
+            snapshot: oldUsage,
+            sourceLabel: "oauth")
+        store.snapshots[.antigravity] = usage
+        store.lastSourceLabels[.antigravity] = "cli"
+        store.widgetVerifiedTokenSnapshots[.antigravity] = [retired.id: WidgetVerifiedTokenSnapshot(
+            credentialScope: "synthetic-retired-scope",
+            widgetID: "antigravity/token:retired",
+            usage: .init(
+                provider: .antigravity,
+                updatedAt: self.measuredAt,
+                primary: oldUsage.primary,
+                secondary: oldUsage.secondary))]
+        let entries = store.makeWidgetAccountEntries(now: self.measuredAt)
+        #expect(entries.allSatisfy { $0.provider != .antigravity })
+        #expect(store.widgetVerifiedTokenSnapshots[.antigravity] == nil)
+        #expect(store.snapshot(for: .antigravity)?.identity?.accountEmail == nil)
     }
 
     @Test

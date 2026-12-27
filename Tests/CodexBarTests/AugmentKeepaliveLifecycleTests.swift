@@ -20,10 +20,10 @@ struct AugmentKeepaliveLifecycleTests {
         let request = Task { await keepalive.forceRefresh() }
         guard await fixture.waitFor(fixture.gate, keepalive: keepalive, requests: [request]) else { return }
         let prior = fixture.effects
-        let failures = keepalive._test_consecutiveFailures
+        let failures = keepalive.consecutiveFailures
         await fixture.stopAndDrain(keepalive, requests: [request])
         #expect(fixture.effects == prior)
-        #expect(keepalive._test_consecutiveFailures == failures)
+        #expect(keepalive.consecutiveFailures == failures)
     }
 
     @Test
@@ -44,7 +44,7 @@ struct AugmentKeepaliveLifecycleTests {
         for _ in 0..<3 {
             await keepalive.performRefresh(forced: false)
         }
-        #expect(keepalive._test_consecutiveFailures == 3)
+        #expect(keepalive.consecutiveFailures == 3)
         #expect(fixture.effects.loginRequired == 0)
         keepalive.stop()
     }
@@ -54,10 +54,39 @@ struct AugmentKeepaliveLifecycleTests {
         let fixture = try Fixture(stage: .timer)
         let keepalive = fixture.makeKeepalive()
         keepalive.start()
-        #expect(keepalive._test_timerTask != nil)
+        #expect(keepalive.timerTask != nil)
         guard await fixture.waitFor(fixture.gate, keepalive: keepalive) else { return }
         await fixture.stopAndDrain(keepalive)
         #expect(fixture.effects == Effects())
+    }
+
+    @Test(arguments: [true, false])
+    func `idle ticks trust a healthy session and keep looking for a missing one`(hasSession: Bool) async throws {
+        let cookie = try #require(HTTPCookie(properties: [
+            .domain: "app.augmentcode.com", .path: "/", .name: "session", .value: "fixture-session-value",
+            .expires: Date().addingTimeInterval(24 * 60 * 60),
+        ]))
+        var ticks = 0
+        var imports = 0
+        let keepalive = AugmentSessionKeepalive(dependencies: AugmentKeepaliveDependencies(
+            importSession: { _ in
+                imports += 1
+                guard hasSession else { throw AugmentStatusProbeError.noSessionCookie }
+                return .init(cookies: [cookie], sourceLabel: "Synthetic browser")
+            },
+            send: { _ in throw URLError(.notConnectedToInternet) },
+            sleep: { _ in
+                ticks += 1
+                if ticks > 60 { throw CancellationError() }
+            },
+            storeCookies: { _ in },
+            cacheSession: { _ in },
+            openDashboard: {}))
+        keepalive.start()
+        await keepalive.timerTask?.value
+        keepalive.stop()
+        #expect(ticks == 61)
+        #expect(imports == (hasSession ? 1 : 60))
     }
 
     @Test
@@ -65,7 +94,7 @@ struct AugmentKeepaliveLifecycleTests {
         let fixture = try Fixture(stage: .transport)
         let keepalive = fixture.makeKeepalive()
         keepalive.start()
-        await fixture.timerGate.open()
+        fixture.timerGate.open()
         guard await fixture.waitFor(fixture.gate, keepalive: keepalive) else { return }
         let prior = fixture.effects
         await fixture.stopAndDrain(keepalive)
@@ -86,13 +115,13 @@ struct AugmentKeepaliveLifecycleTests {
             return
         }
         let prior = fixture.effects
-        await fixture.gate.open()
+        fixture.gate.open()
         await old.value
         #expect(fixture.effects == prior)
-        #expect(keepalive._test_isRefreshing)
-        await fixture.replacementGate.open()
+        #expect(keepalive.isRefreshing)
+        fixture.replacementGate.open()
         await replacement.value
-        #expect(!keepalive._test_isRefreshing)
+        #expect(!keepalive.isRefreshing)
         #expect(fixture.effects.pings == 2)
         #expect(fixture.effects.writes == 1)
         #expect(fixture.effects.cached == 1)
@@ -113,11 +142,11 @@ struct AugmentKeepaliveLifecycleTests {
         }
         let prior = fixture.effects
         first.cancel()
-        await fixture.gate.open()
+        fixture.gate.open()
         await first.value
         #expect(fixture.effects == prior)
-        #expect(keepalive._test_isRefreshing)
-        await fixture.replacementGate.open()
+        #expect(keepalive.isRefreshing)
+        fixture.replacementGate.open()
         await second.value
         #expect(fixture.effects.writes == 1)
         await keepalive.forceRefresh()
@@ -167,9 +196,9 @@ struct AugmentKeepaliveLifecycleTests {
     @MainActor
     private final class Fixture {
         let stage: Stage
-        let gate = Gate()
-        let replacementGate = Gate()
-        let timerGate = Gate()
+        let gate = TestGate()
+        let replacementGate = TestGate()
+        let timerGate = TestGate()
         let session: AugmentCookieImporter.SessionInfo
         var holdReplacement = false
         var effects = Effects()
@@ -193,9 +222,9 @@ struct AugmentKeepaliveLifecycleTests {
                     self.effects.pings += 1
                     if self.stage == .networkFailure { throw URLError(.notConnectedToInternet) }
                     if self.effects.pings == 1, self.stage == .transport || self.stage == .unauthorizedTransport {
-                        await self.gate.pause()
+                        await self.gate.wait()
                     } else if self.holdReplacement, self.effects.pings == 2 {
-                        await self.replacementGate.pause()
+                        await self.replacementGate.wait()
                     }
                     let expired = [.unauthorizedTransport, .recoveryDelay, .loginRequired]
                         .contains(self.stage)
@@ -208,15 +237,15 @@ struct AugmentKeepaliveLifecycleTests {
                 },
                 sleep: { duration in
                     if duration == .seconds(60) {
-                        await (self.stage == .timer ? self.gate : self.timerGate).pause()
+                        await (self.stage == .timer ? self.gate : self.timerGate).wait()
                     } else if duration == .seconds(1), self.stage == .browserDelay {
-                        await self.gate.pause()
+                        await self.gate.wait()
                     } else if duration == .seconds(5), self.stage == .recoveryDelay {
-                        await self.gate.pause()
+                        await self.gate.wait()
                     }
                 },
                 storeCookies: { _ in
-                    if self.stage == .persistence { await self.gate.pause() }
+                    if self.stage == .persistence { await self.gate.wait() }
                     if !Task.isCancelled { self.effects.writes += 1 }
                 },
                 cacheSession: { _ in self.effects.cached += 1 },
@@ -229,12 +258,13 @@ struct AugmentKeepaliveLifecycleTests {
         }
 
         func waitFor(
-            _ gate: Gate,
+            _ gate: TestGate,
             keepalive: AugmentSessionKeepalive,
-            requests: [Task<Void, Never>] = []) async -> Bool
+            requests: [Task<Void, Never>] = [],
+            sourceLocation: SourceLocation = #_sourceLocation) async -> Bool
         {
-            guard await gate.waitUntilEntered() else {
-                Issue.record("Keepalive did not reach its controlled suspension")
+            guard await pollUntil({ gate.isWaiting }) else {
+                Issue.record("Keepalive did not reach its controlled suspension", sourceLocation: sourceLocation)
                 await self.stopAndDrain(keepalive, requests: requests)
                 return false
             }
@@ -242,44 +272,16 @@ struct AugmentKeepaliveLifecycleTests {
         }
 
         func stopAndDrain(_ keepalive: AugmentSessionKeepalive, requests: [Task<Void, Never>] = []) async {
-            let timer = keepalive._test_timerTask
+            let timer = keepalive.timerTask
             keepalive.stop()
-            await self.gate.open()
-            await self.replacementGate.open()
-            await self.timerGate.open()
+            self.gate.open()
+            self.replacementGate.open()
+            self.timerGate.open()
             for request in requests {
                 await request.value
             }
             await timer?.value
             keepalive.stop()
-        }
-    }
-
-    private actor Gate {
-        private var entered = false
-        private var isOpen = false
-        private var waiters: [CheckedContinuation<Void, Never>] = []
-
-        func pause() async {
-            self.entered = true
-            if self.isOpen { return }
-            await withCheckedContinuation { self.waiters.append($0) }
-        }
-
-        func open() {
-            self.isOpen = true
-            let waiters = self.waiters
-            self.waiters.removeAll()
-            waiters.forEach { $0.resume() }
-        }
-
-        func waitUntilEntered() async -> Bool {
-            // Other suites can hold MainActor during synchronous source audits.
-            let deadline = ContinuousClock.now + .seconds(30)
-            while !self.entered, ContinuousClock.now < deadline {
-                do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
-            }
-            return self.entered
         }
     }
 }

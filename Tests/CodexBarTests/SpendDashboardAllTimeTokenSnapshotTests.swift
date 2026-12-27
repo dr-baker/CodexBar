@@ -104,18 +104,12 @@ struct SpendDashboardAllTimeTokenSnapshotTests {
     }
 
     private static func store(provider: UsageProvider) -> (SettingsStore, UsageStore) {
-        let settings = testSettingsStore(suiteName: "SpendDashboardAllTimeTokenSnapshotTests-\(provider.rawValue)")
-        settings.costUsageEnabled = true
-        for candidate in UsageProvider.allCases {
-            guard let metadata = ProviderRegistry.shared.metadata[candidate] else { continue }
-            settings.setProviderEnabled(provider: candidate, metadata: metadata, enabled: candidate == provider)
-        }
-        let store = UsageStore(
-            fetcher: UsageFetcher(environment: [:]),
-            browserDetection: BrowserDetection(cacheTTL: 0),
-            settings: settings,
-            startupBehavior: .testing,
-            environmentBase: [:])
+        let settings = SpendDashboardTestStore.settings(
+            suiteName: "SpendDashboardAllTimeTokenSnapshotTests-\(provider.rawValue)",
+            provider: provider)
+        let store = SpendDashboardTestStore.make(settings: settings)
+        // Other tests write Cursor's shared cookie cache at the same time, which would discard the snapshot.
+        store._test_cursorCostCredentialFingerprintOverride = { "test" }
         return (settings, store)
     }
 

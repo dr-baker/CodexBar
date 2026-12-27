@@ -7,7 +7,6 @@ extension OpenAIDashboardFetcher {
         let webView: WKWebView
         let apiData: DashboardAPIData?
         let verifiedSignedInEmail: String?
-        let subscriptionResult: OpenAISubscriptionFetchResult
         let previousSnapshot: OpenAIDashboardSnapshot?
         let deadline: Date
         let startedAt: Date
@@ -21,7 +20,6 @@ extension OpenAIDashboardFetcher {
         let cloudflareInterstitial: Bool
         let href: String?
         let signedInEmail: String?
-        let authStatus: String?
         let creditsHeaderPresent: Bool
         let creditsHeaderInViewport: Bool
         let didScrollToCredits: Bool
@@ -29,6 +27,14 @@ extension OpenAIDashboardFetcher {
         let usageBreakdownReady: Bool
         let hasCodeReviewSignal: Bool
         let hasDashboardSignal: Bool
+
+        var shouldReloadUsageRoute: Bool {
+            OpenAIDashboardFetcher.shouldReloadUsageRoute(
+                href: self.href,
+                loginRequired: self.loginRequired,
+                workspacePicker: self.workspacePicker,
+                cloudflareInterstitial: self.cloudflareInterstitial)
+        }
     }
 
     func collectPageSnapshot(_ context: PageScrapeContext) async throws -> OpenAIDashboardSnapshot {
@@ -74,12 +80,7 @@ extension OpenAIDashboardFetcher {
                 debugDumpHTML: context.debugDumpHTML,
                 logger: log)
 
-            if Self.shouldReloadUsageRoute(
-                href: probe.href,
-                loginRequired: probe.loginRequired,
-                workspacePicker: probe.workspacePicker,
-                cloudflareInterstitial: probe.cloudflareInterstitial)
-            {
+            if probe.shouldReloadUsageRoute {
                 _ = webView.load(Self.usageURLRequest(url: self.usageURL))
                 try await Self.sleepForDashboardPoll(.milliseconds(500))
                 continue
@@ -143,20 +144,16 @@ extension OpenAIDashboardFetcher {
                 apiData: apiData,
                 verifiedSignedInEmail: verifiedSignedInEmail,
                 pageSignedInEmail: scrape.signedInEmail,
-                subscriptionResult: context.subscriptionResult,
                 previous: context.previousSnapshot)
             {
                 log("usage api snapshot returned without unverified page data")
                 return snapshot
             }
             lastBody = scrape.bodyText ?? lastBody
-            let dashboardData = Self.parseDashboardScrape(
-                scrape,
-                apiData: apiData,
-                verifiedSignedInEmail: verifiedSignedInEmail)
+            let dashboardData = Self.parseDashboardScrape(scrape, apiData: apiData)
 
             if Self.updateAndShouldWaitForUsageBreakdownRecovery(
-                usageBreakdown: dashboardData.usageBreakdown,
+                usageBreakdown: scrape.usageBreakdown,
                 error: scrape.usageBreakdownError,
                 firstSeenAt: &usageBreakdownErrorFirstSeenAt,
                 lastError: &lastUsageBreakdownError,
@@ -168,7 +165,7 @@ extension OpenAIDashboardFetcher {
 
             // Placeholder rows can make rowCount > 0 before real credit rows hydrate; keep the
             // pre-extract grace keyed on parsed events like the pre-refactor loop did.
-            if dashboardData.events.isEmpty,
+            if dashboardData.snapshot.creditEvents.isEmpty,
                Self.shouldWaitForCreditsHistory(
                    probe: probe,
                    anyDashboardSignalAt: anyDashboardSignalAt,
@@ -178,84 +175,36 @@ extension OpenAIDashboardFetcher {
                 continue
             }
 
-            if dashboardData.hasReturnableData,
-               dashboardData.hasDashboardPageSignal || apiHasReturnableData
-            {
+            if dashboardData.hasReturnableData {
                 if let purchaseURL = scrape.creditsPurchaseURL {
                     log("credits purchase url: \(purchaseURL)")
                 }
                 return Self.makePageSnapshot(
-                    scrape: scrape,
                     dashboardData: dashboardData,
-                    subscriptionResult: context.subscriptionResult,
                     previousSnapshot: context.previousSnapshot)
             }
 
             try await Self.sleepForDashboardPoll(.milliseconds(500))
         }
 
-        return try await self.finishPageSnapshot(context, lastBody: lastBody, lastError: lastUsageBreakdownError)
-    }
-
-    private func finishPageSnapshot(
-        _ context: PageScrapeContext, lastBody: String?, lastError: String?) async throws -> OpenAIDashboardSnapshot
-    {
-        let apiData = context.apiData
-        let verifiedSignedInEmail = context.verifiedSignedInEmail
-        let log = context.log
         if let apiData, apiData.hasUsageData, let verifiedSignedInEmail {
             log("usage api snapshot returned after WebView deadline")
             return Self.snapshotByMergingAPI(
                 apiData: apiData,
                 verifiedEmail: verifiedSignedInEmail,
-                subscriptionResult: context.subscriptionResult,
                 previous: context.previousSnapshot)
         }
 
-        throw FetchError.noDashboardData(body: lastError ?? lastBody ?? "")
+        throw FetchError.noDashboardData(body: lastUsageBreakdownError ?? lastBody ?? "")
     }
 
     nonisolated static func makePageSnapshot(
-        scrape: ScrapeResult,
         dashboardData: DashboardScrapeData,
-        subscriptionResult: OpenAISubscriptionFetchResult,
         previousSnapshot: OpenAIDashboardSnapshot?) -> OpenAIDashboardSnapshot
     {
         self.fillingMissingPageFields(
-            self.makeDashboardSnapshot(.init(
-                accountID: dashboardData.accountID,
-                signedInEmail: dashboardData.signedInEmail,
-                scrape: scrape,
-                codeReview: dashboardData.codeReview,
-                codeReviewLimit: dashboardData.codeReviewLimit,
-                events: dashboardData.events,
-                breakdown: dashboardData.breakdown,
-                usageBreakdown: dashboardData.usageBreakdown,
-                rateLimits: dashboardData.rateLimits,
-                extraRateWindows: dashboardData.extraRateWindows,
-                creditsRemaining: dashboardData.creditsRemaining,
-                creditsAvailable: dashboardData.creditsAvailable,
-                balanceIsWorkspace: dashboardData.balanceIsWorkspace,
-                codexCreditLimit: dashboardData.codexCreditLimit,
-                accountPlan: dashboardData.accountPlan,
-                subscription: subscriptionResult.metadata)),
-            from: previousSnapshot,
-            subscriptionResult: subscriptionResult)
-    }
-
-    nonisolated static func shouldWaitForCreditsHistory(
-        probe: ReadinessProbe,
-        anyDashboardSignalAt: Date?,
-        creditsHeaderVisibleAt: Date?,
-        now: Date = Date()) -> Bool
-    {
-        self.shouldWaitForCreditsHistory(.init(
-            now: now,
-            anyDashboardSignalAt: anyDashboardSignalAt,
-            creditsHeaderVisibleAt: creditsHeaderVisibleAt,
-            creditsHeaderPresent: probe.creditsHeaderPresent,
-            creditsHeaderInViewport: probe.creditsHeaderInViewport,
-            didScrollToCredits: probe.didScrollToCredits))
+            dashboardData.snapshot.withSubscriptionMetadata(nil, updatedAt: Date()),
+            from: previousSnapshot)
     }
 
     nonisolated static func updateAndShouldWaitForUsageBreakdownRecovery(
@@ -265,17 +214,17 @@ extension OpenAIDashboardFetcher {
         lastError: inout String?,
         logger: (String) -> Void) -> Bool
     {
-        updateUsageBreakdownErrorState(
-            usageBreakdown: usageBreakdown,
-            error: error,
-            firstSeenAt: &firstSeenAt,
-            lastError: &lastError,
-            logger: logger)
-
-        guard usageBreakdown.isEmpty, let error, !error.isEmpty else { return false }
-        return Self.shouldWaitForUsageBreakdownRecovery(.init(
-            now: Date(),
-            errorFirstSeenAt: firstSeenAt))
+        guard usageBreakdown.isEmpty, let error, !error.isEmpty else {
+            firstSeenAt = nil
+            return false
+        }
+        let errorFirstSeenAt = firstSeenAt ?? Date()
+        firstSeenAt = errorFirstSeenAt
+        if error != lastError {
+            lastError = error
+            logger("usage breakdown error: \(error)")
+        }
+        return Self.shouldWaitForUsageBreakdownRecovery(errorFirstSeenAt: errorFirstSeenAt)
     }
 }
 #endif

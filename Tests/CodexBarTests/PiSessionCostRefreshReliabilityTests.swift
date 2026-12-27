@@ -69,12 +69,7 @@ struct PiSessionCostRefreshReliabilityTests {
         #expect(original.report.summary?.totalTokens == 10)
 
         let unchangedAt = day.addingTimeInterval(60)
-        let reportRebuilt: @Sendable () -> Void = {
-            Issue.record("An unchanged inventory must reuse its validated daily totals")
-        }
-        let unchanged = try PiSessionCostScanner.$aggregateRebuildObserverForTesting.withValue(reportRebuilt) {
-            try self.scan(day, now: unchangedAt, options: options)
-        }
+        let unchanged = try self.scan(day, now: unchangedAt, options: options)
         #expect(unchanged.isComplete)
         #expect(unchanged.lastScanAt == unchangedAt)
         #expect(unchanged.report.data == original.report.data)

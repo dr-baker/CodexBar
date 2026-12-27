@@ -1,24 +1,6 @@
 import Foundation
 
 enum DarwinProcessEnumerator {
-    /// Keep this predicate a superset of every executable path that
-    /// `AntigravityStatusProbe.antigravityProcessKind` can classify. The Darwin
-    /// process scan uses it before requesting the more privacy-sensitive argv.
-    static func isAntigravityCandidatePath(_ executablePath: String) -> Bool {
-        let lowercasedPath = executablePath.lowercased()
-        if lowercasedPath.contains("antigravity") {
-            return true
-        }
-
-        var basename = URL(fileURLWithPath: lowercasedPath).lastPathComponent
-        if basename.hasSuffix(".exe") {
-            basename.removeLast(4)
-        }
-        return basename.hasPrefix("language_server") ||
-            basename.hasPrefix("language-server") ||
-            ["agy", "antigravity-cli", "antigravity_cli", "node", "bun"].contains(basename)
-    }
-
     /// Returns the original argv from a `KERN_PROCARGS2` payload. Keeping the
     /// boundaries matters for flags whose values contain whitespace.
     static func parseProcArgs2Arguments(_ data: Data) -> [String]? {
@@ -131,23 +113,11 @@ extension DarwinProcessEnumerator {
         self.procArgs2Data(pid: pid).flatMap(self.parseProcArgs2Arguments)
     }
 
-    static func argumentsWithPiSelectorEnvironment(pid: Int32) -> (
-        arguments: [String], piSelectorEnvironment: [String: String]?)?
-    {
-        guard let data = self.procArgs2Data(pid: pid),
-              let layout = self.parseProcArgs2Layout(data)
-        else { return nil }
-        let environment = AgentPSOutputParser.piDialect(arguments: layout.arguments) == nil
-            ? nil
-            : self.parseProcArgs2Environment(data)
-        return (layout.arguments, environment)
-    }
-
     static func environment(pid: Int32, names: Set<String>) -> [String: String]? {
         self.procArgs2Data(pid: pid).flatMap { self.parseProcArgs2Environment($0, names: names) }
     }
 
-    private static func procArgs2Data(pid: Int32) -> Data? {
+    static func procArgs2Data(pid: Int32) -> Data? {
         var mib = [CTL_KERN, KERN_PROCARGS2, pid]
         var byteCount = 0
         guard sysctl(&mib, u_int(mib.count), nil, &byteCount, nil, 0) == 0,
@@ -164,10 +134,6 @@ extension DarwinProcessEnumerator {
             data.removeSubrange(byteCount..<data.count)
         }
         return data
-    }
-
-    static func commandLine(pid: Int32) -> String? {
-        self.arguments(pid: pid)?.joined(separator: " ")
     }
 
     static func currentWorkingDirectory(pid: Int32) -> String? {
@@ -204,28 +170,6 @@ extension DarwinProcessEnumerator {
         guard actualBytes > 0 else { return [] }
 
         return Array(descriptors.prefix(Int(actualBytes) / descriptorStride))
-    }
-
-    static func listeningTCPPorts(pid: Int32) -> [Int] {
-        var ports: Set<Int> = []
-        for descriptor in self.fileDescriptors(pid: pid)
-            where descriptor.proc_fdtype == PROX_FDTYPE_SOCKET
-        {
-            var info = socket_fdinfo()
-            let byteCount = proc_pidfdinfo(
-                pid,
-                descriptor.proc_fd,
-                PROC_PIDFDSOCKETINFO,
-                &info,
-                Int32(MemoryLayout<socket_fdinfo>.size))
-            guard byteCount == MemoryLayout<socket_fdinfo>.size,
-                  info.psi.soi_kind == SOCKINFO_TCP,
-                  info.psi.soi_proto.pri_tcp.tcpsi_state == TSI_S_LISTEN
-            else { continue }
-            let networkPort = UInt16(truncatingIfNeeded: info.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport)
-            ports.insert(Int(UInt16(bigEndian: networkPort)))
-        }
-        return ports.sorted()
     }
 }
 #endif

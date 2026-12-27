@@ -12,7 +12,7 @@ final class InMemoryUserDefaults: UserDefaults, @unchecked Sendable {
 
     init(values: [String: Any] = [:]) {
         self.values = values
-        super.init(suiteName: UserDefaults.testDomain(UUID().uuidString))!
+        super.init(suiteName: nil)!
     }
 
     override func object(forKey defaultName: String) -> Any? {
@@ -85,6 +85,10 @@ final class InMemoryUserDefaults: UserDefaults, @unchecked Sendable {
 
     override func set(_ url: URL?, forKey defaultName: String) {
         self.set(url as Any?, forKey: defaultName)
+    }
+
+    override func synchronize() -> Bool {
+        true
     }
 
     override func dictionaryRepresentation() -> [String: Any] {
@@ -174,48 +178,15 @@ final class InMemoryCopilotTokenStore: CopilotTokenStoring, @unchecked Sendable 
 
 final class InMemoryTokenAccountStore: ProviderTokenAccountStoring, @unchecked Sendable {
     var accounts: [UsageProvider: ProviderTokenAccountData] = [:]
-    private let fileURL: URL
-
-    init(fileURL: URL = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "token-accounts-\(UUID().uuidString).json"))
-    {
-        self.fileURL = fileURL
-    }
 
     func loadAccounts() throws -> [UsageProvider: ProviderTokenAccountData] {
         self.accounts
-    }
-
-    func storeAccounts(_ accounts: [UsageProvider: ProviderTokenAccountData]) throws {
-        self.accounts = accounts
-    }
-
-    func ensureFileExists() throws -> URL {
-        self.fileURL
     }
 }
 
 private let testConfigStoreProcessRoot = FileManager.default.temporaryDirectory
     .appendingPathComponent("codexbar-tests", isDirectory: true)
     .appendingPathComponent(UUID().uuidString, isDirectory: true)
-
-extension UserDefaults {
-    // macOS treats an absolute suite name as a plist path without the extension.
-    // This is undocumented. Keep it in tests, since clearing a named domain still
-    // leaves an empty plist in ~/Library/Preferences.
-    static func testDomain(_ name: String) -> String {
-        let component = name.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
-        return testConfigStoreProcessRoot.appendingPathComponent("defaults-\(component)").path
-    }
-
-    convenience init?(testSuite name: String) {
-        self.init(suiteName: UserDefaults.testDomain(name))
-    }
-
-    func removeTestDomain(forName name: String) {
-        self.removePersistentDomain(forName: UserDefaults.testDomain(name))
-    }
-}
 
 func testConfigStore(suiteName: String, reset: Bool = true) -> CodexBarConfigStore {
     let sanitized = suiteName.replacingOccurrences(of: "/", with: "-")
@@ -250,10 +221,7 @@ func testSettingsStore(
     prepareDefaults: ((UserDefaults) -> Void)? = nil) -> SettingsStore
 {
     let isolatedSuiteName = "\(suiteName)-\(UUID().uuidString)"
-    guard let defaults = userDefaults ?? UserDefaults(testSuite: isolatedSuiteName) else {
-        preconditionFailure("Could not create test defaults suite")
-    }
-    defaults.removeTestDomain(forName: isolatedSuiteName)
+    let defaults = userDefaults ?? InMemoryUserDefaults()
     prepareDefaults?(defaults)
     let configStore = testConfigStore(suiteName: isolatedSuiteName)
     if let config {
@@ -263,8 +231,22 @@ func testSettingsStore(
             preconditionFailure("Could not save test config: \(error)")
         }
     }
-    return SettingsStore(
+    return testSettingsStore(
         userDefaults: defaults,
+        configStore: configStore,
+        tokenAccountStore: tokenAccountStore,
+        keychainAccessPolicy: keychainAccessPolicy)
+}
+
+@MainActor
+func testSettingsStore(
+    userDefaults: UserDefaults,
+    configStore: CodexBarConfigStore,
+    tokenAccountStore: any ProviderTokenAccountStoring = InMemoryTokenAccountStore(),
+    keychainAccessPolicy: SettingsStoreKeychainAccessPolicy = .defaultPolicy) -> SettingsStore
+{
+    SettingsStore(
+        userDefaults: userDefaults,
         configStore: configStore,
         zaiTokenStore: NoopZaiTokenStore(),
         syntheticTokenStore: NoopSyntheticTokenStore(),
@@ -281,6 +263,21 @@ func testSettingsStore(
         copilotTokenStore: InMemoryCopilotTokenStore(),
         tokenAccountStore: tokenAccountStore,
         keychainAccessPolicy: keychainAccessPolicy)
+}
+
+@MainActor
+func testUsageStore(
+    settings: SettingsStore,
+    fetcherEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+    startupBehavior: UsageStore.StartupBehavior = .testing,
+    environmentBase: [String: String] = ProcessInfo.processInfo.environment) -> UsageStore
+{
+    UsageStore(
+        fetcher: UsageFetcher(environment: fetcherEnvironment),
+        browserDetection: BrowserDetection(cacheTTL: 0),
+        settings: settings,
+        startupBehavior: startupBehavior,
+        environmentBase: environmentBase)
 }
 
 /// Arrange provider selection without persisting every already-correct entry. Actions under test use the setter

@@ -11,8 +11,9 @@ enum MenuBarMetricWindowResolver {
         now: Date = Date())
         -> RateWindow?
     {
-        guard let snapshot else { return nil }
+        guard let original = snapshot else { return nil }
         let presentation = ProviderDescriptorRegistry.descriptor(for: provider).presentation
+        let snapshot = presentation.quotaSnapshot(original)
         let metric = preference.providerMetric
         switch presentation.menuBarWindow(context: ProviderMenuBarWindowContext(
             metric: metric,
@@ -38,6 +39,9 @@ enum MenuBarMetricWindowResolver {
         case .extraUsage:
             return snapshot.providerCost?.spendLimitWindow
         case .primary, .secondary, .tertiary:
+            if preference == .tertiary, original.tertiary == nil, let projected = snapshot.tertiary {
+                return projected
+            }
             return ProviderUsagePresentation.window(
                 in: snapshot,
                 following: presentation.requestedMenuBarLaneOrder(for: metric))
@@ -79,21 +83,6 @@ enum MenuBarMetricWindowResolver {
     }
 
     private static let antigravityQuotaSummaryWindowIDPrefix = "antigravity-quota-summary-"
-    /// Picks the binding supported quota-summary lane for the exhausted-first opt-in.
-    static func antigravityQuotaSummaryRankingWindow(
-        snapshot: UsageSnapshot,
-        now: Date)
-        -> RateWindow?
-    {
-        self.rateWindow(
-            preference: .automatic,
-            provider: .antigravity,
-            snapshot: snapshot,
-            supportsAverage: false,
-            antigravityPrioritizeExhaustedQuotas: true,
-            now: now)
-    }
-
     /// True only when every fully understood quota family has an exhausted binding lane.
     /// Any incomplete or unfamiliar summary row fails open so automatic provider rotation
     /// does not hide quota that CodexBar cannot classify safely.
@@ -130,7 +119,29 @@ enum MenuBarMetricWindowResolver {
     }
 
     private static func antigravityQuotaFamily(for row: NamedRateWindow) -> String? {
-        let suffix = row.id.dropFirst(Self.antigravityQuotaSummaryWindowIDPrefix.count)
+        self.antigravityQuotaFamily(id: row.id, minutes: row.window.windowMinutes)
+    }
+
+    /// A saved family can outlive either bucket. Never borrow the missing lane from another family.
+    static func antigravityIconWindows(snapshot: UsageSnapshot, selectedID: String) -> ProviderUsageWindowPair {
+        let rows = self.antigravityQuotaSummaryRows(snapshot: snapshot)
+        let family = self.antigravityQuotaFamily(id: selectedID, minutes: 300)
+            ?? self.antigravityQuotaFamily(id: selectedID, minutes: 10080)
+
+        func window(minutes: Int) -> RateWindow? {
+            let matches = rows.filter { $0.window.windowMinutes == minutes }
+            let row = matches.first { $0.id == selectedID } ?? matches.first {
+                family != nil && self.antigravityQuotaFamily(for: $0) == family
+            }
+            guard let row, row.usageKnown, row.window.usedPercent.isFinite else { return nil }
+            return row.window.measured
+        }
+
+        return ProviderUsageWindowPair(primary: window(minutes: 300), secondary: window(minutes: 10080))
+    }
+
+    private static func antigravityQuotaFamily(id: String, minutes: Int?) -> String? {
+        let suffix = id.dropFirst(Self.antigravityQuotaSummaryWindowIDPrefix.count)
         var normalizedSuffix = suffix
             .lowercased()
             .replacingOccurrences(of: "_", with: "-")
@@ -138,7 +149,7 @@ enum MenuBarMetricWindowResolver {
             normalizedSuffix.removeLast(" limit".count)
         }
         let cadenceSuffixes: [String]
-        switch row.window.windowMinutes {
+        switch minutes {
         case 300:
             cadenceSuffixes = ["-session", "-5h", "-5-hour", "-five hour", "-five-hour"]
         case 10080:

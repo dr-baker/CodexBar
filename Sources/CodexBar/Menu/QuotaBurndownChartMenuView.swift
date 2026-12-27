@@ -15,22 +15,34 @@ struct QuotaBurndownChartMenuView: View {
     private let width: CGFloat
     private let color: Color
 
-    @State private var selectedSeriesID: String?
+    @State private var tab: PlanUsageChartTab
 
     init(
         provider: UsageProvider,
         histories: [PlanUtilizationSeriesHistory],
+        snapshot: UsageSnapshot? = nil,
         width: CGFloat,
-        referenceDate: Date = Date())
+        referenceDate: Date = Date(),
+        tab: PlanUsageChartTab = .init())
     {
-        self.series = PlanUtilizationHistoryChartMenuView.visibleSeries(
-            histories: histories, provider: provider, snapshot: nil).compactMap { series in
+        self._tab = State(initialValue: tab)
+        // Provider-specific by design: Antigravity reports same-reset corrections as large as 2.27 percentage points.
+        let usageDecreaseTolerance: Double = provider == .antigravity ? 2.5 : 0
+        // Cadence-less pool observations cannot render a burndown curve.
+        let usesObservations = provider == .antigravity && UsageStore.antigravityHistoryUsesObservations(
+            snapshot: snapshot, histories: histories)
+        let visible = usesObservations
+            ? []
+            : PlanUtilizationHistoryChartMenuView.visibleSeries(
+                histories: histories, provider: provider, snapshot: nil)
+        self.series = visible.compactMap { series in
             let history = series.history
-            guard [.session, .weekly, .monthly, .opus].contains(history.name),
-                  let latest = history.entries.last,
-                  let reset = latest.resetsAt,
-                  latest.capturedAt <= referenceDate,
-                  reset > referenceDate
+            guard [.session, .weekly, .monthly, .opus, .antigravityClaudeGPTSession, .antigravityClaudeGPTWeekly]
+                .contains(history.name),
+                let latest = history.entries.last,
+                let reset = latest.resetsAt,
+                latest.capturedAt <= referenceDate,
+                reset > referenceDate
             else { return nil }
             let window = ProviderDescriptorRegistry.descriptor(for: provider).pace.resolvedResetWindowForPace(
                 RateWindow(
@@ -38,7 +50,11 @@ struct QuotaBurndownChartMenuView: View {
                     windowMinutes: history.windowMinutes,
                     resetsAt: reset,
                     resetDescription: nil))
-            guard let model = QuotaBurndownModel(history: history, window: window, now: latest.capturedAt)
+            guard let model = QuotaBurndownModel(
+                history: history,
+                window: window,
+                now: latest.capturedAt,
+                usageDecreaseTolerance: usageDecreaseTolerance)
             else { return nil }
             return Series(
                 id: series.id,
@@ -54,13 +70,13 @@ struct QuotaBurndownChartMenuView: View {
     }
 
     var body: some View {
-        let selected = self.series.first(where: { $0.id == self.selectedSeriesID }) ?? self.series.first
+        let selected = self.tab.selected(in: self.series)
 
         VStack(alignment: .leading, spacing: 10) {
             if self.series.count > 1 {
                 Picker(selection: Binding(
                     get: { selected?.id ?? "" },
-                    set: { self.selectedSeriesID = $0 }))
+                    set: { self.tab.select($0) }))
                 {
                     ForEach(self.series) { series in
                         Text(series.title).tag(series.id)
@@ -70,6 +86,7 @@ struct QuotaBurndownChartMenuView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
+                .controlSize(self.series.count > 3 ? .small : .regular)
             }
 
             if let selected {

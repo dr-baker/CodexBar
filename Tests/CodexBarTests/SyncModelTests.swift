@@ -1,3 +1,4 @@
+import CloudKit
 import CodexBarCore
 import Foundation
 import Testing
@@ -163,12 +164,6 @@ struct SyncModelTests {
 
         let later = SyncConflictValue(value: "later", editCount: 3, modifiedAt: Date(timeIntervalSince1970: 30))
         #expect(SyncConflictResolver.winner(local: older, server: later).value == "later")
-    }
-
-    @Test
-    func `newer schema version requires an app update`() {
-        #expect(CodexBarSyncSchema.canApply(1))
-        #expect(!CodexBarSyncSchema.canApply(2))
     }
 
     @Test
@@ -432,7 +427,7 @@ struct SyncModelTests {
         #expect(decoded.usage.updatedAt == decoded.fetchedAt)
     }
 
-    private static func claudeSnapshot(accountID: String, email: String) -> AccountSnapshotSyncPayload {
+    fileprivate static func claudeSnapshot(accountID: String, email: String) -> AccountSnapshotSyncPayload {
         self.snapshot(
             provider: .claude,
             loginMethod: ClaudeSwapAccountProjection.sourceLabel,
@@ -464,8 +459,6 @@ struct SyncModelTests {
             usage: usage)
     }
 }
-
-import CloudKit
 
 struct CloudSyncRecordRebaseTests {
     @Test
@@ -503,14 +496,14 @@ struct CloudSyncSnapshotMigrationDeleteRetryTests {
         }
 
         let failures: [CKRecord.ID: CKError] = [
-            recordID("unknown"): Self.cloudKitError(.unknownItem),
-            recordID("denied"): Self.cloudKitError(.permissionFailure),
-            recordID("unauth"): Self.cloudKitError(.notAuthenticated),
-            recordID("invalid"): Self.cloudKitError(.invalidArguments),
-            recordID("network"): Self.cloudKitError(.networkFailure),
-            recordID("quota"): Self.cloudKitError(.quotaExceeded, retryAfter: 30),
-            recordID("lost"): Self.cloudKitError(.serverResponseLost),
-            recordID("temp"): Self.cloudKitError(.accountTemporarilyUnavailable),
+            recordID("unknown"): cloudKitError(.unknownItem),
+            recordID("denied"): cloudKitError(.permissionFailure),
+            recordID("unauth"): cloudKitError(.notAuthenticated),
+            recordID("invalid"): cloudKitError(.invalidArguments),
+            recordID("network"): cloudKitError(.networkFailure),
+            recordID("quota"): cloudKitError(.quotaExceeded, retryAfter: 30),
+            recordID("lost"): cloudKitError(.serverResponseLost),
+            recordID("temp"): cloudKitError(.accountTemporarilyUnavailable),
         ]
 
         let retryable = Set(CloudSyncSnapshotMigration.retryableFailedDeletes(failures).map(\.recordName))
@@ -518,12 +511,12 @@ struct CloudSyncSnapshotMigrationDeleteRetryTests {
 
         #expect(retryable == ["network", "quota", "lost", "temp"])
         #expect(reported == [.permissionFailure, .notAuthenticated, .invalidArguments])
-        #expect(CloudSyncSnapshotMigration.retryDelay(for: Self.cloudKitError(.unknownItem)) == nil)
-        #expect(CloudSyncSnapshotMigration.retryDelay(for: Self.cloudKitError(.networkFailure)) == 1)
-        #expect(CloudSyncSnapshotMigration.retryDelay(for: Self.cloudKitError(.quotaExceeded, retryAfter: 30)) == 30)
-        #expect(CloudSyncSnapshotMigration.retryDelay(for: Self.cloudKitError(.serverResponseLost)) == 1)
-        #expect(CloudSyncSnapshotMigration.retryDelay(for: Self.cloudKitError(.accountTemporarilyUnavailable)) == 1)
-        #expect(CloudSyncSnapshotMigration.retryDelay(for: Self.cloudKitError(.permissionFailure)) == nil)
+        #expect(CloudSyncSnapshotMigration.retryDelay(for: cloudKitError(.unknownItem)) == nil)
+        #expect(CloudSyncSnapshotMigration.retryDelay(for: cloudKitError(.networkFailure)) == 1)
+        #expect(CloudSyncSnapshotMigration.retryDelay(for: cloudKitError(.quotaExceeded, retryAfter: 30)) == 30)
+        #expect(CloudSyncSnapshotMigration.retryDelay(for: cloudKitError(.serverResponseLost)) == 1)
+        #expect(CloudSyncSnapshotMigration.retryDelay(for: cloudKitError(.accountTemporarilyUnavailable)) == 1)
+        #expect(CloudSyncSnapshotMigration.retryDelay(for: cloudKitError(.permissionFailure)) == nil)
         #expect(
             CloudSyncSnapshotMigration.finishedFailedDeleteNames(failures) == [
                 "unknown", "denied", "unauth", "invalid",
@@ -538,9 +531,9 @@ struct CloudSyncSnapshotMigrationDeleteRetryTests {
         }
 
         let failures: [CKRecord.ID: CKError] = [
-            recordID("snap-live"): Self.cloudKitError(.networkFailure),
-            recordID("snap-obsolete"): Self.cloudKitError(.networkFailure),
-            recordID("snap-denied"): Self.cloudKitError(.permissionFailure),
+            recordID("snap-live"): cloudKitError(.networkFailure),
+            recordID("snap-obsolete"): cloudKitError(.networkFailure),
+            recordID("snap-denied"): cloudKitError(.permissionFailure),
         ]
 
         let liveNames = CloudSyncSnapshotMigration.liveSnapshotRecordNames(
@@ -555,21 +548,12 @@ struct CloudSyncSnapshotMigrationDeleteRetryTests {
                 liveNames: ["snap-live"]).map(\.recordName))
         #expect(retryable == ["snap-obsolete"])
     }
-
-    private static func cloudKitError(_ code: CKError.Code, retryAfter: TimeInterval? = nil) -> CKError {
-        var userInfo: [String: Any] = [:]
-        if let retryAfter {
-            userInfo[CKErrorRetryAfterKey] = NSNumber(value: retryAfter)
-        }
-        let nsError = NSError(domain: CKErrorDomain, code: code.rawValue, userInfo: userInfo)
-        return CKError(_nsError: nsError)
-    }
 }
 
 struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
     @Test
     func `predecessor deletes wait until the replacement record is saved`() throws {
-        let slot = Self.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
+        let slot = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
         let predecessor = try #require(slot.emailKeyedPredecessorRecordName())
         let obsolete: Set<String> = [predecessor]
 
@@ -588,8 +572,8 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `shared predecessor waits for every slot replacement to save`() throws {
-        let first = Self.claudeSnapshot(accountID: "claude-swap:1", email: "shared@example.com")
-        let second = Self.claudeSnapshot(accountID: "claude-swap:2", email: "shared@example.com")
+        let first = SyncModelTests.claudeSnapshot(accountID: "claude-swap:1", email: "shared@example.com")
+        let second = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "shared@example.com")
         let predecessor = try #require(first.emailKeyedPredecessorRecordName())
         var pending = [
             first.recordName: Set([predecessor]),
@@ -610,8 +594,8 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `failed sibling replacement keeps a shared predecessor after a confirmed save`() throws {
-        let first = Self.claudeSnapshot(accountID: "claude-swap:1", email: "shared@example.com")
-        let second = Self.claudeSnapshot(accountID: "claude-swap:2", email: "shared@example.com")
+        let first = SyncModelTests.claudeSnapshot(accountID: "claude-swap:1", email: "shared@example.com")
+        let second = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "shared@example.com")
         let predecessor = try #require(first.emailKeyedPredecessorRecordName())
         var pending = [
             first.recordName: Set([predecessor]),
@@ -625,7 +609,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
         #expect(pending[second.recordName] == [predecessor])
 
         let abandoned = CloudSyncSnapshotMigration.abandonedReplacementNames(
-            failures: [second.recordName: Self.cloudKitError(.permissionFailure)],
+            failures: [second.recordName: cloudKitError(.permissionFailure)],
             pendingReplacements: Set(pending.keys))
         #expect(abandoned == [second.recordName])
         for name in abandoned {
@@ -636,7 +620,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `already published replacements still delete newly obsolete predecessors`() throws {
-        let slot = Self.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
+        let slot = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
         let predecessor = try #require(slot.emailKeyedPredecessorRecordName())
         var pending: [String: Set<String>] = [:]
 
@@ -653,7 +637,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `pending predecessors drop names that are live again`() throws {
-        let slot = Self.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
+        let slot = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
         let predecessor = try #require(slot.emailKeyedPredecessorRecordName())
         var pending = [slot.recordName: Set([predecessor])]
 
@@ -675,7 +659,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `restored predecessor deletes wait until live snapshots reconcile`() throws {
-        let slot = Self.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
+        let slot = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
         let predecessor = try #require(slot.emailKeyedPredecessorRecordName())
         var pending = [slot.recordName: Set([predecessor])]
 
@@ -695,7 +679,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `persisted deletes are cancelled when the predecessor is live again`() throws {
-        let slot = Self.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
+        let slot = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
         let predecessor = try #require(slot.emailKeyedPredecessorRecordName())
 
         #expect(
@@ -716,9 +700,9 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
     func `terminal replacement save failures stop retrying the same payload`() {
         let slot = "snap-claude-slot-device-id"
         let failures = [
-            slot: Self.cloudKitError(.permissionFailure),
-            "snap-other": Self.cloudKitError(.networkFailure),
-            "snap-quota": Self.cloudKitError(.quotaExceeded, retryAfter: 12),
+            slot: cloudKitError(.permissionFailure),
+            "snap-other": cloudKitError(.networkFailure),
+            "snap-quota": cloudKitError(.quotaExceeded, retryAfter: 12),
         ]
 
         #expect(
@@ -727,7 +711,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
                 pendingReplacements: [slot, "snap-quota"]) == [slot])
         #expect(
             CloudSyncSnapshotMigration.abandonedReplacementNames(
-                failures: [slot: Self.cloudKitError(.networkFailure)],
+                failures: [slot: cloudKitError(.networkFailure)],
                 pendingReplacements: [slot]).isEmpty)
     }
 
@@ -753,7 +737,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
         CloudSyncSnapshotMigration.applyTerminalSaveSkip(
             recordName: "snap-new",
-            error: Self.cloudKitError(.permissionFailure),
+            error: cloudKitError(.permissionFailure),
             pendingSaveHashes: &pending,
             skippedTerminalReplacementHashes: &skipped)
         #expect(skipped["snap-new"] == "hash-sent")
@@ -763,7 +747,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
         skipped = [:]
         CloudSyncSnapshotMigration.applyTerminalSaveSkip(
             recordName: "snap-new",
-            error: Self.cloudKitError(.networkFailure),
+            error: cloudKitError(.networkFailure),
             pendingSaveHashes: &pending,
             skippedTerminalReplacementHashes: &skipped)
         #expect(skipped.isEmpty)
@@ -772,7 +756,7 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
 
     @Test
     func `newer in-flight snapshot payloads stay pending until confirmed`() throws {
-        let older = Self.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
+        let older = SyncModelTests.claudeSnapshot(accountID: "claude-swap:2", email: "owner@example.com")
         let newer = AccountSnapshotSyncPayload(
             provider: older.provider,
             deviceID: older.deviceID,
@@ -828,32 +812,13 @@ struct CloudSyncSnapshotMigrationSaveThenDeleteTests {
         #expect(!CloudSyncLifecycle.isCurrentEngine(originatingEngine: nil, currentEngine: ObjectIdentifier(original)))
         #expect(!CloudSyncLifecycle.isCurrentEngine(originatingEngine: nil, currentEngine: nil))
     }
+}
 
-    private static func cloudKitError(_ code: CKError.Code, retryAfter: TimeInterval? = nil) -> CKError {
-        var userInfo: [String: Any] = [:]
-        if let retryAfter {
-            userInfo[CKErrorRetryAfterKey] = NSNumber(value: retryAfter)
-        }
-        let nsError = NSError(domain: CKErrorDomain, code: code.rawValue, userInfo: userInfo)
-        return CKError(_nsError: nsError)
+private func cloudKitError(_ code: CKError.Code, retryAfter: TimeInterval? = nil) -> CKError {
+    var userInfo: [String: Any] = [:]
+    if let retryAfter {
+        userInfo[CKErrorRetryAfterKey] = NSNumber(value: retryAfter)
     }
-
-    private static func claudeSnapshot(accountID: String, email: String) -> AccountSnapshotSyncPayload {
-        let usage = UsageSnapshot(
-            primary: nil,
-            secondary: nil,
-            updatedAt: Date(timeIntervalSince1970: 100),
-            identity: ProviderIdentitySnapshot(
-                providerID: .claude,
-                accountEmail: email,
-                accountOrganization: nil,
-                loginMethod: "claude-swap",
-                accountID: accountID))
-        return AccountSnapshotSyncPayload(
-            provider: .claude,
-            deviceID: "device-id",
-            accountIdentity: accountID,
-            displayLabel: email,
-            usage: usage)
-    }
+    let nsError = NSError(domain: CKErrorDomain, code: code.rawValue, userInfo: userInfo)
+    return CKError(_nsError: nsError)
 }

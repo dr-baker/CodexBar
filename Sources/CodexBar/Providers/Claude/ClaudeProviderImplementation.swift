@@ -17,24 +17,6 @@ struct ClaudeProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.claudeUsageDataSource
-        _ = settings.claudeWorkspaceSpendEnabled
-        _ = settings.claudeAdminAPIKey
-        _ = settings.claudeCookieSource
-        _ = settings.claudeDesktopCookiesEnabled
-        _ = settings.claudeCookieHeader
-        _ = settings.claudeOAuthKeychainPromptMode
-        _ = settings.claudeOAuthDirectKeychainReadAllowed
-        _ = settings.claudeOAuthKeychainReadStrategy
-        _ = settings.claudeWebExtrasEnabled
-        _ = settings.claudeSwapEnabled
-        _ = settings.claudeSwapShowSingleAccount
-        _ = settings.claudeSwapExecutablePath
-        _ = settings.claudeSwapSource
-    }
-
-    @MainActor
     func settingsSnapshot(context: ProviderSettingsSnapshotContext) -> ProviderSettingsSnapshotContribution? {
         .claude(context.settings.claudeSettingsSnapshot(tokenOverride: context.tokenOverride))
     }
@@ -64,13 +46,59 @@ struct ClaudeProviderImplementation: ProviderImplementation {
 
     @MainActor
     func sourceMode(context: ProviderSourceModeContext) -> ProviderSourceMode {
-        switch context.settings.claudeUsageDataSource {
-        case .auto: .auto
-        case .api: .api
-        case .oauth: .oauth
-        case .web: .web
-        case .cli: .cli
+        context.settings.claudeUsageDataSource.sourceMode
+    }
+
+    @MainActor
+    func settingsDirectoryLists(context: ProviderSettingsContext) -> [ProviderSettingsDirectoryListDescriptor] {
+        guard context.settings.claudeSwapEnabled else { return [] }
+        let accounts = context.store.claudeSwapAccountSnapshots
+        let declaredKeys = context.settings.claudeSwapCostDeclarations.map(\.accountKey)
+        let keys = Array(Set(accounts.compactMap(\.localCostAccountKey) + declaredKeys)).sorted()
+        return keys.enumerated().map { index, key in
+            let label = ClaudeSwapAccountMenuDisplay.costAccountLabel(
+                for: key,
+                ordinal: (declaredKeys.firstIndex(of: key) ?? index) + 1,
+                accounts: accounts,
+                hidePersonalInfo: context.settings.hidePersonalInfo)
+            let binding = Binding<[String]>(get: {
+                context.settings.claudeSwapCostDeclarations.first { $0.accountKey == key }?.configDirectories ?? []
+            }, set: { paths in
+                let declarations = Self.costDeclarations(replacing: key, paths: paths, settings: context.settings)
+                guard paths.isEmpty || ClaudeCostDeclaration.accepts(
+                    declarations, scannedRoots: ClaudeConfigPaths.costProjectsRoots(
+                        environment: context.store.environmentBase)) else { return }
+                context.settings.claudeSwapCostDeclarations = declarations
+            })
+            let symlink = binding.wrappedValue.contains { path in
+                let projects = URL(fileURLWithPath: path).appendingPathComponent("projects").standardizedFileURL
+                return projects.path != projects.resolvingSymlinksInPath().path
+            }
+            return ProviderSettingsDirectoryListDescriptor(
+                id: "claude-cost-" + key,
+                title: L("claude_cost_directories_title", label),
+                subtitle: L("claude_cost_directories_help") + (symlink ? " " + L("claude_cost_symlink") : ""),
+                binding: binding,
+                validationError: { paths in
+                    let declarations = Self.costDeclarations(replacing: key, paths: paths, settings: context.settings)
+                    return ClaudeCostDeclaration.accepts(
+                        declarations, scannedRoots: ClaudeConfigPaths.costProjectsRoots(
+                            environment: context.store.environmentBase)) ? nil : L("claude_cost_directories_invalid")
+                })
         }
+    }
+
+    @MainActor
+    private static func costDeclarations(
+        replacing key: String, paths: [String], settings: SettingsStore) -> [ClaudeCostDeclaration]
+    {
+        var declarations = settings.claudeSwapCostDeclarations
+        if let index = declarations.firstIndex(where: { $0.accountKey == key }) {
+            if paths.isEmpty { declarations.remove(at: index) } else { declarations[index].configDirectories = paths }
+        } else if !paths.isEmpty {
+            declarations.append(ClaudeCostDeclaration(accountKey: key, configDirectories: paths))
+        }
+        return declarations
     }
 
     @MainActor
@@ -88,8 +116,6 @@ struct ClaudeProviderImplementation: ProviderImplementation {
                 context.settings.claudeOAuthPromptFreeCredentialsEnabled = enabled
             })
 
-        let claudeSwapBinding = context.binding(\.claudeSwapEnabled)
-        let claudeSwapShowSingleAccountBinding = context.binding(\.claudeSwapShowSingleAccount)
         let claudeSwapSetup = ClaudeSwapSetupText(source: context.settings.claudeSwapSource)
         let claudeSwapExecutableField = ProviderSettingsFieldDescriptor(
             id: "claude-swap-executable-path",
@@ -100,45 +126,57 @@ struct ClaudeProviderImplementation: ProviderImplementation {
             binding: context.binding(\.claudeSwapExecutablePath),
             actions: [],
             isVisible: nil)
+        let claudeSwapSourcePicker = ProviderSettingsPickerDescriptor(
+            id: "claude-swap-source",
+            title: "Source",
+            subtitle: "",
+            binding: context.rawValueBinding(\.claudeSwapSource, fallback: .claudeSwap),
+            // Tool names, not prose: they stay untranslated in every locale.
+            options: ClaudeSwapAccountSource.allCases.map {
+                ProviderSettingsPickerOption(id: $0.rawValue, title: $0.label)
+            },
+            isVisible: { context.settings.claudeSwapEnabled },
+            onChange: nil)
+
+        func toggle(
+            id: String,
+            title: String,
+            subtitle: String,
+            binding: Binding<Bool>,
+            isVisible: (() -> Bool)? = nil,
+            isEnabled: (() -> Bool)? = nil) -> ProviderSettingsToggleDescriptor
+        {
+            ProviderSettingsToggleDescriptor(
+                id: id,
+                title: title,
+                subtitle: subtitle,
+                binding: binding,
+                statusText: nil,
+                actions: [],
+                isVisible: isVisible,
+                isEnabled: isEnabled,
+                onChange: nil,
+                onAppearWhenEnabled: nil)
+        }
 
         return [
-            ProviderSettingsToggleDescriptor(
+            toggle(
                 id: "claude-desktop-cookies",
                 title: "Use Claude desktop app cookies",
                 subtitle: "For Web usage, follow the account signed into Claude.app instead of a browser.",
                 binding: context.binding(\.claudeDesktopCookiesEnabled),
-                statusText: nil,
-                actions: [],
-                isVisible: { context.settings.claudeCookieSource == .auto },
-                isEnabled: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                isVisible: { context.settings.claudeCookieSource == .auto }),
+            toggle(
                 id: "claude-workspace-spend",
                 title: "Show workspace spend",
                 subtitle: "Break down Admin API spend by workspace over the last 30 days.",
-                binding: context.binding(\.claudeWorkspaceSpendEnabled),
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                isEnabled: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                binding: context.binding(\.claudeWorkspaceSpendEnabled)),
+            toggle(
                 id: "claude-model-scoped-weekly-usage-visible",
                 title: "Show model-specific weekly usage in widgets",
                 subtitle: "Shows model-specific Claude quotas, such as Fable, in desktop widgets.",
-                binding: context.binding(\.claudeModelScopedWeeklyUsageVisible),
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                isEnabled: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                binding: context.binding(\.claudeModelScopedWeeklyUsageVisible)),
+            toggle(
                 id: "claude-oauth-direct-keychain-read",
                 title: "Allow reading Claude Code's credentials",
                 subtitle: [
@@ -146,50 +184,32 @@ struct ClaudeProviderImplementation: ProviderImplementation {
                     "Off: CodexBar never touches Claude Code's credentials and uses the Claude CLI instead.",
                 ].joined(separator: " "),
                 binding: context.binding(\.claudeOAuthDirectKeychainReadAllowed),
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                isEnabled: { !context.settings.debugDisableKeychainAccess },
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+                isEnabled: { !context.settings.debugDisableKeychainAccess }),
+            toggle(
                 id: "claude-oauth-prompt-free-credentials",
                 title: "Avoid Keychain prompts",
                 subtitle: subtitle,
                 binding: promptFreeBinding,
-                statusText: nil,
-                actions: [],
-                isVisible: nil,
-                isEnabled: { !context.settings.debugDisableKeychainAccess },
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
+                isEnabled: { !context.settings.debugDisableKeychainAccess }),
             ProviderSettingsToggleDescriptor(
                 id: "claude-swap-accounts",
                 title: "Read accounts from claude-swap",
                 subtitle: claudeSwapSetup.toggleSubtitle,
-                binding: claudeSwapBinding,
+                binding: context.binding(\.claudeSwapEnabled),
                 statusText: { Self.claudeSwapStatusText(store: context.store, settings: context.settings) },
                 actions: [],
                 inlineFields: [claudeSwapExecutableField],
+                inlinePickers: [claudeSwapSourcePicker],
                 isVisible: nil,
                 isEnabled: nil,
                 onChange: nil,
-                onAppDidBecomeActive: nil,
                 onAppearWhenEnabled: nil),
-            ProviderSettingsToggleDescriptor(
+            toggle(
                 id: "claude-swap-show-single-account",
                 title: "Show account card when only one account is available",
                 subtitle: "Prefer claude-swap over the ambient Claude account presentation.",
-                binding: claudeSwapShowSingleAccountBinding,
-                statusText: nil,
-                actions: [],
-                isVisible: { context.settings.claudeSwapEnabled },
-                isEnabled: nil,
-                onChange: nil,
-                onAppDidBecomeActive: nil,
-                onAppearWhenEnabled: nil),
+                binding: context.binding(\.claudeSwapShowSingleAccount),
+                isVisible: { context.settings.claudeSwapEnabled }),
         ]
     }
 
@@ -246,6 +266,13 @@ struct ClaudeProviderImplementation: ProviderImplementation {
                 id: "claude-usage-source",
                 title: "Usage source",
                 subtitle: "Auto falls back to the next source if the preferred one fails.",
+                dynamicSubtitle: {
+                    let source = context.settings.claudeUsageDataSource
+                    guard source == .auto || source == .cli else { return nil }
+                    let caption = L("claude_cli_refresh_caption")
+                    guard source == .auto else { return caption }
+                    return L("Auto falls back to the next source if the preferred one fails.") + " " + caption
+                },
                 binding: usageBinding,
                 options: usageOptions,
                 isVisible: nil,
@@ -264,17 +291,6 @@ struct ClaudeProviderImplementation: ProviderImplementation {
                 options: keychainPromptPolicyOptions,
                 isVisible: nil,
                 isEnabled: { !context.settings.debugDisableKeychainAccess },
-                onChange: nil),
-            ProviderSettingsPickerDescriptor(
-                id: "claude-swap-source",
-                title: "Source",
-                subtitle: "",
-                binding: context.rawValueBinding(\.claudeSwapSource, fallback: .claudeSwap),
-                // Tool names, not prose: they stay untranslated in every locale.
-                options: ClaudeSwapAccountSource.allCases.map {
-                    ProviderSettingsPickerOption(id: $0.rawValue, title: $0.label)
-                },
-                isVisible: { context.settings.claudeSwapEnabled },
                 onChange: nil),
             ProviderCookieSourceUI.picker(
                 id: "claude-cookie-source",
@@ -317,35 +333,6 @@ struct ClaudeProviderImplementation: ProviderImplementation {
     @MainActor
     func runLoginFlow(context: ProviderLoginContext) async -> Bool {
         await context.controller.runClaudeLoginFlow()
-    }
-
-    @MainActor
-    func appendUsageMenuEntries(context: ProviderMenuUsageContext, entries: inout [ProviderMenuEntry]) {
-        if context.snapshot?.secondary == nil {
-            entries.append(.text(L("Weekly usage unavailable for this account."), .secondary))
-        }
-
-        if let cost = context.snapshot?.providerCost,
-           context.settings.showOptionalCreditsAndExtraUsage,
-           cost.currencyCode != "Quota"
-        {
-            func formatCost(_ value: Double) -> String {
-                UsageFormatter.convertedCostString(
-                    value,
-                    preferredCurrency: context.settings.preferredCurrencyCode,
-                    providerCurrency: cost.currencyCode)
-            }
-            if cost.limit > 0 {
-                let used = formatCost(cost.used)
-                let limit = formatCost(cost.limit)
-                entries.append(.text(String(format: L("extra_usage_format"), used, limit), .primary))
-            }
-            if let balance = cost.balance {
-                let value = formatCost(balance)
-                let label = cost.limit > 0 ? L("Balance") : L("Credits")
-                entries.append(.text("\(label): \(value)", .primary))
-            }
-        }
     }
 
     @MainActor
@@ -412,23 +399,15 @@ struct ClaudeProviderImplementation: ProviderImplementation {
             return true
         }
 
-        guard error == ProviderFetchError.noAvailableStrategy(.claude).localizedDescription else { return false }
-        return context.store.fetchAttempts(for: .claude).contains {
-            $0.strategyID == "claude.web" && !$0.wasAvailable
-        }
+        let attempts = context.store.fetchAttempts(for: .claude)
+        return !attempts.contains(where: \.wasAvailable) && attempts.contains { $0.strategyID == "claude.web" }
     }
 
     @MainActor
     private func shouldOpenTerminalForOAuthError(store: UsageStore) -> Bool {
-        guard store.error(for: .claude) != nil else { return false }
-        let attempts = store.fetchAttempts(for: .claude)
-        if attempts.contains(where: { $0.kind == .oauth && ($0.errorDescription?.isEmpty == false) }) {
-            return true
-        }
-        if let error = store.error(for: .claude)?.lowercased(), error.contains("oauth") {
-            return true
-        }
-        return false
+        guard let error = store.error(for: .claude) else { return false }
+        return store.fetchAttempts(for: .claude).contains { $0.kind == .oauth && $0.errorDescription?.isEmpty == false }
+            || error.lowercased().contains("oauth")
     }
 }
 

@@ -9,52 +9,10 @@ import CSQLite3
 // MARK: - Typed reads
 
 extension CostUsageStore {
-    func fetchDiscoveryState() -> CostUsageStoreDiscoveryState? {
-        self.readSingleton(CostUsageStoreDiscoveryState.self, table: "discovery_state")
-    }
-
-    func fetchLookbackState() -> CostUsageStoreLookbackState? {
-        self.readSingleton(CostUsageStoreLookbackState.self, table: "lookback_state")
-    }
-
     func fetchMetadata() -> CostUsageStoreMetadata {
-        self.readSingleton(CostUsageStoreMetadata.self, table: "scan_metadata") ?? .empty
-    }
-
-    func readSnapshot(loadTokenSnapshots: Bool = true) -> CostUsageStoreSnapshot {
-        self.withDatabase(default: Self.emptySnapshot) { database in
-            try Self.inReadTransaction(database) {
-                let snapshot = try Self.readSnapshot(
-                    database,
-                    home: self.home,
-                    loadTokenSnapshots: loadTokenSnapshots,
-                    recorder: self.scopedReadWorkRecorderForTesting)
-                #if DEBUG
-                if let checkpoint = CostUsageStoreTestHooks.current.codexCacheReadCheckpoint,
-                   checkpoint.databaseURL == self.databaseURL
-                {
-                    try checkpoint.checkpoint()
-                }
-                #endif
-                return snapshot
-            }
-        }
-    }
-
-    func configuration() -> CostUsageStoreConfiguration? {
-        self.withDatabase(default: nil) { database in
-            try CostUsageStoreConfiguration(
-                journalMode: Self.scalarText(database, "PRAGMA journal_mode") ?? "",
-                busyTimeoutMilliseconds: Int(Self.scalarInt(database, "PRAGMA busy_timeout")),
-                foreignKeysEnabled: Self.scalarInt(database, "PRAGMA foreign_keys") == 1,
-                autoVacuumMode: Int(Self.scalarInt(database, "PRAGMA auto_vacuum")),
-                userVersion: Int(Self.scalarInt(database, "PRAGMA user_version")))
-        }
-    }
-
-    private func readSingleton<Value: Decodable>(_ type: Value.Type, table: String) -> Value? {
-        self.withDatabase(default: nil) { database in
-            try Self.readSingleton(type, database: database, table: table, home: self.home)
+        self.withDatabase(default: .empty) { database in
+            try Self.readSingleton(
+                CostUsageStoreMetadata.self, database: database, table: "scan_metadata", home: self.home) ?? .empty
         }
     }
 }
@@ -62,21 +20,6 @@ extension CostUsageStore {
 // MARK: - Read implementations
 
 extension CostUsageStore {
-    private static var emptySnapshot: CostUsageStoreSnapshot {
-        CostUsageStoreSnapshot(
-            metadata: .empty,
-            files: [],
-            tokenSnapshots: [],
-            usageRows: [],
-            fileDayAggregates: [],
-            dayAggregates: [],
-            forkLineage: [],
-            bufferedLines: [],
-            discoveryState: nil,
-            lookbackState: nil,
-            accumulators: [])
-    }
-
     static func readSnapshot(
         _ database: OpaquePointer,
         home: String,
@@ -112,7 +55,9 @@ extension CostUsageStore {
                 database: database,
                 table: "lookback_state",
                 home: home),
-            accumulators: self.readAccumulators(database, path: nil, home: home, recorder: recorder))
+            accumulators: self.readAccumulators(database, path: nil, home: home, recorder: recorder),
+            requestLedgers: loadTokenSnapshots
+                ? self.readRequestLedgers(database, path: nil, home: home, recorder: recorder) : [:])
         if loadTokenSnapshots {
             recorder?.recordFullSnapshot()
         } else {
@@ -139,10 +84,11 @@ extension CostUsageStore {
         self.bindFileScope(path: nil, home: home, to: statement)
         defer { sqlite3_finalize(statement) }
         var values: [CostUsageStoreFile] = []
+        let decoder = JSONDecoder()
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW {
             recorder?.recordFile()
-            try values.append(self.decodeFile(statement))
+            try values.append(self.decodeFile(statement, decoder: decoder))
             result = sqlite3_step(statement)
         }
         guard result == SQLITE_DONE else { throw StoreError.sqlite(result) }
@@ -159,11 +105,14 @@ extension CostUsageStore {
         return try self.decodeFile(statement)
     }
 
-    static func decodeFile(_ statement: OpaquePointer) throws -> CostUsageStoreFile {
+    static func decodeFile(
+        _ statement: OpaquePointer,
+        decoder: JSONDecoder = JSONDecoder()) throws -> CostUsageStoreFile
+    {
         guard let path = self.columnText(statement, at: 0),
               let stateData = self.columnData(statement, at: 8)
         else { throw StoreError.invalidData }
-        var state = try JSONDecoder().decode(CostUsageStoreScanState.self, from: stateData)
+        var state = try decoder.decode(CostUsageStoreScanState.self, from: stateData)
         state.targetSize = self.columnInt64(statement, at: 9)
         state.isComplete = sqlite3_column_int(statement, 10) == 1
         let anchor: CostUsageStoreValidationAnchor? = if let sha = self.columnText(statement, at: 7),
@@ -188,21 +137,25 @@ extension CostUsageStore {
             updatedAtUnixMs: sqlite3_column_int64(statement, 14))
     }
 
+    static func tokenSnapshotQuerySQL(path: String?, home: String?) -> String {
+        var sql = """
+        SELECT f.path, t.event_index, t.timestamp, t.timestamp_ms, t.day,
+               t.last_input, t.last_cached, t.last_output, t.last_reasoning,
+               t.total_input, t.total_cached, t.total_output, t.total_reasoning, t.end_offset
+        FROM files f CROSS JOIN token_snapshots t ON f.id = t.file_id
+        """
+        sql += self.fileScopeSQL(path: path, home: home)
+        sql += " ORDER BY f.path, t.event_index"
+        return sql
+    }
+
     static func readTokenSnapshots(
         _ database: OpaquePointer,
         path: String?,
         home: String? = nil,
         recorder: CostUsageStoreReadWorkRecorder? = nil) throws -> [CostUsageStoreTokenSnapshot]
     {
-        var sql = """
-        SELECT f.path, t.event_index, t.timestamp, t.timestamp_ms, t.day,
-               t.last_input, t.last_cached, t.last_output, t.last_reasoning,
-               t.total_input, t.total_cached, t.total_output, t.total_reasoning, t.end_offset
-        FROM token_snapshots t JOIN files f ON f.id = t.file_id
-        """
-        sql += self.fileScopeSQL(path: path, home: home)
-        sql += " ORDER BY f.path, t.event_index"
-        let statement = try self.prepare(database, sql)
+        let statement = try self.prepare(database, self.tokenSnapshotQuerySQL(path: path, home: home))
         defer { sqlite3_finalize(statement) }
         self.bindFileScope(path: path, home: home, to: statement)
         var values: [CostUsageStoreTokenSnapshot] = []
@@ -228,6 +181,64 @@ extension CostUsageStore {
         return values
     }
 
+    static func readRequestLedgers(
+        _ database: OpaquePointer,
+        path: String?,
+        home: String,
+        recorder: CostUsageStoreReadWorkRecorder?) throws -> [String: Data]
+    {
+        let statement = try self.prepare(
+            database,
+            "SELECT f.path, l.payload FROM request_ledgers l JOIN files f ON f.id = l.file_id"
+                + self.fileScopeSQL(path: path, home: home))
+        defer { sqlite3_finalize(statement) }
+        self.bindFileScope(path: path, home: home, to: statement)
+        var payloads: [String: Data] = [:]
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            guard let path = self.columnText(statement, at: 0), let payload = self.columnData(statement, at: 1)
+            else { throw StoreError.invalidData }
+            recorder?.recordRequestLedger()
+            payloads[path] = payload
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else { throw StoreError.sqlite(result) }
+        return payloads
+    }
+
+    /// The writer replaces a whole session when changing formats. Probe its first header and count
+    /// the index entries, including malformed rows, without materializing the payloads.
+    static func codexRowInventory(_ database: OpaquePointer, home: String) throws -> DecodedCodexUsageRows {
+        let statement = try self.prepare(database, """
+        SELECT f.path, (SELECT COUNT(*) FROM usage_rows WHERE file_id = f.id),
+               (SELECT substr(payload, 1, 11) FROM usage_rows WHERE file_id = f.id ORDER BY row_index LIMIT 1)
+        FROM files f WHERE f.home = ?
+          AND COALESCE(json_extract(CAST(f.scan_state AS TEXT), '$.source'), 'nativeCodexSessionLogs')
+              = 'nativeCodexSessionLogs'
+        """)
+        defer { sqlite3_finalize(statement) }
+        self.bind(home, to: statement, at: 1)
+        var inventory = DecodedCodexUsageRows()
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            guard let path = self.columnText(statement, at: 0) else { throw StoreError.invalidData }
+            let count = Int(sqlite3_column_int64(statement, 1))
+            if count > 0 {
+                inventory.rowCounts[path] = count
+                let header = self.columnData(statement, at: 2)
+                if header?.withUnsafeBytes(CostUsageScanner.CodexUsageRow.isPacked) != true {
+                    inventory.outdatedPaths.insert(path)
+                } else if header?.withUnsafeBytes(CostUsageScanner.CodexUsageRow.hasPackedEventIndex) != true {
+                    // Older aggregate fallbacks replaced the whole prefix with unindexed rows.
+                    inventory.unindexedPaths.insert(path)
+                }
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else { throw StoreError.sqlite(result) }
+        return inventory
+    }
+
     static func readUsageRows(
         _ database: OpaquePointer,
         path: String?,
@@ -235,21 +246,16 @@ extension CostUsageStore {
         recorder: CostUsageStoreReadWorkRecorder? = nil) throws -> [CostUsageStoreUsageRow]
     {
         var values: [CostUsageStoreUsageRow] = []
-        try self.forEachUsageRow(database, path: path, home: home, recorder: recorder) { values.append($0) }
+        try self.forEachUsageRow(database, path: path, home: home, recorder: recorder) { path, rowIndex, payload in
+            values.append(CostUsageStoreUsageRow(path: path, rowIndex: rowIndex, payload: Data(payload)))
+        }
         recorder?.recordMaterializedUsageRows(count: values.count)
         return values
     }
 
-    static func forEachUsageRow(
-        _ database: OpaquePointer,
-        path: String?,
-        home: String? = nil,
-        recorder: CostUsageStoreReadWorkRecorder? = nil,
-        nativeOnly: Bool = false,
-        visit: (CostUsageStoreUsageRow) -> Void) throws
-    {
+    static func usageRowQuerySQL(path: String?, home: String?, nativeOnly: Bool) -> String {
         var sql = """
-        SELECT f.path, r.row_index, r.payload
+        SELECT f.path, r.row_index, r.payload, f.id
         FROM files f CROSS JOIN usage_rows r ON f.id = r.file_id
         """
         sql += self.fileScopeSQL(path: path, home: home)
@@ -259,17 +265,36 @@ extension CostUsageStore {
                 + " = 'nativeCodexSessionLogs'"
         }
         sql += " ORDER BY f.path, r.row_index"
-        let statement = try self.prepare(database, sql)
+        return sql
+    }
+
+    static func forEachUsageRow(
+        _ database: OpaquePointer,
+        path: String?,
+        home: String? = nil,
+        recorder: CostUsageStoreReadWorkRecorder? = nil,
+        nativeOnly: Bool = false,
+        visit: (_ path: String, _ rowIndex: Int, _ payload: UnsafeRawBufferPointer) -> Void) throws
+    {
+        let statement = try self.prepare(
+            database,
+            self.usageRowQuerySQL(path: path, home: home, nativeOnly: nativeOnly))
         defer { sqlite3_finalize(statement) }
         self.bindFileScope(path: path, home: home, to: statement)
+        var file: (id: Int64, path: String)?
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW {
-            guard let path = self.columnText(statement, at: 0),
-                  let rowIndex = Int(exactly: sqlite3_column_int64(statement, 1)),
-                  let payload = self.columnData(statement, at: 2)
+            let id = sqlite3_column_int64(statement, 3)
+            if file?.id != id { file = self.columnText(statement, at: 0).map { (id, $0) } }
+            guard let file, let rowIndex = Int(exactly: sqlite3_column_int64(statement, 1)),
+                  sqlite3_column_type(statement, 2) != SQLITE_NULL
             else { throw StoreError.invalidData }
+            // The pointer is only valid until the next step. An empty payload has none.
+            let payload = UnsafeRawBufferPointer(
+                start: sqlite3_column_blob(statement, 2),
+                count: Int(sqlite3_column_bytes(statement, 2)))
             recorder?.recordUsageRow(payloadBytes: payload.count)
-            visit(CostUsageStoreUsageRow(path: path, rowIndex: rowIndex, payload: payload))
+            visit(file.path, rowIndex, payload)
             result = sqlite3_step(statement)
         }
         guard result == SQLITE_DONE else { throw StoreError.sqlite(result) }
@@ -343,16 +368,7 @@ extension CostUsageStore {
         sinceDay: String?,
         untilDay: String) throws -> [CostUsageStoreFileDayAggregate]
     {
-        var sql = """
-        SELECT f.path, a.day, a.model, a.input_tokens, a.cached_tokens, a.output_tokens,
-               a.reasoning_tokens, a.request_count, a.authoritative_cost_nanos,
-               a.standard_input_tokens, a.standard_cached_tokens, a.standard_output_tokens,
-               a.priority_input_tokens, a.priority_cached_tokens, a.priority_output_tokens,
-               a.standard_tokens, a.priority_tokens,
-               a.ultrafast_input_tokens, a.ultrafast_cached_tokens, a.ultrafast_output_tokens, a.ultrafast_tokens
-        FROM files f CROSS JOIN file_day_aggregates a ON f.id = a.file_id
-        WHERE f.path = ? AND a.day <= ?
-        """
+        var sql = self.fileDayAggregatesSQL + " WHERE f.path = ? AND a.day <= ?"
         var boundValues: [String] = [path, untilDay]
         if let sinceDay {
             sql += " AND a.day >= ?"
@@ -364,40 +380,7 @@ extension CostUsageStore {
         for (index, value) in boundValues.enumerated() {
             Self.bind(value, to: statement, at: Int32(index + 1))
         }
-        var values: [CostUsageStoreFileDayAggregate] = []
-        var result = sqlite3_step(statement)
-        while result == SQLITE_ROW {
-            guard let path = Self.columnText(statement, at: 0),
-                  let day = Self.columnText(statement, at: 1),
-                  let model = Self.columnText(statement, at: 2)
-            else { throw StoreError.invalidData }
-            values.append(CostUsageStoreFileDayAggregate(
-                path: path,
-                aggregate: CostUsageStoreDayAggregate(
-                    day: day,
-                    model: model,
-                    inputTokens: sqlite3_column_int64(statement, 3),
-                    cachedTokens: sqlite3_column_int64(statement, 4),
-                    outputTokens: sqlite3_column_int64(statement, 5),
-                    reasoningTokens: sqlite3_column_int64(statement, 6),
-                    requestCount: sqlite3_column_int64(statement, 7),
-                    authoritativeCostNanos: sqlite3_column_int64(statement, 8),
-                    standardInputTokens: sqlite3_column_int64(statement, 9),
-                    standardCachedTokens: sqlite3_column_int64(statement, 10),
-                    standardOutputTokens: sqlite3_column_int64(statement, 11),
-                    priorityInputTokens: sqlite3_column_int64(statement, 12),
-                    priorityCachedTokens: sqlite3_column_int64(statement, 13),
-                    priorityOutputTokens: sqlite3_column_int64(statement, 14),
-                    standardTokens: sqlite3_column_int64(statement, 15),
-                    priorityTokens: sqlite3_column_int64(statement, 16),
-                    ultrafastInputTokens: sqlite3_column_int64(statement, 17),
-                    ultrafastCachedTokens: sqlite3_column_int64(statement, 18),
-                    ultrafastOutputTokens: sqlite3_column_int64(statement, 19),
-                    ultrafastTokens: sqlite3_column_int64(statement, 20))))
-            result = sqlite3_step(statement)
-        }
-        guard result == SQLITE_DONE else { throw StoreError.sqlite(result) }
-        return values
+        return try self.fileDayAggregates(from: statement)
     }
 
     /// Point-lookup of usage-row payloads for a replacement swap: the adapter re-evaluates
@@ -457,31 +440,17 @@ extension CostUsageStore {
         return rows
     }
 
-    static func readFileDayAggregates(
-        _ database: OpaquePointer,
-        path: String?,
-        home: String? = nil,
-        nativeOnly: Bool = false) throws -> [CostUsageStoreFileDayAggregate]
-    {
-        var sql = """
-        SELECT f.path, a.day, a.model, a.input_tokens, a.cached_tokens, a.output_tokens,
-               a.reasoning_tokens, a.request_count, a.authoritative_cost_nanos,
-               a.standard_input_tokens, a.standard_cached_tokens, a.standard_output_tokens,
-               a.priority_input_tokens, a.priority_cached_tokens, a.priority_output_tokens,
-               a.standard_tokens, a.priority_tokens,
-               a.ultrafast_input_tokens, a.ultrafast_cached_tokens, a.ultrafast_output_tokens, a.ultrafast_tokens
-        FROM files f CROSS JOIN file_day_aggregates a ON f.id = a.file_id
-        """
-        sql += self.fileScopeSQL(path: path, home: home)
-        if nativeOnly {
-            sql += (path == nil && home == nil ? " WHERE " : " AND ")
-                + "COALESCE(json_extract(CAST(f.scan_state AS TEXT), '$.source'), 'nativeCodexSessionLogs')"
-                + " = 'nativeCodexSessionLogs'"
-        }
-        sql += " ORDER BY f.path, a.day, a.model"
-        let statement = try self.prepare(database, sql)
-        defer { sqlite3_finalize(statement) }
-        self.bindFileScope(path: path, home: home, to: statement)
+    private static let fileDayAggregatesSQL = """
+    SELECT f.path, a.day, a.model, a.input_tokens, a.cached_tokens, a.output_tokens,
+           a.reasoning_tokens, a.request_count, a.authoritative_cost_nanos,
+           a.standard_input_tokens, a.standard_cached_tokens, a.standard_output_tokens,
+           a.priority_input_tokens, a.priority_cached_tokens, a.priority_output_tokens,
+           a.standard_tokens, a.priority_tokens,
+           a.ultrafast_input_tokens, a.ultrafast_cached_tokens, a.ultrafast_output_tokens, a.ultrafast_tokens
+    FROM files f CROSS JOIN file_day_aggregates a ON f.id = a.file_id
+    """
+
+    private static func fileDayAggregates(from statement: OpaquePointer) throws -> [CostUsageStoreFileDayAggregate] {
         var values: [CostUsageStoreFileDayAggregate] = []
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW {
@@ -516,6 +485,32 @@ extension CostUsageStore {
         }
         guard result == SQLITE_DONE else { throw StoreError.sqlite(result) }
         return values
+    }
+
+    static func fileDayAggregateQuerySQL(path: String?, home: String?, nativeOnly: Bool) -> String {
+        var sql = self.fileDayAggregatesSQL
+        sql += self.fileScopeSQL(path: path, home: home)
+        if nativeOnly {
+            sql += (path == nil && home == nil ? " WHERE " : " AND ")
+                + "COALESCE(json_extract(CAST(f.scan_state AS TEXT), '$.source'), 'nativeCodexSessionLogs')"
+                + " = 'nativeCodexSessionLogs'"
+        }
+        sql += " ORDER BY f.path, a.day, a.model"
+        return sql
+    }
+
+    static func readFileDayAggregates(
+        _ database: OpaquePointer,
+        path: String?,
+        home: String? = nil,
+        nativeOnly: Bool = false) throws -> [CostUsageStoreFileDayAggregate]
+    {
+        let statement = try self.prepare(
+            database,
+            self.fileDayAggregateQuerySQL(path: path, home: home, nativeOnly: nativeOnly))
+        defer { sqlite3_finalize(statement) }
+        self.bindFileScope(path: path, home: home, to: statement)
+        return try self.fileDayAggregates(from: statement)
     }
 }
 
@@ -553,6 +548,22 @@ extension CostUsageStore {
         return values
     }
 
+    static let retryBufferPresenceQuerySQL = """
+    SELECT f.path, 'subagent' AS kind
+    FROM files f
+    WHERE f.home = ? AND EXISTS (
+        SELECT 1 FROM buffered_lines b
+        WHERE b.file_id = f.id AND b.kind = 'subagent'
+    )
+    UNION ALL
+    SELECT f.path, 'unresolvedFork' AS kind
+    FROM files f
+    WHERE f.home = ? AND EXISTS (
+        SELECT 1 FROM buffered_lines b
+        WHERE b.file_id = f.id AND b.kind = 'unresolvedFork'
+    )
+    """
+
     static func readRetryBufferPresence(
         _ database: OpaquePointer,
         home: String,
@@ -560,14 +571,11 @@ extension CostUsageStore {
     {
         // A retained retry row keeps read-only coverage incomplete even if its body is malformed.
         // Body decoding and recovery belong to the full scanner path, not this presence query.
-        let statement = try self.prepare(database, """
-        SELECT f.path, b.kind
-        FROM buffered_lines b JOIN files f ON f.id = b.file_id
-        WHERE f.home = ? AND b.kind IN ('subagent', 'unresolvedFork')
-        GROUP BY b.file_id, b.kind
-        """)
+        // Correlated EXISTS avoids the GROUP BY temp B-tree and stops on the first matching row per kind.
+        let statement = try self.prepare(database, self.retryBufferPresenceQuerySQL)
         defer { sqlite3_finalize(statement) }
         self.bind(home, to: statement, at: 1)
+        self.bind(home, to: statement, at: 2)
         var values: [String: CostUsageCodexRetryBufferPresence] = [:]
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW {
@@ -585,6 +593,23 @@ extension CostUsageStore {
         return values
     }
 
+    static func bufferedLineQuerySQL(
+        path: String?,
+        home: String?,
+        kind: CostUsageStoreBufferedLineKind?) -> String
+    {
+        var sql = """
+        SELECT f.path, b.kind, b.line_index, b.ordinal, b.end_offset, b.payload
+        FROM files f CROSS JOIN buffered_lines b ON f.id = b.file_id
+        """
+        sql += self.fileScopeSQL(path: path, home: home)
+        if kind != nil {
+            sql += (path == nil && home == nil ? " WHERE " : " AND ") + "b.kind = ?"
+        }
+        sql += " ORDER BY f.path, b.kind, b.line_index"
+        return sql
+    }
+
     static func readBufferedLines(
         _ database: OpaquePointer,
         path: String?,
@@ -592,16 +617,7 @@ extension CostUsageStore {
         kind: CostUsageStoreBufferedLineKind?,
         recorder: CostUsageStoreReadWorkRecorder? = nil) throws -> [CostUsageStoreBufferedLine]
     {
-        var sql = """
-        SELECT f.path, b.kind, b.line_index, b.ordinal, b.end_offset, b.payload
-        FROM buffered_lines b JOIN files f ON f.id = b.file_id
-        """
-        sql += self.fileScopeSQL(path: path, home: home)
-        if kind != nil {
-            sql += (path == nil && home == nil ? " WHERE " : " AND ") + "b.kind = ?"
-        }
-        sql += " ORDER BY f.path, b.kind, b.line_index"
-        let statement = try self.prepare(database, sql)
+        let statement = try self.prepare(database, self.bufferedLineQuerySQL(path: path, home: home, kind: kind))
         defer { sqlite3_finalize(statement) }
         let index = self.bindFileScope(path: path, home: home, to: statement)
         if let kind { self.bind(kind.rawValue, to: statement, at: index) }

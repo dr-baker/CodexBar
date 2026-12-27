@@ -1,5 +1,6 @@
 #include "DesktopController.h"
 #include "ProviderIconProvider.h"
+#include "TrayIcon.h"
 
 #include <QApplication>
 #include <QColor>
@@ -13,16 +14,32 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QMenu>
-#include <QPainter>
 #include <QRegularExpression>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
+#include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <memory>
+#include <sys/stat.h>
 #include <unistd.h>
+
+// Shared temporary directories let any user create this name first, as a symlink or as their own directory.
+// Accept only a real directory owned by this user, and make it owner-only before anything is created inside.
+static bool ensurePrivateDirectory(const QString &path) {
+    const QByteArray native = QFile::encodeName(path);
+    if (::mkdir(native.constData(), 0700) != 0 && errno != EEXIST) return false;
+    const int descriptor = ::open(native.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (descriptor < 0) return false;
+    struct stat info {};
+    const bool owned = ::fstat(descriptor, &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == getuid() &&
+        ((info.st_mode & 077) == 0 || ::fchmod(descriptor, 0700) == 0);
+    ::close(descriptor);
+    return owned;
+}
 
 static QByteArray request(const QString &socketPath, const QJsonObject &message) {
     QLocalSocket socket;
@@ -76,7 +93,15 @@ int main(int argc, char **argv) {
         message["settings"] = document.object();
     }
     QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (runtime.isEmpty()) runtime = QDir::tempPath() + "/codexbar-" + QString::number(getuid());
+    if (runtime.isEmpty()) {
+        // Qt returns nothing when XDG_RUNTIME_DIR is unset and its own /tmp fallback fails ownership checks.
+        runtime = QDir::tempPath() + "/codexbar-" + QString::number(getuid());
+        if (!ensurePrivateDirectory(runtime)) {
+            std::fprintf(stderr, "Cannot create a private runtime directory: %s\n"
+                "Set XDG_RUNTIME_DIR to a directory only you can access.\n", qPrintable(runtime));
+            return 1;
+        }
+    }
     runtime += "/codexbar-linux";
     if (!QDir().mkpath(runtime) || QFileInfo(runtime).ownerId() != getuid() || QFileInfo(runtime).isSymLink()) {
         std::fputs("Cannot create a private runtime directory\n", stderr); return 1;
@@ -166,23 +191,8 @@ int main(int argc, char **argv) {
         tray.setToolTip("CodexBar · " + (controller.summary().isEmpty() ? "Usage unavailable" : controller.summary()) +
             " · " + controller.settings().value("quotaDisplay").toString() + (controller.stale() ? " · out of date" : ""));
         if (controller.settings().value("trayStyle") == "icon") { tray.setIcon(QIcon(":/icon.svg")); return; }
-        QVariantList windows;
-        if (!controller.entries().isEmpty()) windows = controller.entries().first().toMap().value("windows").toList();
-        QPixmap pixmap(64, 64); pixmap.fill(Qt::transparent);
-        QPainter painter(&pixmap); painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        for (int index = 0; index < 2; ++index) {
-            const QRectF track(5, 12 + index * 25, 54, 15);
-            painter.setBrush(QColor("#777777")); painter.drawRoundedRect(track, 4, 4);
-            if (index >= windows.size()) continue;
-            const double remaining = qBound(0.0, windows[index].toMap().value("remaining").toDouble(), 100.0);
-            const bool warning = controller.settings().value("warningColors").toBool() &&
-                remaining <= controller.settings().value("notifyThreshold").toInt();
-            painter.setBrush(controller.stale() ? QColor("#aaaaaa") : warning ? QColor("#e59642") : QApplication::palette().highlight().color());
-            const double value = controller.settings().value("quotaDisplay") == "used" ? 100 - remaining : remaining;
-            painter.drawRoundedRect(QRectF(track.x(), track.y(), track.width() * value / 100, track.height()), 4, 4);
-        }
-        painter.end(); tray.setIcon(QIcon(pixmap));
+        tray.setIcon(QIcon(trayMeterPixmap(controller.trayWindows(), controller.settings(), controller.stale(),
+                                          QApplication::palette().highlight().color())));
     };
     QObject::connect(&controller, &DesktopController::changed, &tray, updateTray);
     QObject::connect(&controller, &DesktopController::settingsChanged, &tray, updateTray);

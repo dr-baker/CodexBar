@@ -18,16 +18,13 @@ extension CodexAccountScopedRefreshTests {
             email: "shared@example.com",
             plan: "pro",
             accountId: "auth-default")
-        let selectedAccount = ManagedCodexAccount(
+        let selectedAccount = CodexAccountTestFixtures.managed(
             id: accountID,
             email: "shared@example.com",
             providerAccountID: "selected-workspace",
             workspaceLabel: "Selected Team",
             workspaceAccountID: "selected-workspace",
-            managedHomePath: managedHome.path,
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 2)
+            managedHomePath: managedHome.path)
         let storeURL = try self.makeManagedAccountStoreURL(accounts: [selectedAccount])
         defer {
             settings._test_managedCodexAccountStoreURL = nil
@@ -54,7 +51,7 @@ extension CodexAccountScopedRefreshTests {
             emailHistoryKey: [session],
         ])
 
-        let histories = store.codexPlanUtilizationHistories(forVisibleAccount: visibleAccount)
+        let histories = store.codexPlanUtilizationHistorySelection(forVisibleAccount: visibleAccount).histories
 
         #expect(histories.isEmpty)
         #expect(store.planUtilizationHistory[.codex]?.accounts[selectedHistoryKey] == nil)
@@ -73,16 +70,13 @@ extension CodexAccountScopedRefreshTests {
             email: "shared@example.com",
             plan: "pro",
             accountId: "auth-default")
-        let selectedAccount = ManagedCodexAccount(
+        let selectedAccount = CodexAccountTestFixtures.managed(
             id: accountID,
             email: "shared@example.com",
             providerAccountID: "selected-workspace",
             workspaceLabel: "Selected Team",
             workspaceAccountID: "selected-workspace",
-            managedHomePath: managedHome.path,
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 2)
+            managedHomePath: managedHome.path)
         let storeURL = try self.makeManagedAccountStoreURL(accounts: [selectedAccount])
         defer {
             settings._test_managedCodexAccountStoreURL = nil
@@ -115,7 +109,6 @@ extension CodexAccountScopedRefreshTests {
         let history = store.planUtilizationHistory(for: .codex)
         let buckets = try #require(store.planUtilizationHistory[.codex])
 
-        #expect(settings.activeManagedCodexAccount == nil)
         #expect(settings.codexAccountReconciliationSnapshot.matchingStoredAccountForLiveSystemAccount?.id == accountID)
         #expect(history.isEmpty)
         #expect(buckets.unscoped == [unscoped])

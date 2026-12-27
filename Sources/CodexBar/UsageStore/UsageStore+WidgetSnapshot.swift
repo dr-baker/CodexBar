@@ -42,9 +42,11 @@ extension UsageStore {
         let snapshot = self.makeWidgetSnapshot(previousSnapshot: previousSnapshot)
         self.lastQueuedWidgetSnapshot = snapshot
         self.invalidatedQueuedWidgetProviders = self.widgetUsagePreservationBlockedProviders
-        NotificationCenter.default.post(
-            name: .codexbarUsageSnapshotsDidChange,
-            object: UsageSnapshotsDidChangeEvent(snapshots: self.cloudSyncAccountSnapshots()))
+        if self.settings.iCloudSyncEnabled, self.settings.iCloudSyncSnapshotsEnabled {
+            NotificationCenter.default.post(
+                name: .codexbarUsageSnapshotsDidChange,
+                object: UsageSnapshotsDidChangeEvent(snapshots: self.cloudSyncAccountSnapshots()))
+        }
         let previousTask = self.widgetSnapshotPersistTask
         self.widgetSnapshotPersistTask = Task { @MainActor in
             _ = await previousTask?.result
@@ -295,32 +297,34 @@ extension UsageStore {
             return nil
         }
 
-        let dailyUsage = Self.widgetDailyUsagePoints(from: tokenSnapshot)
+        // A launch reads the histories last. Until then the widget keeps the cost it already shows.
+        let costBeforeLaunch = self.launchHistories != .read
+            && self.tokenSnapshotPublications[provider.instanceID] == nil
+            && self.settings.isCostUsageEffectivelyEnabled(for: provider) ? previousEntry : nil
+        let dailyUsage = tokenSnapshot.map { Self.widgetDailyUsagePoints(from: $0) }
+            ?? costBeforeLaunch?.dailyUsage ?? []
+
         let tokenUsage = Self.widgetTokenUsageSummary(
             from: tokenSnapshot, provider: provider, calendar: self.settings.costUsageBucketCalendar)
-        let usageRows = snapshot.map {
-            self.widgetUsageRows(provider: provider, snapshot: $0, now: now)
-        } ?? preservedClaudeUsage?.usageRows ?? []
+            ?? costBeforeLaunch?.tokenUsage
+        let usageRows: [WidgetSnapshot.WidgetUsageRowSnapshot]
+        let extras: CodexConsumerProjection?
+        if provider == .codex, let snapshot {
+            let projection = self.codexConsumerProjection(surface: .widget, snapshotOverride: snapshot, now: now)
+            usageRows = Self.codexWidgetUsageRows(projection, metadata: ProviderDefaults.metadata[provider])
+            extras = projection.dashboardVisibility == .displayOnly ? nil : projection
+        } else {
+            usageRows = snapshot.map {
+                self.widgetUsageRows(provider: provider, snapshot: $0, now: now)
+            } ?? preservedClaudeUsage?.usageRows ?? []
+            extras = nil
+        }
         if ProviderDescriptorRegistry.descriptor(for: provider).presentation.widgetRowsFollowMenuBarMetric,
            let snapshot
         {
             self.lastWidgetSourceSnapshots[provider.instanceID] = snapshot
         }
 
-        let creditsRemaining: Double?
-        let codeReviewRemaining: Double?
-        if provider == .codex, let snapshot {
-            let projection = self.codexConsumerProjection(
-                surface: .widget,
-                snapshotOverride: snapshot,
-                now: now)
-            let displayOnlyExtrasHidden = projection.dashboardVisibility == .displayOnly
-            creditsRemaining = displayOnlyExtrasHidden ? nil : projection.credits?.remaining
-            codeReviewRemaining = displayOnlyExtrasHidden ? nil : projection.remainingPercent(for: .codeReview)
-        } else {
-            creditsRemaining = nil
-            codeReviewRemaining = nil
-        }
         let providerCost: ProviderCostSnapshot? = if provider == .devin,
                                                      self.settings.showOptionalCreditsAndExtraUsage
         {
@@ -328,26 +332,30 @@ extension UsageStore {
         } else {
             nil
         }
-        // Provider-specific by design: DeepSeek and OpenRouter expose their widget value as balance text.
+        // Provider-specific by design: these providers expose their widget value as balance text.
         let balanceText: String? = switch provider {
-        case .deepseek, .openrouter:
-            MenuBarLayoutBalanceResolver.balance(provider: provider, snapshot: snapshot)
+        case .deepseek, .openrouter, .claudeplatform:
+            MenuBarLayoutBalanceResolver.balance(
+                provider: provider,
+                snapshot: snapshot,
+                showsOptionalCredits: self.settings.showOptionalCreditsAndExtraUsage)
         default:
             nil
         }
 
         // Provider-specific by design: Pi's local strategy has no quota measurement; age belongs to its history.
         let historyUpdatedAt = provider == .pi ? tokenSnapshot?.updatedAt : nil
+        let quotas = snapshot.map(ProviderDescriptorRegistry.descriptor(for: provider).presentation.quotaSnapshot)
         return WidgetSnapshot.ProviderEntry(
             provider: provider,
             updatedAt: historyUpdatedAt ?? snapshot?.updatedAt ?? preservedClaudeUsage?.updatedAt
                 ?? tokenSnapshot?.updatedAt ?? now,
-            primary: snapshot?.primary ?? preservedClaudeUsage?.primary,
-            secondary: snapshot?.secondary ?? preservedClaudeUsage?.secondary,
-            tertiary: snapshot?.tertiary ?? preservedClaudeUsage?.tertiary,
+            primary: quotas?.primary ?? preservedClaudeUsage?.primary,
+            secondary: quotas?.secondary ?? preservedClaudeUsage?.secondary,
+            tertiary: quotas?.tertiary ?? preservedClaudeUsage?.tertiary,
             usageRows: usageRows,
-            creditsRemaining: creditsRemaining,
-            codeReviewRemainingPercent: codeReviewRemaining,
+            creditsRemaining: extras?.credits?.remaining,
+            codeReviewRemainingPercent: extras?.remainingPercent(for: .codeReview),
             tokenUsage: tokenUsage,
             dailyUsage: dailyUsage,
             providerCost: providerCost,
@@ -380,9 +388,9 @@ extension UsageStore {
             return nil
         }
 
-        let primary = entry.primary?.isSyntheticPlaceholder == true ? nil : entry.primary
-        let secondary = entry.secondary?.isSyntheticPlaceholder == true ? nil : entry.secondary
-        let tertiary = entry.tertiary?.isSyntheticPlaceholder == true ? nil : entry.tertiary
+        let primary = entry.primary?.measured
+        let secondary = entry.secondary?.measured
+        let tertiary = entry.tertiary?.measured
         let usageRows = entry.usageRows?.filter { row in
             guard row.window?.isSyntheticPlaceholder != true else { return false }
             // Rows persisted while the setting was on must not outlive it: without a live snapshot
@@ -418,7 +426,7 @@ extension UsageStore {
                 dayKey: entry.date,
                 totalTokens: entry.totalTokens,
                 costUSD: Self.widgetCompleteCost(
-                    entry.costUSD, entries: [entry], historyIsFullyScanned: snapshot.historyIsFullyScanned))
+                    entry.costUSD, entries: [entry], snapshot: snapshot))
         }
     }
 
@@ -428,7 +436,7 @@ extension UsageStore {
         calendar: Calendar = .current) -> WidgetSnapshot.TokenUsageSummary?
     {
         guard let snapshot else { return nil }
-        let fallbackTokens = CheckedSum.integers(snapshot.daily.compactMap(\.totalTokens))
+        let tokens = snapshot.last30DaysTokens ?? CheckedSum.integers(snapshot.daily.compactMap(\.totalTokens))
             .flatMap { $0 > 0 ? $0 : nil }
         let sessionLabel = switch provider {
         case .bedrock, .mistral: "Latest billing day"
@@ -446,13 +454,13 @@ extension UsageStore {
             sessionCostUSD: Self.widgetCompleteCost(
                 snapshot.sessionCostUSD,
                 entries: sessionEntries,
-                historyIsFullyScanned: snapshot.historyIsFullyScanned),
+                snapshot: snapshot),
             sessionTokens: snapshot.sessionTokens,
             last30DaysCostUSD: Self.widgetCompleteCost(
                 snapshot.last30DaysCostUSD,
                 entries: snapshot.daily,
-                historyIsFullyScanned: snapshot.historyIsFullyScanned),
-            last30DaysTokens: snapshot.last30DaysTokens ?? fallbackTokens,
+                snapshot: snapshot),
+            last30DaysTokens: tokens,
             currencyCode: snapshot.currencyCode,
             sessionLabel: sessionLabel + estimateSuffix,
             last30DaysLabel: monthLabel + estimateSuffix,
@@ -463,16 +471,18 @@ extension UsageStore {
     private nonisolated static func widgetCompleteCost(
         _ value: Double?,
         entries: [CostUsageDailyReport.Entry],
-        historyIsFullyScanned: Bool) -> Double?
+        snapshot: CostUsageTokenSnapshot) -> Double?
     {
-        guard let value, value.isFinite, value >= 0, historyIsFullyScanned,
+        // A billed total is exact even when the vendor does not split it by model.
+        let needsModelCosts = snapshot.costProvenance != .vendorMetered
+        guard let value, value.isFinite, value >= 0, snapshot.historyIsFullyScanned,
               entries.allSatisfy({ entry in
                   entry.costUSD.map { $0.isFinite && $0 >= 0 } == true
                       && entry.coverageCounts.unpriced == 0 && entry.coverageCounts.unmetered == 0
                       && entry.incompleteRequestCount == 0
-                      && (entry.modelBreakdowns ?? []).allSatisfy {
+                      && (!needsModelCosts || (entry.modelBreakdowns ?? []).allSatisfy {
                           $0.costUSD.map { $0.isFinite && $0 >= 0 } == true
-                      }
+                      })
               })
         else { return nil }
         return value
@@ -502,6 +512,25 @@ extension UsageStore {
             .rateWindowLabels(metadata: metadata, snapshot: snapshot).primary
     }
 
+    private static func codexWidgetUsageRows(
+        _ projection: CodexConsumerProjection,
+        metadata: ProviderMetadata?) -> [WidgetSnapshot.WidgetUsageRowSnapshot]
+    {
+        projection.visibleRateLanes.compactMap { lane in
+            guard let window = projection.sourceRateWindow(for: lane) else { return nil }
+            let title = CodexConsumerProjection.rateTitle(
+                lane: lane,
+                windowMinutes: window.windowMinutes,
+                sessionLabel: metadata?.sessionLabel ?? "Session",
+                weeklyLabel: metadata?.weeklyLabel ?? "Weekly")
+            return WidgetSnapshot.WidgetUsageRowSnapshot(
+                id: lane.rawValue,
+                title: title,
+                percentLeft: window.remainingPercent,
+                window: window)
+        }
+    }
+
     func widgetUsageRows(
         provider: UsageProvider,
         snapshot: UsageSnapshot,
@@ -513,19 +542,7 @@ extension UsageStore {
                 surface: .widget,
                 snapshotOverride: snapshot,
                 now: now)
-            return projection.visibleRateLanes.compactMap { lane in
-                guard let window = projection.sourceRateWindow(for: lane) else { return nil }
-                let title = CodexConsumerProjection.rateTitle(
-                    lane: lane,
-                    windowMinutes: window.windowMinutes,
-                    sessionLabel: metadata?.sessionLabel ?? "Session",
-                    weeklyLabel: metadata?.weeklyLabel ?? "Weekly")
-                return WidgetSnapshot.WidgetUsageRowSnapshot(
-                    id: lane.rawValue,
-                    title: title,
-                    percentLeft: window.remainingPercent,
-                    window: window)
-            }
+            return Self.codexWidgetUsageRows(projection, metadata: metadata)
         }
         if provider == .claude,
            let spendLimit = MenuBarMetricWindowResolver.claudeSpendLimitWindow(snapshot: snapshot)
@@ -639,15 +656,18 @@ extension UsageStore {
         }
     }
 
-    /// Reproject the last published source without changing its measurement time.
+    /// Apply current visibility and metric settings without changing the measurement time.
     private func preservedWidgetEntryForCurrentMetric(
         _ entry: WidgetSnapshot.ProviderEntry) -> WidgetSnapshot.ProviderEntry
     {
-        guard let provider = entry.provider.firstPartyProvider,
-              ProviderDescriptorRegistry.descriptor(for: provider).presentation.widgetRowsFollowMenuBarMetric,
-              let snapshot = self.lastWidgetSourceSnapshots[entry.provider]
-        else { return entry }
         var entry = entry
+        guard let provider = entry.provider.firstPartyProvider else { return entry }
+        let presentation = ProviderDescriptorRegistry.descriptor(for: provider).presentation
+        if !self.settings.showOptionalCreditsAndExtraUsage, presentation.menuBarBalanceUsesPrepaidCost {
+            entry.balanceText = nil
+        }
+        guard presentation.widgetRowsFollowMenuBarMetric, let snapshot = self.lastWidgetSourceSnapshots[entry.provider]
+        else { return entry }
         entry.usageRows = self.widgetUsageRows(provider: provider, snapshot: snapshot, now: entry.updatedAt)
         return entry
     }

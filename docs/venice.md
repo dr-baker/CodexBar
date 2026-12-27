@@ -6,7 +6,10 @@ read_when:
 
 # Venice
 
-Auto and API use the configured Venice API key. Select **Web** to read subscription credits from a signed-in
+Auto and API use the configured Venice API key. They read `https://api.venice.ai/api/v1/billing/balance`,
+which requires an Admin key. When that endpoint rejects the key (HTTP 401 or 403), CodexBar reads the
+key's own balance from `https://api.venice.ai/api/v1/api_keys/rate_limits`, so inference keys work too.
+That endpoint reports USD and DIEM balances but no DIEM epoch allocation, so allocation progress needs an Admin key. Select **Web** to read subscription credits from a signed-in
 Venice browser session. Web imports cookies in the shared browser order; **Manual** accepts a Venice Cookie header.
 **Off** prevents cookie import and web requests, including when a manual header remains saved.
 
@@ -16,7 +19,7 @@ uses that API account even when Web is configured.
 
 If the API blocks consumption, CodexBar keeps the exhausted indicator and still shows a fetched balance as a neutral
 currency amount. It prefers the reported consumption currency, falls back to the other known balance, and preserves
-zero and negative balances. A known balance does not imply that API calls are available; the unavailable-balance
+zero and negative balances. Blank currency amounts are treated as missing. A known balance does not imply that API calls are available; the unavailable-balance
 message is reserved for responses that omit both balances. API balance text appears directly, without a reset-time prefix.
 
 The web source requests `https://outerface.venice.ai/api/user/session` and reads the returned token's

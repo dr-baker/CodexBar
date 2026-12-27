@@ -8,7 +8,7 @@ read_when:
 
 # Providers
 
-CodexBar currently registers 115 provider IDs. Some companies expose multiple surfaces, such as Codex vs OpenAI API or
+CodexBar currently registers 120 provider IDs. Some companies expose multiple surfaces, such as Codex vs OpenAI API or
 OpenCode vs OpenCode Go, because the auth source and quota shape differ.
 
 ## Fetch strategies (current)
@@ -39,7 +39,7 @@ arriving during a scan coalesce into a follow-up; a failed attempt waits for a n
 dashboard refresh before retrying. Codex account-cache ownership and provider-derived spend sources are unchanged.
 
 Native cost-history sources are the descriptors that advertise token-cost support: Codex, Claude, OpenAI Admin,
-Mistral, AWS Bedrock, Vertex AI, Cursor, and OpenCode Go. Providers without that contract are omitted instead of
+Mistral, AWS Bedrock, Vertex AI, Grok Build, and OpenCode Go. Providers without that contract are omitted instead of
 appearing as empty subscriptions. Each native currency has its own total, ranking, and daily chart; CodexBar never
 adds or ranks amounts across currencies.
 
@@ -80,8 +80,9 @@ complete when the available scan window covers fewer days.
 | Azure OpenAI | API key + endpoint + deployment probe (`api`) for deployment status validation. |
 | Claude | Admin API key (`api`) when configured; otherwise App Auto: OAuth API (`oauth`) → CLI PTY (`claude`) → Web API (`web`). CLI Auto: Web API (`web`) → CLI PTY (`claude`); on Linux, Web API (`web`) → OAuth API (`oauth`) → CLI PTY (`claude`). |
 | Gemini | Gemini CLI OAuth quotas (`auto`/`api`, default), or opt-in Gemini app 5-hour/weekly limits via cookies (`web`). |
-| Antigravity | Local LSP/HTTP probe (`local`). |
+| Antigravity | Documented `agy usage --json`, then configured statusLine snapshot, then offline count (`auto`). |
 | Cursor | Web API via cookies → legacy stored session → Cursor.app local auth (`web`). |
+| Grok Build | macOS: Grok Build app local auth → cached cookie → browser cookies → legacy stored session (`web`). Linux: cached cookie → stored session → app token → `cursor-agent` token. |
 | OpenCode | Web dashboard via cookies (`web`). |
 | OpenCode Go | Unscoped Auto: local SQLite history with configured API, browser, then CLI quotas (`local+api`/`local+web`/`local+cli`). Without history: configured API key first; otherwise web → CLI. Scoped Auto (selected account/manual cookie/workspace): web → local → API. Explicit API/Web: selected source only. |
 | Alibaba Coding Plan | Console RPC via web cookies (auto/manual) with API key fallback (`web`, `api`). |
@@ -105,7 +106,7 @@ complete when the available scan window covers fewer days.
 | Warp | API token (config/env) → GraphQL request limits (`api`). |
 | ElevenLabs | API key from config/env → subscription usage API (`api`). |
 | [Nous Portal](nous.md) | Read-only Hermes login or explicit access token → bundled plugin for monthly credits and top-up balances (`api`). |
-| [Muse Code](muse.md) | Existing CLI device-code login → bundled plugin for reported five-hour and weekly subscription quotas (`oauth`); opt-in `dev.meta.ai` browser-team quota for a user-selected team when the login response omits them (`oauth+web`). |
+| [Muse Code](muse.md) | Auto falls back to `muse usage --json` (`cli`) when a Keychain login cannot be read silently. The existing OAuth plugin (`oauth`) supports inline logins and optional `dev.meta.ai` team quotas (`oauth+web`). |
 | [Muse (muse.ai)](museai.md) | Browser cookies for `muse.ai` or a manual Cookie header → bundled plugin for the muse.ai weekly Free/Power/Maximum allowance (`web`). |
 | [CodeRabbit](coderabbit.md) | One bounded local CLI usage report for review counts and billing state (`cli`); no quota or balance is inferred. |
 | [Replicate](replicate.md) | Native browser cookie candidates or a manual header → bundled plugin for monthly spend and optional prepaid credits (`web`). |
@@ -125,9 +126,9 @@ complete when the available scan window covers fewer days.
 | Perplexity | Browser cookies/manual cookie/env session token → credits API (`web`). |
 | Xiaomi MiMo | Token Plan API key (`api`), or browser cookies → balance/token plan endpoints (`web`). |
 | Doubao | API key from config/env → Volcengine Ark chat-completions probe (`api`). |
-| Sakana AI | Manual Cookie header → billing page parser for 5-hour/weekly quota windows plus a best-effort pay-as-you-go credit balance (`web`). |
+| Sakana AI | Sakana Code subscription limits and optional balance via a manual Cookie or API key (`web`, `api`). |
 | Abacus AI | Browser cookies → compute points + billing API (`web`). |
-| Mistral | Console billing, credit balance, and Vibe subscription usage via browser cookies (`web`). |
+| Mistral | Console billing, credit balance, and Vibe subscription usage via browser cookies (`web`), with API key fallback for allowances in Auto. |
 | DeepSeek | API key from env or token accounts → balance endpoint (`api`). |
 | [Fireworks](fireworks.md) | API key + account slug → 30-day spend from the billing summary API (`api`). |
 | [Charm Hyper](hyper.md) | Bundled plugin: browser/manual dashboard session → API key from config or `HYPER_API_KEY` → native HC balance; no inferred quota or reset (`auto`, `web`, `api`). |
@@ -197,6 +198,11 @@ Additional providers, generated from each provider's documentation:
 | [Tripo](tripo.md) | API key for available and reserved account credits from the official account balance endpoint. |
 | [Google Developer Program](googledeveloper.md) | Browser or manual me.developers.google.com session cookies for the current monthly Gen AI & Cloud credit of Google AI Pro and Ultra. |
 | [TrustedRouter](trustedrouter.md) | API key for the key's remaining limit and daily, weekly, monthly, and total spend. |
+| [Morse](morse.md) | API key for the account's credit balance, or a limited key's remaining spend and limit. |
+| [Meshy](meshy.md) | API key for available account or shared team credits from the official balance endpoint. |
+| [Higgsfield](higgsfield.md) | Higgsfield CLI session for the selected workspace’s remaining credits and plan. |
+| [Google AI Ultra](googleaiultra.md) | Shared monthly coding-agent allowance and reset from the signed-in Hermes Agent or OMP CLI. |
+| [Proton Lumo](lumo.md) | Remaining Lumo API credit balance from the read-only Lumo Code file login or a manual AUTH cookie. |
 
 <!-- End generated provider additions -->
 
@@ -206,7 +212,7 @@ Additional providers, generated from each provider's documentation:
 - Battery saver toggle (currently off by default): reduces routine OpenAI web refreshes but still allows explicit manual refreshes.
 - CLI RPC default: `codex ... app-server` JSON-RPC (`account/read`, `account/rateLimits/read`).
 - CLI PTY: manual diagnostics/parser coverage only; automatic refresh does not launch bare Codex TUI.
-- Local cost usage: scans `CODEX_HOME` (or `~/.codex`) `sessions` and sibling `archived_sessions` JSONL files for the configured history window.
+- Local cost usage: scans `CODEX_HOME` (or `~/.codex`) `sessions` and sibling `archived_sessions` for plain JSONL files and `rollout-*.jsonl.zst` archives in the configured history window.
 - Completed cost catch-up publishes validated cached history without starting another scan. Native and included Pi/OMP caches must cover the requested window; unavailable or incompatible history preserves existing totals until a later refresh. Token timestamps retain the actual cache scan time. This does not resolve catch-up that remains pending while an active log continuously grows.
 - Status: Statuspage.io (OpenAI).
 - Details: `docs/codex.md`.
@@ -302,18 +308,19 @@ Additional providers, generated from each provider's documentation:
 - Details: `docs/gemini.md`.
 
 ## Antigravity
-- Local Antigravity language server (internal protocol, HTTPS on localhost).
-- `agy` CLI HTTPS source when the app is closed; Google OAuth fallback.
-- `RetrieveUserQuotaSummary` primary; `GetUserStatus` / `GetCommandModelConfigs` fallbacks.
+- Auto: `agy usage --json` (v1.5.22+) with agy’s own login, then a configured CLI statusLine snapshot, then offline count.
+- With Auto, open `agy login` in your terminal from the menu or provider settings. Refresh after signing in.
+- OAuth, saved-account live switching, and internal app/IDE/CLI probes are retired.
+- Local cost history, quota history, and burndown charts are retained.
 - Status: Google Workspace incidents (Gemini product).
 - Details: `docs/antigravity.md`.
 
-## Cursor
-- Web API via browser cookies (`cursor.com` + `cursor.sh`).
-- Fallbacks: a legacy stored session, then Cursor.app local auth.
-- Add Account and Switch Account open Cursor's authenticator in a supported browser; Switch Account prefers stable account IDs and falls back to normalized email when IDs are unavailable. CodexBar uses the supported system HTTPS handler when possible and otherwise asks the user to choose an eligible supported browser.
-- Grok Bot weekly included usage is a fourth Cursor card bar from `POST /api/dashboard/get-sand-usage-status` (same session). Paid 7-day Bot allowances show weekly pace on that extra bar. Accounts without a Bot allowance omit the bar.
-- Status: Statuspage.io (Cursor).
+## Grok Build
+- Web API via browser cookies (`cursor.com` + `cursor.sh`). Config id and `--provider cursor` stay `cursor`.
+- macOS Auto tries the Grok Build app (`Cursor.app`) local auth first, then cached and browser cookies, then a legacy stored session. CLI aliases: `grok-build`, `grokbuild`.
+- Add Account and Switch Account open Grok Build's authenticator in a supported browser; Switch Account prefers stable account IDs and falls back to normalized email when IDs are unavailable. CodexBar uses the supported system HTTPS handler when possible and otherwise asks the user to choose an eligible supported browser.
+- Grok Bot weekly included usage is a fourth Grok Build card bar from `POST /api/dashboard/get-sand-usage-status` (same session). Paid 7-day Bot allowances show weekly pace on that extra bar. Accounts without a Bot allowance omit the bar.
+- Status: status.cursor.com.
 - Details: `docs/cursor.md`.
 
 ## OpenCode
@@ -371,9 +378,10 @@ backend. They selectively reuse plumbing under
 - `OneConsoleJSON` — recursive expand-embedded-JSON traversal and scalar coercion (`number`, `int`,
   `string`, `date`, `percentagePoints`), used by all three providers.
 - `OneConsoleSECTokenResolver` — dashboard HTML → cookie → user-info chain, currently used by Qwen Cloud.
-- `OneConsoleCookieRouting` — Qwen Cloud's provider-local redirect policy. It pins dashboard/API cookies
+- `OneConsoleCookieRouting` — Redirect policy for Qwen Cloud and Alibaba Token Plan. It pins dashboard/API cookies
   to their matching trusted origin, strips credentials from cross-origin GET/HEAD navigation, and blocks
-  cross-origin redirects that preserve a request body.
+  cross-origin redirects that preserve a request body. Redirects from an external host back to a trusted
+  origin stop before a later hop can restore credentials.
 
 Future OneConsole-based providers can adopt the helpers that match their actual protocol while keeping
 provider-specific cookie validation, endpoints, login detection, and error translation at the provider boundary.
@@ -526,7 +534,7 @@ provider-specific cookie validation, endpoints, login detection, and error trans
 
 ## Xiaomi MiMo
 - Dedicated Token Plan API keys read quota from the selected mainland China or Singapore endpoint on macOS and Linux.
-- Browser cookies from automatic import or manual `Cookie:` header for `platform.xiaomimimo.com` balance and token-plan endpoints.
+- Browser cookies from automatic import or manual `Cookie:` header for `mimo.mi.com` balance and token-plan endpoints.
 - Optional testing override via `MIMO_API_URL`; overrides must be HTTPS or bare hosts normalized to HTTPS, and invalid
   overrides fail closed instead of falling back to local MiMo usage accounting.
 - Local MiMo token accounting is available only when the opt-in cache file exists.
@@ -540,11 +548,9 @@ provider-specific cookie validation, endpoints, login detection, and error trans
 - Details: `docs/doubao.md`.
 
 ## Sakana AI
-- Manual `Cookie:` header from `console.sakana.ai`; no automatic browser import.
-- Reads the billing page and surfaces 5-hour and weekly quota windows when present.
-- Also fetches the pay-as-you-go tab (best-effort, never fails the primary quota fetch) for a
-  `fugu`/`fugu-ultra` prepaid credit balance and a rolling usage total.
-- Status: none yet.
+- Auto keeps a configured manual Cookie on the console billing page, including its optional pay-as-you-go tab.
+- Without a Cookie, Auto uses the key in CodexBar settings or `CODEXBAR_SAKANA_API_KEY` to call Sakana Code’s `GET https://api.sakana.ai/v1/usage` endpoint.
+- Explicit `web` and `api` sources each use only their own credential. CodexBar never imports a Sakana Code login.
 - Details: `docs/sakana.md`.
 
 ## Abacus AI
@@ -555,6 +561,7 @@ provider-specific cookie validation, endpoints, login detection, and error trans
 - Details: `docs/abacus.md`.
 
 ## Mistral
+- Auto prefers web, then tries `MISTRAL_API_KEY` or the configured `apiKey` for allowances alone unless a saved cookie account is selected. Explicit `api` skips the browser.
 - Session cookie (`ory_session_*`) from browser auto-import or manual `Cookie:` header.
 - Cookie import follows the shared supported-browser order and access gate. Safari may require Full Disk Access. Automatic import reads only unexpired cookies from the documented Mistral domains.
 - CSRF token (`csrftoken` cookie) sent as `X-CSRFTOKEN` for billing and fallback Vibe requests.
@@ -742,7 +749,7 @@ JavaScriptCore is the macOS rollback engine. The committed `.js` is generated fr
 
 ## StepFun
 - Username/password login or manual Oasis-Token.
-- Reads Step Plan 5-hour and weekly rate-limit windows from `platform.stepfun.com`.
+- Reads Step Plan quota windows or credits from China mainland (`platform.stepfun.com`, default) or International (`platform.stepfun.ai`).
 - Shows subscription plan name when the Step Plan status API returns one.
 - Status: none yet.
 - Details: `docs/stepfun.md`.

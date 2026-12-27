@@ -9,13 +9,13 @@ struct GrokAccountContextTests {
         let fixture = try GrokAccountFixture()
         defer { fixture.remove() }
         try fixture.write(account: "a")
-        let gate = GrokBillingGate()
+        let gate = TestGate()
         let context = fixture.context()
         let task = Task {
             try await GrokWebFetchStrategy.isolated.fetch(context) { capturedCredentials in
                 let credentials = try capturedCredentials.get()
                 #expect(credentials.accessToken == "fake-token-a")
-                await gate.suspend()
+                await gate.wait()
                 return GrokWebBillingResult(
                     snapshot: GrokWebBillingSnapshot(usedPercent: 37, resetsAt: nil),
                     sourceLabel: "grok-cli-proxy",
@@ -26,9 +26,9 @@ struct GrokAccountContextTests {
                 return "SuperGrok Heavy"
             }
         }
-        await gate.waitUntilSuspended()
+        await gate.waitForArrival()
         let replacement = Result { try fixture.write(account: "b") }
-        await gate.resume()
+        gate.open()
         let result = try await task.value
         try replacement.get()
 
@@ -46,7 +46,7 @@ struct GrokAccountContextTests {
         defer { fixture.remove() }
         try fixture.write(account: "a")
         let reads = LockIsolated(0)
-        let gate = GrokBillingGate()
+        let gate = TestGate()
         var webStrategy = GrokWebFetchStrategy.isolated
         webStrategy.loadCredentials = { context in
             reads.setValue(reads.value + 1)
@@ -59,7 +59,7 @@ struct GrokAccountContextTests {
         }
         let billing: GrokWebFetchStrategy.ProxyBillingFetch = { credentials in
             Self.expectAccountA(credentials)
-            await gate.suspend()
+            await gate.wait()
             return GrokWebBillingSnapshot(usedPercent: 37, resetsAt: nil)
         }
         let strategy = GrokOAuthFetchStrategy(
@@ -72,9 +72,9 @@ struct GrokAccountContextTests {
                 return "SuperGrok Heavy"
             })
         let task = Task { try await strategy.fetch(fixture.context()) }
-        await gate.waitUntilSuspended()
+        await gate.waitForArrival()
         let replacement = Result { try fixture.write(account: "c") }
-        await gate.resume()
+        gate.open()
         let result = try await task.value
         try replacement.get()
 
@@ -93,11 +93,11 @@ struct GrokAccountContextTests {
         let fixture = try GrokAccountFixture()
         defer { fixture.remove() }
         try fixture.write(account: "a", principal: "Team")
-        let gate = GrokBillingGate()
+        let gate = TestGate()
         let tierCalls = LockIsolated(0)
         let task = Task {
             try await GrokWebFetchStrategy.isolated.fetch(fixture.context(sourceMode: .web)) { _ in
-                await gate.suspend()
+                await gate.wait()
                 if teamRejection { throw GrokWebBillingError.teamUsageUnsupported }
                 return GrokWebBillingResult(
                     snapshot: GrokWebBillingSnapshot(
@@ -112,9 +112,9 @@ struct GrokAccountContextTests {
                 return "SuperGrok Heavy"
             }
         }
-        await gate.waitUntilSuspended()
+        await gate.waitForArrival()
         let replacement = Result { try fixture.write(account: "b", principal: "Team") }
-        await gate.resume()
+        gate.open()
         let result = try await task.value
         try replacement.get()
 
@@ -268,13 +268,20 @@ struct GrokAccountContextTests {
 
     @Test
     func `missing RPC billing retains local tokens through the proxy fallback`() async throws {
+        // Keep the CLI settings request offline even when this routing regression fails.
+        URLProtocol.registerClass(GrokAccountFixtureURLProtocol.self)
+        defer { URLProtocol.unregisterClass(GrokAccountFixtureURLProtocol.self) }
         let fixture = try GrokAccountFixture()
         defer { fixture.remove() }
         try fixture.write(account: "a")
-        let context = fixture.context(sourceMode: .auto)
+        let context = fixture.context(sourceMode: .auto, includeOptionalUsage: false)
         let binary = try #require(context.env["GROK_CLI_PATH"])
         let script = """
         #!/bin/sh
+        if [ "$1" = "usage" ]; then
+            printf '%s\\n' '{"status":"ok","period":"weekly","usedPercent":90,"partialFailure":null}'
+            exit 0
+        fi
         if [ "$1" = "--version" ]; then
             printf '%s\\n' 'grok synthetic-version'
             exit 0
@@ -337,11 +344,8 @@ struct GrokAccountContextTests {
 
     private static func expectAccountA(_ credentials: GrokCredentials?) {
         #expect(credentials?.accessToken == "fake-token-a")
-        #expect(credentials?.refreshToken == "fake-refresh-a")
         #expect(credentials?.email == "a@example.com")
         #expect(credentials?.teamId == "team-a")
-        #expect(credentials?.userId == "user-a")
-        #expect(credentials?.scope == "https://auth.x.ai::fake-client")
         #expect(credentials?.authMode == "oidc")
         #expect(credentials?.isExpired == false)
     }
@@ -349,7 +353,7 @@ struct GrokAccountContextTests {
 
 extension GrokWebFetchStrategy {
     static var isolated: Self {
-        Self(localSummary: { _ in nil }, cliVersion: { _ in nil }, remainingResetsLookup: { _, _, _ in .empty })
+        Self(localSummary: { _ in nil }, remainingResetsLookup: { _, _, _ in .empty })
     }
 }
 
@@ -382,7 +386,10 @@ private struct GrokAccountFixture: Sendable {
         try? FileManager.default.removeItem(at: self.home)
     }
 
-    func context(sourceMode: ProviderSourceMode = .oauth) -> ProviderFetchContext {
+    func context(
+        sourceMode: ProviderSourceMode = .oauth,
+        includeOptionalUsage: Bool = true) -> ProviderFetchContext
+    {
         #if os(macOS)
         let browserDetection = BrowserDetection(
             homeDirectory: self.home.path,
@@ -390,7 +397,7 @@ private struct GrokAccountFixture: Sendable {
             now: Date.init,
             fileExists: { _ in false },
             directoryContents: { _ in nil },
-            applicationURLs: { _ in [] },
+            applicationURLs: { [] },
             profileAccessIssue: { _ in nil })
         #else
         let browserDetection = BrowserDetection(cacheTTL: 0)
@@ -400,42 +407,27 @@ private struct GrokAccountFixture: Sendable {
             "GROK_CLI_PATH": self.home.appendingPathComponent("missing-grok").path,
             "PATH": self.home.path,
         ]
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: sourceMode,
             includeCredits: true,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
+            includeOptionalUsage: includeOptionalUsage,
             env: environment,
-            settings: nil,
-            fetcher: UsageFetcher(environment: environment),
             claudeFetcher: ClaudeUsageFetcher(browserDetection: browserDetection),
             browserDetection: browserDetection)
     }
 }
 
-private actor GrokBillingGate {
-    private var suspended = false
-    private var observer: CheckedContinuation<Void, Never>?
-    private var continuation: CheckedContinuation<Void, Never>?
-
-    func suspend() async {
-        await withCheckedContinuation { continuation in
-            self.continuation = continuation
-            self.suspended = true
-            self.observer?.resume()
-            self.observer = nil
-        }
+private final class GrokAccountFixtureURLProtocol: URLProtocol {
+    override static func canInit(with request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: "Authorization") == "Bearer fake-token-a"
     }
 
-    func waitUntilSuspended() async {
-        guard !self.suspended else { return }
-        await withCheckedContinuation { self.observer = $0 }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        self.client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }
 
-    func resume() {
-        self.continuation?.resume()
-        self.continuation = nil
-    }
+    override func stopLoading() {}
 }

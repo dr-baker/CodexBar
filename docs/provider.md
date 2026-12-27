@@ -42,7 +42,9 @@ Common building blocks already exist:
 Browser discovery policy belongs to the provider. Use `ChromiumLocalStorageDiscovery.defaultBrowsers` for
 catalog-derived Chromium storage discovery; the shared traversal handles localStorage, sessionStorage, and
 origin-filtered IndexedDB. Cookie imports use `ProviderBrowserCookieDefaults.defaultImportOrder`, the shared catalog
-order. Keep that metadata non-nil on macOS so web providers participate in `codexbar cookie refresh` and `--all`.
+order. Keep that metadata non-nil on macOS so web providers can participate in `codexbar cookie refresh` and `--all`.
+For app-only imports, have `cli.allowsBrowserCookieImport` consult the same policy as the web strategy. The CLI
+reports these providers as skipped under `--all` and rejects explicit requests before the browser access gate.
 `BrowserCookieAccessGate` keeps background and settings-triggered refreshes noninteractive. Chromium imports check
 for cookies matching the provider's hosts before requesting Safe Storage; a manual action shares at most one
 interactive Keychain read across all providers and browsers. Denials retain the six-hour browser and Chromium-family
@@ -52,7 +54,9 @@ Plugin permission errors retain recovery advice for each blocked browser. A decr
 denial only for that same browser; Safari points to Full Disk Access while Chromium profile denials point to
 Files & Folders. A working session from another browser still wins over these permission errors.
 Safari needs filesystem access (potentially Full Disk Access), while Firefox and Zen read unencrypted cookie stores;
-none of those browsers needs a Safe Storage Keychain grant. A denied or unavailable store remains skippable.
+none of those browsers needs a Safe Storage Keychain grant. Firefox and Zen detection checks visible folders
+under `Profiles/` for `cookies.sqlite`, including custom profile names, without opening the database.
+A denied or unavailable store remains skippable.
 Restrict a provider to a browser subset only with a documented technical reason next to the code. WorkBuddy retains
 Chrome because its sessions bind to the Chrome User-Agent supplied by the host; Devin reads Chromium local storage
 rather than cookies. Preserve explicit browser/profile pickers and full-catalog preferred orderings.
@@ -76,9 +80,23 @@ Credential and config behavior follows the descriptor boundary too. Providers wi
 diagnose classification, validation, and missing-credential messaging; a missing adapter means the provider has no
 credential behavior. Typed settings-section registrations optionally expose cookie settings and a CLI credential
 contribution, so the app, CLI, and plugin cookie broker consume the same provider-owned settings shape.
+`codexbar diagnose` reports credential modes even when a request fails. Use the provider's credential
+readers to recognize usable environment inputs and complete login pairs. A strategy being available does
+not establish that credentials are configured. Include only fixed mode names in the summary.
 Manual config-cookie support is declared by the settings-section registration or its credential environment
 projection. Cookie settings opt in; selected-browser-profile settings do not. The CLI must not infer manual-cookie
 support from a web source, because that source may only consume a selected profile.
+
+Alibaba Coding Plan, Alibaba Token Plan and MiniMax treat a blocked redirect to a known HTTPS login host
+as a rejected web session. Automatic lookup can discard the stale cache and retry. Explicit cookies stay
+authoritative. Unrelated redirects and API-key calls keep their HTTP errors.
+
+An explicitly selected Automatic cookie source leaves saved cookie accounts inactive in the app and CLI.
+Omitting the source in configuration preserves the selected account. Selecting an account in Settings or
+requesting it explicitly in the CLI still uses that account. API keys, OAuth and config folders are independent.
+
+Provider errors opt into credential-expiry notifications through `ProviderAuthenticationFailure` in CodexBarCore.
+Only the terminal failure begins an episode. Repeated failures stay silent until the same account recovers.
 
 Automatic cookie traversal reads one browser at a time in the provider's existing order. Fetchers validate
 its candidate sessions before requesting another browser; missing or rejected sessions retain fallback.
@@ -171,8 +189,17 @@ A provider declares a pipeline of strategies, in priority order. Each strategy:
 - fetches `UsageSnapshot` (and optional credits/dashboard)
 - can be filtered by CLI `--source` or app settings
 
+For direct HTTPS web requests, `hasDirectWebSource` checks the same credentials as the fetch strategy.
+Keep it free of browser discovery and cache reads. The Linux CLI checks this before allowing a web source.
+Auto can also use an available non-web strategy.
+
 The pipeline resolves to the best available strategy, and falls back on failure when allowed.
 Each run returns a `ProviderFetchOutcome` with **attempts + errors** for debug UI and CLI `--verbose`.
+Strategies are available and stop after a fetch error by default, letting fetch-time validation report precise errors.
+Override `isAvailable` for source/configuration guards and `shouldFallback` when another source may be tried.
+If no strategy is available, the shared error names the provider and suggests checking the usage source and
+sign-in details. Use the fetch plan's `unavailableMessage` for a more specific recovery step. The app localizes
+this message when it displays the error. A failed fetch keeps its own error.
 
 ## Host APIs are explicit, small, testable
 Expose a narrow set of protocols/structs that provider implementations can use:
@@ -187,6 +214,12 @@ Expose a narrow set of protocols/structs that provider implementations can use:
 - `LoggerAPI`: scoped logger + redaction helpers
 
 Rule: providers do not talk to `FileManager`, `Security`, or “browser internals” directly unless they *are* the host API implementation.
+
+Provider-owned URLSession requests use `proxyData(for:delegate:)` (also used by `ProviderHTTPClient`) so
+app and CLI proxy selection cannot bypass a provider's cookie, redirect or credential policy. Callback-based
+clients use `ProviderNetworkProxy.session(for:copying:)` and invalidate any returned replacement after the
+request. Redirect delegates that permit cross-origin navigation also check
+`ProviderNetworkProxy.allowsRedirect(from:to:)` before forwarding. See [network proxy settings](configuration.md#network-proxy).
 
 ## Provider-specific code layout
 - `Sources/CodexBarCore/Providers/<ProviderID>/`
@@ -249,8 +282,6 @@ struct ExampleFetchStrategy: ProviderFetchStrategy {
     let id: String = "example.cli"
     let kind: ProviderFetchKind = .cli
 
-    func isAvailable(_: ProviderFetchContext) async -> Bool { true }
-
     func fetch(_: ProviderFetchContext) async throws -> ProviderFetchResult {
         let usage = UsageSnapshot(
             primary: .init(usedPercent: 0, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
@@ -260,7 +291,6 @@ struct ExampleFetchStrategy: ProviderFetchStrategy {
         return self.makeResult(usage: usage, sourceLabel: "cli")
     }
 
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool { false }
 }
 ```
 

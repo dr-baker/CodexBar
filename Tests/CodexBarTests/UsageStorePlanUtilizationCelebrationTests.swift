@@ -181,12 +181,14 @@ extension UsageStorePlanUtilizationTests {
     }
 
     @MainActor
-    @Test
-    func `codex session celebration ignores transient zero when reset boundary is unchanged`() async throws {
+    @Test(arguments: [false, true])
+    func `codex session celebration requires an advanced known boundary`(missing: Bool) async throws {
         let store = Self.makeStore()
-        let accountLabel = "codex-session-transient-zero@example.com"
+        let accountLabel = missing
+            ? "codex-session-missing-boundary@example.com" : "codex-session-transient-zero@example.com"
         let ownerKey = try #require(CodexLimitResetOwnerKey(
-            identity: .providerAccount(id: "fixture-codex-session-transient-zero"),
+            identity: .providerAccount(id: missing ? "fixture-codex-session-missing-boundary" :
+                "fixture-codex-session-transient-zero"),
             accountEmail: accountLabel))
         let recorder = SessionLimitResetEventRecorder(provider: .codex, accountLabel: accountLabel)
         defer { recorder.invalidate() }
@@ -195,7 +197,7 @@ extension UsageStorePlanUtilizationTests {
         let sessionReset = firstDate.addingTimeInterval(5 * 3600)
         let weeklyReset = firstDate.addingTimeInterval(3 * 24 * 3600)
 
-        func snapshot(sessionUsed: Double, sessionReset: Date, updatedAt: Date) -> UsageSnapshot {
+        func snapshot(sessionUsed: Double, sessionReset: Date?, updatedAt: Date) -> UsageSnapshot {
             UsageSnapshot(
                 primary: RateWindow(
                     usedPercent: sessionUsed,
@@ -221,11 +223,11 @@ extension UsageStorePlanUtilizationTests {
             updatedAt: firstDate)
         let regressedBoundaryHigh = snapshot(
             sessionUsed: 68,
-            sessionReset: sessionReset.addingTimeInterval(-3600),
+            sessionReset: missing ? nil : sessionReset.addingTimeInterval(-3600),
             updatedAt: firstDate.addingTimeInterval(60))
         let transientZero = snapshot(
             sessionUsed: 0,
-            sessionReset: sessionReset,
+            sessionReset: missing ? nil : sessionReset,
             updatedAt: firstDate.addingTimeInterval(120))
         let realReset = snapshot(
             sessionUsed: 0,
@@ -460,85 +462,6 @@ extension UsageStorePlanUtilizationTests {
             snapshot: missingMetadata,
             codexLimitResetOwnerKey: ownerKey,
             now: missingMetadata.updatedAt)
-        await store.recordPlanUtilizationHistorySample(
-            provider: .codex,
-            snapshot: realReset,
-            codexLimitResetOwnerKey: ownerKey,
-            now: realReset.updatedAt)
-
-        #expect(recorder.events.count == 1)
-        #expect(recorder.events.first?.usedPercent == 0)
-    }
-
-    @MainActor
-    @Test
-    func `codex session celebration ignores missing reset boundary after a known boundary`() async throws {
-        let store = Self.makeStore()
-        let accountLabel = "codex-session-missing-boundary@example.com"
-        let ownerKey = try #require(CodexLimitResetOwnerKey(
-            identity: .providerAccount(id: "fixture-codex-session-missing-boundary"),
-            accountEmail: accountLabel))
-        let recorder = SessionLimitResetEventRecorder(provider: .codex, accountLabel: accountLabel)
-        defer { recorder.invalidate() }
-
-        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let sessionReset = firstDate.addingTimeInterval(5 * 3600)
-        let weeklyReset = firstDate.addingTimeInterval(3 * 24 * 3600)
-
-        func snapshot(sessionUsed: Double, sessionReset: Date?, updatedAt: Date) -> UsageSnapshot {
-            UsageSnapshot(
-                primary: RateWindow(
-                    usedPercent: sessionUsed,
-                    windowMinutes: 300,
-                    resetsAt: sessionReset,
-                    resetDescription: nil),
-                secondary: RateWindow(
-                    usedPercent: 100,
-                    windowMinutes: 10080,
-                    resetsAt: weeklyReset,
-                    resetDescription: nil),
-                updatedAt: updatedAt,
-                identity: ProviderIdentitySnapshot(
-                    providerID: .codex,
-                    accountEmail: accountLabel,
-                    accountOrganization: nil,
-                    loginMethod: "pro"))
-        }
-
-        let before = snapshot(
-            sessionUsed: 67,
-            sessionReset: sessionReset,
-            updatedAt: firstDate)
-        let missingBoundaryHigh = snapshot(
-            sessionUsed: 68,
-            sessionReset: nil,
-            updatedAt: firstDate.addingTimeInterval(60))
-        let missingBoundary = snapshot(
-            sessionUsed: 0,
-            sessionReset: nil,
-            updatedAt: firstDate.addingTimeInterval(120))
-        let realReset = snapshot(
-            sessionUsed: 0,
-            sessionReset: sessionReset.addingTimeInterval(5 * 3600),
-            updatedAt: firstDate.addingTimeInterval(180))
-
-        await store.recordPlanUtilizationHistorySample(
-            provider: .codex,
-            snapshot: before,
-            codexLimitResetOwnerKey: ownerKey,
-            now: before.updatedAt)
-        await store.recordPlanUtilizationHistorySample(
-            provider: .codex,
-            snapshot: missingBoundaryHigh,
-            codexLimitResetOwnerKey: ownerKey,
-            now: missingBoundaryHigh.updatedAt)
-        await store.recordPlanUtilizationHistorySample(
-            provider: .codex,
-            snapshot: missingBoundary,
-            codexLimitResetOwnerKey: ownerKey,
-            now: missingBoundary.updatedAt)
-        #expect(recorder.events.isEmpty)
-
         await store.recordPlanUtilizationHistorySample(
             provider: .codex,
             snapshot: realReset,
@@ -949,6 +872,49 @@ extension UsageStorePlanUtilizationTests {
         await store.recordPlanUtilizationHistorySample(provider: .claude, snapshot: snapshot, now: snapshot.updatedAt)
 
         #expect(recorder.events.isEmpty)
+    }
+
+    @MainActor
+    @Test
+    func `antigravity weekly celebration requires a rollover and remembers it across refreshes`() async {
+        let store = Self.makeStore()
+        let label = "weekly@example.test"
+        let recorder = WeeklyLimitResetEventRecorder(provider: .antigravity, accountLabel: label)
+        defer { recorder.invalidate() }
+        let boundary = Date(timeIntervalSince1970: 1_700_000_000)
+        let next = boundary.addingTimeInterval(7 * 86400)
+
+        func record(_ used: Double, at offset: TimeInterval, until end: Date?) async {
+            let now = boundary.addingTimeInterval(offset)
+            let weekly = RateWindow(usedPercent: used, windowMinutes: 10080, resetsAt: end, resetDescription: nil)
+            let snapshot = UsageSnapshot(
+                primary: weekly,
+                secondary: nil,
+                extraRateWindows: [
+                    NamedRateWindow(id: "antigravity-quota-summary-gemini-weekly", title: "Gemini", window: weekly),
+                ],
+                updatedAt: now,
+                identity: ProviderIdentitySnapshot(
+                    providerID: .antigravity, accountEmail: label, accountOrganization: nil, loginMethod: nil))
+            await store.recordPlanUtilizationHistorySample(provider: .antigravity, snapshot: snapshot, now: now)
+        }
+
+        await record(2, at: -60, until: boundary)
+        await record(0.54, at: -50, until: boundary)
+        await record(2, at: -40, until: boundary)
+        await record(0.54, at: -30, until: boundary)
+        await record(0.54, at: -20, until: nil)
+        await record(0.54, at: -10, until: next)
+        #expect(recorder.events.isEmpty)
+
+        await record(0.54, at: 1, until: next)
+        #expect(recorder.events.map(\.usedPercent) == [0.54])
+        store.weeklyLimitResetDetectorStates = UsageStore.loadWeeklyLimitResetDetectorStates(
+            from: store.settings.userDefaults)
+        #expect(store.weeklyLimitResetDetectorStates.values.first?.lastPostedResetBoundary == next)
+        await record(2, at: 10, until: boundary)
+        await record(0.54, at: 20, until: next)
+        #expect(recorder.count == 1)
     }
 
     @MainActor

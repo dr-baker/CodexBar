@@ -58,7 +58,7 @@ extension StatusItemController {
             snapshot: snapshot,
             warningFlash: warningFlash,
             now: now)
-        let options = self.menuBarLayoutRenderOptions(for: provider, button: button, now: now)
+        let options = self.menuBarLayoutRenderOptions(forInstanceID: provider.instanceID, button: button, now: now)
         let rendered = self.menuBarLayoutRenderer.render(
             layout: resolution.layout,
             data: data,
@@ -88,7 +88,7 @@ extension StatusItemController {
             mergeIcons: self.shouldMergeIcons)
     }
 
-    func stackedMergeIconProvidersIfActive() -> MergedIconPresentation.Pair? {
+    func stackedMergeIconProvidersIfActive() -> MergedIconPresentation.Rows? {
         self.mergedIconPresentation.stackedProviders
     }
 
@@ -99,25 +99,23 @@ extension StatusItemController {
 
     /// Uses the existing merged status item so its identity, menu, and placement stay stable.
     func applyStoredStackedMenuBarLayoutIfNeeded(
-        top: UsageProvider,
-        bottom: UsageProvider,
+        rows: MergedIconPresentation.Rows,
         now: Date = .init())
         -> Bool?
     {
         guard self.settings.menuBarShowsBrandIconWithPercent,
               self.settings.menuBarIconStyle == .iconAndPercent,
-              let button = self.statusItem.button,
-              let topRow = self.renderStackedProviderRow(provider: top, now: now),
-              let bottomRow = self.renderStackedProviderRow(provider: bottom, now: now)
+              let button = self.statusItem.button
         else {
             self.statusItem.length = NSStatusItem.variableLength
             return nil
         }
-        let rendered = MenuBarLayoutRenderer.composeStackedProviderRows(
-            top: topRow,
-            bottom: bottomRow,
-            topProviderName: L(self.store.metadata(for: top).displayName),
-            bottomProviderName: L(self.store.metadata(for: bottom).displayName))
+        let cells = rows.providers.map { provider in
+            (
+                name: L(self.store.metadata(for: provider).displayName),
+                row: self.renderStackedProviderRow(provider: provider, now: now))
+        }
+        let rendered = MenuBarLayoutRenderer.composeProviderGrid(cells, gap: self.settings.menuBarLayoutGap)
         let wasCached = button.image == nil && button.attributedTitle.isEqual(to: rendered.attributedTitle)
         self.lastAppliedMergedIconRenderSignature = nil
         self.statusItem.length = Self.applyMenuBarLayoutContent(
@@ -127,7 +125,7 @@ extension StatusItemController {
         return wasCached
     }
 
-    private func renderStackedProviderRow(provider: UsageProvider, now: Date) -> MenuBarLayoutRenderedTitle? {
+    private func renderStackedProviderRow(provider: UsageProvider, now: Date) -> MenuBarLayoutRenderedTitle {
         let resolution = self.renderedMenuBarLayoutResolution(for: provider)
         let warningFlash = self.quotaWarningFlashActive(provider: provider)
         let snapshot = self.menuBarUsageSource(for: provider).snapshot
@@ -139,7 +137,7 @@ extension StatusItemController {
             warningFlash: warningFlash,
             now: now)
         let options = self.menuBarLayoutRenderOptions(
-            for: provider,
+            forInstanceID: provider.instanceID,
             button: self.statusItem.button,
             now: now,
             forceStackedStyle: true)
@@ -162,25 +160,15 @@ extension StatusItemController {
         guard self.settings.menuBarColorByProvider else { return nil }
         return MenuBarLayoutRenderer.effectiveProviderTintColor(
             for: provider,
-            options: self.menuBarLayoutRenderOptions(for: provider, button: button, now: Date()))
-    }
-
-    private func menuBarLayoutRenderOptions(
-        for provider: UsageProvider,
-        button: NSButton?,
-        now: Date,
-        forceStackedStyle: Bool = false)
-        -> MenuBarLayoutRenderOptions
-    {
-        self.menuBarLayoutRenderOptions(
-            forInstanceID: provider.instanceID, button: button, now: now, forceStackedStyle: forceStackedStyle)
+            options: self.menuBarLayoutRenderOptions(forInstanceID: provider.instanceID, button: button, now: Date()))
     }
 
     func menuBarLayoutRenderOptions(
         forInstanceID instanceID: ProviderInstanceID,
         button: NSButton?,
         now: Date,
-        forceStackedStyle: Bool = false) -> MenuBarLayoutRenderOptions
+        forceStackedStyle: Bool = false,
+        isStale: Bool? = nil) -> MenuBarLayoutRenderOptions
     {
         let appearanceName = (button?.effectiveAppearance ?? NSApp.effectiveAppearance).name.rawValue
         return MenuBarLayoutRenderOptions(
@@ -192,7 +180,7 @@ extension StatusItemController {
             conditionals: self.settings.menuBarLayoutConditionals,
             appearanceName: appearanceName,
             isDebugApp: Self.isDebugApp(bundleIdentifier: Bundle.main.bundleIdentifier),
-            isStale: instanceID.firstPartyProvider.map { self.menuBarIsStale(for: $0) }
+            isStale: isStale ?? instanceID.firstPartyProvider.map { self.menuBarIsStale(for: $0) }
                 ?? (self.store.errors[instanceID] != nil),
             isHighlighted: self.isStatusItemHighlighted(forInstanceID: instanceID, button: button),
             now: now,
@@ -249,33 +237,10 @@ extension StatusItemController {
         guard !self.menuBarUsageSource(for: provider).isFleet else {
             return MenuBarLayoutCostValues(today: nil, last30Days: nil, todayUSD: nil, last30DaysUSD: nil)
         }
-        let snapshot = self.store.tokenSnapshotForCurrentProviderConfig(for: provider)?.snapshot
-        let sourceCurrencyCode = snapshot?.currencyCode ?? "USD"
-        let preferredCurrencyCode = self.settings.preferredCurrencyCode
-        let todayAmount = MenuBarLayoutCostResolver.todayCostUSD(snapshot: snapshot, now: now)
-        let last30DaysAmount = snapshot?.last30DaysCostUSD
-        let display = { (value: Double) in
-            UsageFormatter.convertedCostString(
-                value,
-                preferredCurrency: preferredCurrencyCode,
-                providerCurrency: sourceCurrencyCode)
-        }
-        // Thresholds are USD. `convertedCost` hands back the source amount unchanged when no rate exists,
-        // so trusting its value alone would compare €6 against a $5 threshold. Keep the datum only when
-        // the conversion actually landed in USD; otherwise the predicate sees no value and evaluates
-        // false, which is the same contract as a metric the provider does not report.
-        let toUSD = { (value: Double) -> Double? in
-            let converted = UsageFormatter.convertedCost(
-                value,
-                preferredCurrency: "USD",
-                providerCurrency: sourceCurrencyCode)
-            return converted.currencyCode == "USD" ? converted.value : nil
-        }
-        return MenuBarLayoutCostValues(
-            today: todayAmount.map(display),
-            last30Days: last30DaysAmount.map(display),
-            todayUSD: todayAmount.flatMap(toUSD),
-            last30DaysUSD: last30DaysAmount.flatMap(toUSD))
+        return MenuBarLayoutCostResolver.values(
+            snapshot: self.store.tokenSnapshotForCurrentProviderConfig(for: provider)?.snapshot,
+            preferredCurrencyCode: self.settings.preferredCurrencyCode,
+            now: now)
     }
 
     /// Select dates from the same semantic windows as reset display tokens. Keep styles separate:
@@ -285,30 +250,10 @@ extension StatusItemController {
         now: Date,
         absolute: Bool? = nil) -> [Date]
     {
-        self.menuBarLayoutResetDates(forInstanceID: provider.instanceID, now: now, absolute: absolute)
-    }
-
-    func menuBarLayoutResetDates(
-        forInstanceID instanceID: ProviderInstanceID,
-        now: Date,
-        absolute: Bool? = nil) -> [Date]
-    {
-        let data = self.menuBarLayoutRenderData(for: instanceID, now: now)
-        let conditionals = Dictionary(
-            self.settings.menuBarLayoutConditionals.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first })
-        let outcomes = conditionals.mapValues { $0.evaluatesTrue(data: data, now: now) }
-        // Hidden resets need no ticking clock; conditional predicates schedule their own state changes.
-        let tokens = self.renderedMenuBarLayoutResolution(forInstanceID: instanceID).layout.lines.joined()
-            .compactMap {
-                MenuBarLayoutRenderer.resolvedDisplayToken(
-                    $0, data: data, conditionals: conditionals, outcomes: outcomes)
-            }
-        let selections = Set(tokens.filter { absolute == nil || $0.resetIsAbsolute == absolute }
-            .compactMap(\.resetWindow))
-        return PercentWindow.allCases.filter(selections.contains).compactMap {
-            MenuBarLayoutRenderer.window($0, data: data)?.resetsAt
-        }
+        let layout = self.renderedMenuBarLayoutResolution(for: provider).layout
+        return self.menuBarLayoutResets(layout: layout, now: now) {
+            self.menuBarLayoutRenderData(for: provider.instanceID, now: now)
+        }.dates.compactMap { absolute == nil || $0.absolute == absolute ? $0.date : nil }
     }
 
     static func applyMenuBarLayoutContent(
@@ -316,12 +261,18 @@ extension StatusItemController {
         for button: NSButton,
         gap: MenuBarLayoutGap) -> CGFloat
     {
-        // Eligible monochrome content uses a template; rich content retains native title rendering.
-        let title = rendered.statusImage == nil ? rendered.attributedTitle : NSAttributedString()
+        // Use one centered canvas for both monochrome and rich stacked rows.
+        let statusImage = rendered.statusImage ?? (rendered.leadingIcon == nil
+            ? MenuBarLayoutRenderer.richStackedStatusImage(
+                title: rendered.attributedTitle,
+                verticalAdjustment: rendered.verticalAdjustment,
+                appearance: button.effectiveAppearance)
+            : nil)
+        let title = statusImage == nil ? rendered.attributedTitle : NSAttributedString()
         if !button.attributedTitle.isEqual(to: title) {
             button.attributedTitle = title
         }
-        let image = rendered.statusImage ?? rendered.leadingIcon
+        let image = statusImage ?? rendered.leadingIcon
         if button.image !== image {
             button.image = image
         }
@@ -339,7 +290,14 @@ extension StatusItemController {
     }
 
     @objc func refreshStatusItemContentForColorMode() {
-        guard self.settings.menuBarColorByProvider, !self.hasPreparedForAppShutdown else { return }
+        guard !self.hasPreparedForAppShutdown else { return }
+        self.renderCodexPins()
+        let hasRichImage = ([self.statusItem] + Array(self.statusItems.values))
+            .contains { $0.isVisible && $0.button?.image?.isTemplate == false }
+        // Rich images capture appearance even when provider coloring is disabled.
+        guard self.settings.menuBarColorByProvider || self.shouldUseHighContrastStatusItemContent || hasRichImage else {
+            return
+        }
 
         if self.shouldMergeIcons {
             _ = self.applyIcon(phase: nil, bypassMergedMenuTrackingDeferral: true)
@@ -372,17 +330,26 @@ extension UsageStore {
             ? costs
             : MenuBarLayoutCostValues(today: nil, last30Days: nil, todayUSD: nil, last30DaysUSD: nil)
         let scopedNamed = MenuBarLayoutSemanticWindowResolver.scopedWeeklyNamedWindow(snapshot: snapshot)
-        let paceWindow = includeLocalDerivedData ? windows.weekly ?? windows.automatic : nil
-        // Bind the pace itself rather than only its label: `etaSeconds` is the numeric run-out that
-        // conditional predicates compare, and resolving it twice would score the window twice.
-        let pace = paceWindow.flatMap {
-            self.weeklyPace(
+        // Each displayed pace and its conditional delta must come from the same score.
+        func pace(_ window: RateWindow?, minimumElapsedPercent: Double? = nil) -> UsagePace? {
+            guard includeLocalDerivedData, let window else { return nil }
+            return self.weeklyPace(
                 provider: provider,
-                window: $0,
+                window: window,
                 dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                now: now)
+                now: now,
+                minimumElapsedPercent: minimumElapsedPercent)
         }
-        let runsOut = pace
+        func paceText(_ pace: UsagePace?) -> String? {
+            MenuBarDisplayText.paceText(pace: pace, reservePositive: self.settings.menuBarPaceReservePositive)
+        }
+
+        let sessionPace = pace(windows.session)
+        let weeklyPace = pace(windows.weekly, minimumElapsedPercent: 1)
+        let automaticPace = pace(windows.automatic)
+        // Run-out has no 1% elapsed fallback, even when the weekly token does.
+        let runOutPace = windows.weekly == nil ? automaticPace : pace(windows.weekly)
+        let runsOut = runOutPace
             .flatMap { UsagePaceText.weeklyDetail(provider: provider, pace: $0, now: now).rightLabel }
         let balanceAmounts = MenuBarLayoutBalanceResolver.balanceAmountsUSD(
             provider: provider,
@@ -408,8 +375,16 @@ extension UsageStore {
             primary: MenuBarLayoutRenderWindow(windows.primary),
             secondary: MenuBarLayoutRenderWindow(windows.secondary),
             tertiary: MenuBarLayoutRenderWindow(windows.tertiary),
-            extraRateWindows: MenuBarLayoutNamedExtra.windows(provider: provider, snapshot: snapshot)
-                .map(MenuBarLayoutRenderExtra.init),
+            extraRateWindows: MenuBarLayoutNamedExtra.windows(
+                provider: provider, snapshot: snapshot, includeUnavailable: true, includeDynamic: true)
+                .map { named in
+                    var extra = MenuBarLayoutRenderExtra(named)
+                    if extra.window != nil, let score = pace(named.window) {
+                        extra.pace = paceText(score)
+                        extra.paceDelta = score.deltaPercent.rounded()
+                    }
+                    return extra
+                },
             session: MenuBarLayoutRenderWindow(windows.session),
             weekly: MenuBarLayoutRenderWindow(windows.weekly),
             scopedWeekly: MenuBarLayoutRenderWindow(scopedNamed?.window),
@@ -420,22 +395,9 @@ extension UsageStore {
                 snapshot: snapshot,
                 automatic: automatic,
                 showsOptionalCredits: self.settings.showOptionalCreditsAndExtraUsage),
-            sessionPace: includeLocalDerivedData ? self.menuBarLayoutPaceText(
-                provider: provider,
-                window: windows.session,
-                dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                now: now) : nil,
-            weeklyPace: includeLocalDerivedData ? self.menuBarLayoutPaceText(
-                provider: provider,
-                window: windows.weekly,
-                dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                now: now,
-                minimumElapsedPercent: 1) : nil,
-            automaticPace: includeLocalDerivedData ? self.menuBarLayoutPaceText(
-                provider: provider,
-                window: windows.automatic,
-                dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                now: now) : nil,
+            sessionPace: paceText(sessionPace),
+            weeklyPace: paceText(weeklyPace),
+            automaticPace: paceText(automaticPace),
             runsOut: runsOut,
             balance: MenuBarLayoutBalanceResolver.balance(
                 provider: provider,
@@ -447,23 +409,10 @@ extension UsageStore {
             costToday: costs.today,
             cost30d: costs.last30Days,
             metrics: MenuBarLayoutRenderMetrics(
-                sessionPaceDelta: includeLocalDerivedData ? self.menuBarLayoutPaceDelta(
-                    provider: provider,
-                    window: windows.session,
-                    dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                    now: now) : nil,
-                weeklyPaceDelta: includeLocalDerivedData ? self.menuBarLayoutPaceDelta(
-                    provider: provider,
-                    window: windows.weekly,
-                    dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                    now: now,
-                    minimumElapsedPercent: 1) : nil,
-                automaticPaceDelta: includeLocalDerivedData ? self.menuBarLayoutPaceDelta(
-                    provider: provider,
-                    window: windows.automatic,
-                    dataConfidence: snapshot?.dataConfidence ?? .unknown,
-                    now: now) : nil,
-                runsOutMinutes: pace?.etaSeconds.map { Int(($0 / 60).rounded()) },
+                sessionPaceDelta: sessionPace?.deltaPercent.rounded(),
+                weeklyPaceDelta: weeklyPace?.deltaPercent.rounded(),
+                automaticPaceDelta: automaticPace?.deltaPercent.rounded(),
+                runsOutMinutes: runOutPace?.etaSeconds.map { Int(($0 / 60).rounded()) },
                 balanceRemainingUSD: balanceAmounts.remaining,
                 balanceUsedUSD: balanceAmounts.used,
                 costTodayUSD: costs.todayUSD,
@@ -506,6 +455,7 @@ extension UsageStore {
                 spend: spend)
         }
 
+        let snapshot = snapshot.map(ProviderDescriptorRegistry.descriptor(for: provider).presentation.quotaSnapshot)
         let semanticWindows = MenuBarLayoutSemanticWindowResolver.windows(
             provider: provider,
             snapshot: snapshot)
