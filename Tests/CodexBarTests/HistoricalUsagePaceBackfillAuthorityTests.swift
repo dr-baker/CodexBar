@@ -288,8 +288,8 @@ extension HistoricalUsagePaceTests {
     @Test
     func `usage store falls back to linear when Codex history is insufficient`() throws {
         let suite = "HistoricalUsagePaceTests-usage-store"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),

@@ -200,7 +200,7 @@ struct AntigravityLocalPublicationTests {
 
     private static func store(root: URL, provider selectedProvider: UsageProvider = .antigravity) throws -> UsageStore {
         let suite = "AntigravityLocalPublicationTests-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = try #require(UserDefaults(testSuite: suite))
         defaults.set(true, forKey: "providerDetectionCompleted")
         let settings = SettingsStore(
             userDefaults: defaults,

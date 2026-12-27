@@ -17,7 +17,7 @@ struct SpendDashboardClockRolloverTests {
         // Keep selectDays persistence out of UserDefaults.standard so later suites that
         // construct SpendDashboardController with the default store still get the 30-day window.
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-window")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-window") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-window") }
         let controller = Self.controller(defaults: defaults, configuration: configuration, clock: clock, loader: { _ in
             let count = loadCount.value + 1
             loadCount.setValue(count)
@@ -56,7 +56,7 @@ struct SpendDashboardClockRolloverTests {
             bucketTimeZoneIdentifier: "UTC")
         let input = Self.input(day: "2026-07-15", cost: 4, updatedAt: loadedAt)
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-same-day")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-same-day") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-same-day") }
         let controller = Self.controller(defaults: defaults, configuration: configuration, clock: clock, loader: { _ in
             let count = loadCount.value + 1
             loadCount.setValue(count)
@@ -88,7 +88,7 @@ struct SpendDashboardClockRolloverTests {
             bucketTimeZoneIdentifier: "UTC")
         let recoveredInput = Self.input(day: "2026-07-15", cost: 4, updatedAt: laterSameDay)
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-failed-retry")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-failed-retry") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-failed-retry") }
         let controller = Self.controller(defaults: defaults, configuration: configuration, clock: clock, loader: { _ in
             let count = loadCount.value + 1
             loadCount.setValue(count)
@@ -124,7 +124,7 @@ struct SpendDashboardClockRolloverTests {
         let freshInput = Self.input(day: "2026-07-22", cost: 6, updatedAt: afterRollover)
         let gate = SpendDashboardRolloverGate()
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-inflight")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-inflight") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-inflight") }
         let controller = Self.controller(
             defaults: defaults,
             configuration: configuration,
@@ -161,7 +161,7 @@ struct SpendDashboardClockRolloverTests {
             bucketTimeZoneIdentifier: "UTC")
         let input = Self.input(day: "2026-07-15", cost: 4, updatedAt: loadedAt)
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-stale-skip")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-stale-skip") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-stale-skip") }
         let controller = Self.controller(defaults: defaults, configuration: configuration, clock: clock, loader: { _ in
             let count = loadCount.value + 1
             loadCount.setValue(count)
@@ -197,7 +197,7 @@ struct SpendDashboardClockRolloverTests {
         let initialInput = Self.input(day: "2026-07-15", cost: 4, updatedAt: loadedAt)
         let refreshedInput = Self.input(day: "2026-07-15", cost: 9, updatedAt: atTTL)
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-stale-refresh")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-stale-refresh") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-stale-refresh") }
         let controller = Self.controller(
             defaults: defaults,
             configuration: configuration,
@@ -250,7 +250,7 @@ struct SpendDashboardClockRolloverTests {
             codexAccountIdentities: ["rollover"],
             bucketTimeZoneIdentifier: "UTC")
         let defaults = try Self.isolatedDefaults(suiteName: "SpendDashboardClockRolloverTests-reopen")
-        defer { defaults.removePersistentDomain(forName: "SpendDashboardClockRolloverTests-reopen") }
+        defer { defaults.removeTestDomain(forName: "SpendDashboardClockRolloverTests-reopen") }
         let input = Self.input(day: "2026-07-16", cost: 4, updatedAt: loadedAt)
         let controller = Self.controller(defaults: defaults, configuration: configuration, clock: clock, loader: { _ in
             loadCount.setValue(loadCount.value + 1)
@@ -295,8 +295,8 @@ struct SpendDashboardClockRolloverTests {
         codexAccountIdentities: ["rollover"])
 
     private static func isolatedDefaults(suiteName: String) throws -> UserDefaults {
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
+        let defaults = try #require(UserDefaults(testSuite: suiteName))
+        defaults.removeTestDomain(forName: suiteName)
         return defaults
     }
 

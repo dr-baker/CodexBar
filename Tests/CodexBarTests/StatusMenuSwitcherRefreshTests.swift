@@ -747,8 +747,8 @@ struct StatusMenuSwitcherRefreshTests {
 
     private static func makeSettings() -> SettingsStore {
         let suite = "StatusMenuSwitcherRefreshTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(testSuite: suite)!
+        defaults.removeTestDomain(forName: suite)
         defaults.set(true, forKey: "providerDetectionCompleted")
         return SettingsStore(
             userDefaults: defaults,

@@ -39,8 +39,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot preserves raw Codex windows for timeline projection`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-codex-weekly-cap"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -86,8 +86,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot includes Kimi subscription quota rows`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-kimi-subscription-rows"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -155,8 +155,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot includes known Claude model scoped weekly quotas only when enabled`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-model-scoped-weekly-rows"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -223,8 +223,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot drops persisted Claude model scoped weekly rows once the setting is off`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-model-scoped-weekly-fallback"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -311,8 +311,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot includes antigravity grouped usage rows`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-antigravity-grouped"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -356,8 +356,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot includes antigravity quota summary rows`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-antigravity-quota-summary"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -421,8 +421,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot hides untouched antigravity model families`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-antigravity-untouched-family"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -483,8 +483,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot pairs renamed antigravity third party lanes`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-antigravity-renamed-third-party"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -543,8 +543,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot labels antigravity compact fallback with model name`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-antigravity-compact-fallback"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -589,8 +589,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot excludes mimo balance from quota rows`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-mimo-balance"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -626,8 +626,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot keeps Claude local cost without quota data`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-local-cost-only"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -681,8 +681,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot preserves prior Claude quota rows during token only refresh`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-token-only-preserves-quota"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -830,8 +830,8 @@ struct UsageStoreWidgetSnapshotTests {
     @Test
     func `widget snapshot uses Claude enterprise spend limit instead of placeholder quota`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-enterprise-spend-limit"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -890,8 +890,8 @@ struct UsageStoreWidgetSnapshotVisibilityTests {
     @Test(arguments: [true, false])
     func `widget snapshot respects extra usage visibility for Devin`(_ showsExtraUsage: Bool) async throws {
         let suite = "UsageStoreWidgetSnapshotTests-devin-extra-usage-\(showsExtraUsage)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -938,8 +938,8 @@ struct UsageStoreWidgetSnapshotVisibilityTests {
     @Test
     func `widget snapshot carries token usage age separately from entry freshness`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-token-usage-age"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -991,8 +991,8 @@ struct UsageStoreWidgetSnapshotVisibilityTests {
     @Test
     func `widget snapshot labels legacy Cursor request quota as Requests`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-cursor-requests-label"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -1031,8 +1031,8 @@ struct UsageStoreWidgetSnapshotVisibilityTests {
     @Test
     func `widget snapshot keeps Cursor Total label for token based plans`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-cursor-total-label"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -1070,8 +1070,8 @@ struct UsageStoreWidgetSnapshotAntigravityFamilyTests {
     @Test
     func `widget snapshot pairs unfamiliar antigravity family lanes`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-antigravity-unfamiliar-family"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,

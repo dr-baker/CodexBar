@@ -1041,8 +1041,8 @@ extension CodexSessionQuotaFalseRestoreTests {
 
     private static func makeStore(notifier: SessionQuotaNotifierSpy) -> UsageStore {
         let suiteName = "CodexSessionQuotaFalseRestoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        let defaults = UserDefaults(testSuite: suiteName)!
+        defaults.removeTestDomain(forName: suiteName)
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suiteName),

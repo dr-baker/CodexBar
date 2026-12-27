@@ -633,9 +633,9 @@ struct PreferencesPaneSmokeTests {
     }
 
     private static func makeSettingsStore(suite: String, reset: Bool = true) -> SettingsStore {
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = UserDefaults(testSuite: suite)!
         if reset {
-            defaults.removePersistentDomain(forName: suite)
+            defaults.removeTestDomain(forName: suite)
         }
         let configStore = testConfigStore(suiteName: suite, reset: reset)
 

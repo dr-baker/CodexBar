@@ -73,7 +73,7 @@ final class CodexAccountPromotionTestContainer {
         self.settings._test_managedCodexAccountStoreURL = nil
         self.settings._test_liveSystemCodexAccount = nil
         self.settings._test_codexReconciliationEnvironment = nil
-        self.settings.userDefaults.removePersistentDomain(forName: self.suiteName)
+        self.settings.userDefaults.removeTestDomain(forName: self.suiteName)
         try? FileManager.default.removeItem(at: self.rootURL)
     }
 

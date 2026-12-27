@@ -80,7 +80,7 @@ struct ClaudeOAuthCredentialsStoreTests {
             return
         }
 
-        let domain = "ClaudeOAuthPendingCacheIsolationTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "ClaudeOAuthPendingCodexBarOAuthKeychainCacheClearV1"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

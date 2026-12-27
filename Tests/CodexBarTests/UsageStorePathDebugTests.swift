@@ -8,8 +8,8 @@ struct UsageStorePathDebugTests {
     @Test
     func `path diagnostics stay unloaded until requested`() async throws {
         let suite = "UsageStorePathDebugTests-path"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let configStore = testConfigStore(suiteName: suite)
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -41,8 +41,8 @@ struct UsageStorePathDebugTests {
     @Test
     func `deepseek debug log includes selected token account`() async throws {
         let suite = "UsageStorePathDebugTests-deepseek-debug-token-account"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
         let configStore = testConfigStore(suiteName: suite)
         let settings = SettingsStore(
             userDefaults: defaults,

@@ -8,8 +8,8 @@ struct UsageStoreWidgetSnapshotAccountTests {
     @Test
     func `legacy ownerless Claude quota is not preserved after upgrade`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-legacy-ownerless-drops-quota"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -77,8 +77,8 @@ struct UsageStoreWidgetSnapshotAccountTests {
     @Test
     func `widget snapshot does not preserve Claude quota across OAuth profiles`() async throws {
         let suiteA = "UsageStoreWidgetSnapshotTests-claude-oauth-profile-a"
-        let defaultsA = try #require(UserDefaults(suiteName: suiteA))
-        defaultsA.removePersistentDomain(forName: suiteA)
+        let defaultsA = try #require(UserDefaults(testSuite: suiteA))
+        defaultsA.removeTestDomain(forName: suiteA)
         let settingsA = SettingsStore(
             userDefaults: defaultsA,
             configStore: testConfigStore(suiteName: suiteA),
@@ -114,8 +114,8 @@ struct UsageStoreWidgetSnapshotAccountTests {
         let profileAOwner = try #require(profileAEntry.quotaOwnerKey)
 
         let suiteB = "UsageStoreWidgetSnapshotTests-claude-oauth-profile-b"
-        let defaultsB = try #require(UserDefaults(suiteName: suiteB))
-        defaultsB.removePersistentDomain(forName: suiteB)
+        let defaultsB = try #require(UserDefaults(testSuite: suiteB))
+        defaultsB.removeTestDomain(forName: suiteB)
         let settingsB = SettingsStore(
             userDefaults: defaultsB,
             configStore: testConfigStore(suiteName: suiteB),
@@ -166,8 +166,8 @@ struct UsageStoreWidgetSnapshotAccountTests {
     @Test
     func `widget snapshot does not preserve Claude quota after selected account changes`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-account-change-drops-quota"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,
@@ -244,8 +244,8 @@ struct UsageStoreWidgetSnapshotAccountTests {
     @Test
     func `stacked Claude account success re-enables quota preservation`() async throws {
         let suite = "UsageStoreWidgetSnapshotTests-claude-stacked-success-unblocks-quota"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = try #require(UserDefaults(testSuite: suite))
+        defaults.removeTestDomain(forName: suite)
 
         let settings = SettingsStore(
             userDefaults: defaults,

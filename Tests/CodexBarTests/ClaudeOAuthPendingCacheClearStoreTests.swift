@@ -6,7 +6,7 @@ import Testing
 struct ClaudeOAuthPendingCacheClearStoreTests {
     @Test
     func `new unlocked invalidation rejects a completed transaction`() throws {
-        let domain = "ClaudeOAuthFallbackCommitTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let defaults = try #require(UserDefaults(suiteName: domain))
@@ -31,7 +31,7 @@ struct ClaudeOAuthPendingCacheClearStoreTests {
 
     @Test(arguments: [false, true])
     func `failed write generation survives reload and changes on invalidation`(legacy: Bool) throws {
-        let domain = "ClaudeOAuthWriteGenerationTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let defaults = try #require(UserDefaults(suiteName: domain))
@@ -71,7 +71,7 @@ struct ClaudeOAuthPendingCacheClearStoreTests {
 
     @Test
     func `legacy ownership recheck persists for only its invalidated profile`() throws {
-        let domain = "ClaudeOAuthPendingLegacyRecheckTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -114,7 +114,7 @@ struct ClaudeOAuthPendingCacheClearStoreTests {
 
     @Test
     func `profile lock failure remains owned by the invalidated profile`() throws {
-        let domain = "ClaudeOAuthPendingProfileLockFailureTests.\(UUID().uuidString)"
+        let domain = UserDefaults.testDomain(UUID().uuidString)
         let key = "pending"
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

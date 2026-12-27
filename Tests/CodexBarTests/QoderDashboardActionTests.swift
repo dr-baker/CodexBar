@@ -8,8 +8,8 @@ import Testing
 struct QoderDashboardActionTests {
     private func makeSettings() -> SettingsStore {
         let suite = "QoderDashboardActionTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = UserDefaults(testSuite: suite)!
+        defaults.removeTestDomain(forName: suite)
         let settings = SettingsStore(
             userDefaults: defaults,
             configStore: testConfigStore(suiteName: suite),
